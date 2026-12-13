@@ -1,0 +1,36 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "com.intomovies.app"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.intomovies.app"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // Signed with this PC's debug key so it installs directly; fine for family use.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.18.0") // Apache-2.0; scripts in nested player frames
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0") // Apache-2.0; pull to refresh
+}

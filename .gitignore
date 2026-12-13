@@ -1,0 +1,12 @@
+# Build outputs and local machine files
+android/*.apk
+android/*.zip
+IntoMoviesAndroid/build/
+IntoMoviesAndroid/app/build/
+IntoMoviesAndroid/.gradle/
+IntoMoviesAndroid/.kotlin/
+IntoMoviesAndroid/local.properties
+IntoMoviesiOS/build/
+IntoMoviesiOS/*.xcodeproj/
+IntoMoviesiOS/Payload/
+*.ipa
