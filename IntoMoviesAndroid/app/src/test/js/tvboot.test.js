@@ -1,7 +1,7 @@
 // Run with: node --test app/src/test/js/tvboot.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { needsReload, viewportContent, nextWatchIndex } = require('../../main/assets/tvboot.js');
+const { needsReload, viewportContent, nextWatchIndex, shouldAutoFullscreen } = require('../../main/assets/tvboot.js');
 
 test('at document start nothing needs a reload', () => {
   assert.strictEqual(needsReload(false, null, '1'), false);
@@ -39,4 +39,14 @@ test('nextWatchIndex walks Middle Play -> Seasons -> Episodes -> Bottom Play -> 
   assert.strictEqual(nextWatchIndex(4, 5, 'up'), 3);
   assert.strictEqual(nextWatchIndex(0, 5, 'up'), -1);
   assert.strictEqual(nextWatchIndex(1, 5, 'left'), -1);
+});
+
+test('shouldAutoFullscreen fires only inside the click window when toggle exists outside fs/dialog', () => {
+  assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, false, false), true);
+  assert.strictEqual(shouldAutoFullscreen(2000, 2000, true, false, false), true);
+  assert.strictEqual(shouldAutoFullscreen(2001, 2000, true, false, false), false);
+  assert.strictEqual(shouldAutoFullscreen(1000, 0, true, false, false), false);
+  assert.strictEqual(shouldAutoFullscreen(1000, 2000, false, false, false), false);
+  assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, true, false), false);
+  assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, false, true), false);
 });

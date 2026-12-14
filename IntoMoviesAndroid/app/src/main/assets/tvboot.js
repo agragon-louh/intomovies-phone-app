@@ -29,11 +29,16 @@
     return -1;
   }
 
+  function shouldAutoFullscreen(now, until, hasToggle, inFs, hasDialog) {
+    return !inFs && !hasDialog && !!hasToggle && until > 0 && now <= until;
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
       needsReload: needsReload,
       viewportContent: viewportContent,
-      nextWatchIndex: nextWatchIndex
+      nextWatchIndex: nextWatchIndex,
+      shouldAutoFullscreen: shouldAutoFullscreen
     };
   }
 
@@ -120,7 +125,12 @@
     if (!wp) return [];
     var out = [];
     var bigPlay = wp.querySelector('.big-play');
-    if (isShownEl(bigPlay)) out.push(bigPlay);
+    if (isShownEl(bigPlay)) {
+      out.push(bigPlay);
+    } else {
+      var fsToggle = wp.querySelector('.tv-fullscreen-toggle');
+      if (isShownEl(fsToggle)) out.push(fsToggle);
+    }
     var selects = wp.querySelectorAll('.episode-controls .tv-select');
     for (var i = 0; i < selects.length; i++) {
       if (isShownEl(selects[i])) out.push(selects[i]);
@@ -131,6 +141,39 @@
     if (isShownEl(myList)) out.push(myList);
     return out;
   }
+
+  var autoFsUntil = 0;
+  var autoFsHref = '';
+
+  function tryAutoFullscreen() {
+    if (!autoFsUntil) return;
+    if (location.href !== autoFsHref || Date.now() > autoFsUntil) {
+      autoFsUntil = 0;
+      return;
+    }
+    var inFs = !!(document.querySelector('[data-tv-fullscreen]') || document.fullscreenElement || document.webkitFullscreenElement);
+    if (inFs) {
+      autoFsUntil = 0;
+      return;
+    }
+    var hasDialog = !!document.querySelector('[data-tv-dialog]');
+    var toggle = document.querySelector('.watch-page .tv-fullscreen-toggle');
+    if (shouldAutoFullscreen(Date.now(), autoFsUntil, isShownEl(toggle), inFs, hasDialog)) {
+      autoFsUntil = 0;
+      toggle.click();
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    if (!document.documentElement.classList.contains('tv-mode')) return;
+    var t = e.target && e.target.closest ? e.target : (e.target && e.target.parentElement);
+    if (!t || typeof t.closest !== 'function') return;
+    if (t.closest('.watch-page .big-play, .watch-page .detail-actions .primary-button')) {
+      autoFsUntil = Date.now() + 2500;
+      autoFsHref = location.href;
+      requestAnimationFrame(tryAutoFullscreen);
+    }
+  }, true);
 
   var lastWatchHref = '';
   function ensureWatchFocus() {
@@ -221,11 +264,43 @@
     out.dispatchEvent(new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true }));
   }
 
+  var focusResultGen = 0;
+  function cancelFocusFirstResult() { focusResultGen++; }
+
+  window.addEventListener('keydown', function () {
+    if (focusResultGen) cancelFocusFirstResult();
+  }, true);
+
+  function focusFirstResult() {
+    var myGen = ++focusResultGen;
+    var delays = [120, 320, 650];
+    function attempt() {
+      if (myGen !== focusResultGen) return;
+      if (!document.documentElement.classList.contains('tv-mode')) return;
+      if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
+      var active = document.activeElement;
+      var safeToMove = !active || active === document.body
+        || (active.classList && (active.classList.contains('tv-search') || active.classList.contains('im-voice-btn')));
+      if (!safeToMove) return;
+      var poster = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+      if (isShownEl(poster)) {
+        focusResultGen++;
+        poster.focus({ preventScroll: true });
+        try { poster.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+      }
+    }
+    for (var i = 0; i < delays.length; i++) {
+      setTimeout(attempt, delays[i]);
+    }
+  }
+
   function closeSearchBar() {
     var input = document.querySelector('.im-search-input');
+    var q = input ? String(input.value || '').trim() : '';
     if (input && typeof input.blur === 'function') input.blur();
     var closeBtn = document.querySelector('.tv-dialog-backdrop.im-search-bar .tv-dialog-close');
     if (closeBtn) closeBtn.click();
+    if (q) focusFirstResult();
   }
 
   function syncSearchValue(targetText, closeAfter) {
@@ -401,11 +476,12 @@
     ensureHeaderVoice();
     enhanceSearchDialog();
     ensureWatchFocus();
+    tryAutoFullscreen();
   }
 
   function startUiWatch() {
     tickUi();
-    var target = document.getElementById('root') || document.body;
+    var target = document.body || document.documentElement;
     if (target) {
       new MutationObserver(tickUi).observe(target, { childList: true, subtree: true });
     }

@@ -38,6 +38,7 @@ final class FullscreenTouchUi {
     /** Under player.js's 450 ms hold, so a hold is never also a swipe. */
     private static final long HOLD_CUTOFF_MS = 400;
     private static final long TAP_MAX_MS = 300;
+    private static final long LOCK_TAP_DELAY_MS = 320;
     private static final String PREF_HINTS = "swipeHintShown";
     private static final int HINT_TIMES = 3;
 
@@ -65,12 +66,14 @@ final class FullscreenTouchUi {
     private int swipePointer;
     private float videoBrightness = -1;
     private boolean hintPending;
+    private long lastTapUpTime;
 
     private final Runnable hideLock;
     private final Runnable unlockNow;
     private final Runnable hideBadge;
     private final Runnable hideHintSlowly;
     private final Runnable showSwipeHint;
+    private final Runnable showLockDelayed = this::showLockButton;
 
     FullscreenTouchUi(Activity act, FrameLayout root, Handler ui) {
         this.act = act;
@@ -249,6 +252,8 @@ final class FullscreenTouchUi {
 
     void onExitFullscreen() {
         fullscreen = false;
+        ui.removeCallbacks(showLockDelayed);
+        lastTapUpTime = 0;
         setLocked(false);
         lockButton.setVisibility(View.GONE);
         setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
@@ -257,6 +262,8 @@ final class FullscreenTouchUi {
     }
 
     void onEnterPip() {
+        ui.removeCallbacks(showLockDelayed);
+        lastTapUpTime = 0;
         setLocked(false);
         endSwipe();
         hideSwipeHint();
@@ -280,7 +287,11 @@ final class FullscreenTouchUi {
         lockButton.setImageResource(on ? R.drawable.ic_lock : R.drawable.ic_lock_open);
         lockButton.setContentDescription(on ? "Screen locked. Hold to unlock" : "Lock screen");
         lockShield.setVisibility(on ? View.VISIBLE : View.GONE);
-        if (on) hideSwipeHint();
+        if (on) {
+            ui.removeCallbacks(showLockDelayed);
+            lastTapUpTime = 0;
+            hideSwipeHint();
+        }
     }
 
     private void hideSwipeHint() {
@@ -306,6 +317,7 @@ final class FullscreenTouchUi {
         if (fullscreen && !locked) {
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
+                    ui.removeCallbacks(showLockDelayed);
                     downX = e.getX();
                     downY = e.getY();
                     movedBeyondSlop = false;
@@ -313,6 +325,8 @@ final class FullscreenTouchUi {
                     swipe = inSwipeZone(e) ? SW_WAIT : SW_PASS;
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
+                    ui.removeCallbacks(showLockDelayed);
+                    lastTapUpTime = 0;
                     movedBeyondSlop = true;
                     if (swipe == SW_WAIT) swipe = SW_PASS;
                     break;
@@ -332,10 +346,17 @@ final class FullscreenTouchUi {
                     int h = root.getHeight();
                     if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
                             && downY >= h * 0.15f && downY <= h * 0.85f) {
-                        ui.post(this::showLockButton);
+                        long now = e.getEventTime();
+                        if (now - lastTapUpTime <= LOCK_TAP_DELAY_MS) {
+                            lastTapUpTime = 0;
+                        } else {
+                            lastTapUpTime = now;
+                            ui.postDelayed(showLockDelayed, LOCK_TAP_DELAY_MS);
+                        }
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
+                    ui.removeCallbacks(showLockDelayed);
                     swipe = SW_NONE;
                     break;
             }
@@ -358,6 +379,8 @@ final class FullscreenTouchUi {
     }
 
     private void beginSwipe(MotionEvent e, Consumer<MotionEvent> passToSuper) {
+        ui.removeCallbacks(showLockDelayed);
+        lastTapUpTime = 0;
         boolean left = downX < root.getWidth() / 2f;
         swipe = left ? SW_BRIGHT : SW_VOLUME;
         if (hintPending || swipeHint.getVisibility() == View.VISIBLE) {

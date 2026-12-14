@@ -11,9 +11,10 @@
   const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed'];
 
   function shouldFixCinesrcLift(hostname, isTv, vw, vh, hasCustomized) {
-    if (hasCustomized) return false;
     if (hostname !== 'cinesrc.st' && !hostname.endsWith('.cinesrc.st')) return false;
-    return !!isTv || (vw > 640 && vh > 640);
+    if (isTv) return true;
+    if (hasCustomized) return false;
+    return vw > 640 && vh > 640;
   }
 
   function isInteractiveTarget(target) {
@@ -70,9 +71,11 @@
       if (key === 'up') return { state: next({ ccIndex: Math.max(0, s.ccIndex - 1) }), action: null };
       if (key === 'down') return { state: next({ ccIndex: Math.min(tc, s.ccIndex + 1) }), action: null };
       if (key === 'ok') return { state: next({ ccOpen: false }), action: 'cc_pick' };
-      if (key === 'left' || key === 'right') return { state: next({ ccOpen: false }), action: null };
+      if (key === 'left' || key === 'right' || key === 'back') return { state: next({ ccOpen: false }), action: null };
       return { state: s, action: null };
     }
+
+    if (key === 'back') return { state: next({ visible: false, ccOpen: false }), action: null };
 
     if (s.row === 'scrub') {
       if (key === 'left') return { state: s, action: 'back15' };
@@ -150,18 +153,20 @@
       const raw = localStorage.getItem('cinesrc-subtitle-display');
       if (raw) hasCustomized = JSON.parse(raw).hasCustomizedSubtitles === true;
     } catch (e) {}
-    if (!hasCustomized) {
-      if (TV) {
+    if (TV) {
+      hideCss.textContent +=
+        ':root{--subtitle-lift:0px!important}' +
+        '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
+        ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}';
+      if (!hasCustomized) {
         hideCss.textContent +=
-          ':root{--subtitle-lift:0px!important;--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
-          '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}' +
-          '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;transform:none!important}' +
-          ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}';
-      } else {
-        hideCss.textContent +=
-          '@media (min-width:641px) and (min-height:641px){:root{--subtitle-lift:20px!important}}' +
-          '@media (max-width:500px){:root{--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
+          ':root{--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
+          '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}';
       }
+    } else if (!hasCustomized) {
+      hideCss.textContent +=
+        '@media (min-width:641px) and (min-height:641px){:root{--subtitle-lift:20px!important}}' +
+        '@media (max-width:500px){:root{--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
     }
   }
   // In TV fullscreen, replace built-in mouse/touch bars with our Netflix OSD, pin Video.js/native
@@ -338,6 +343,16 @@
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null;
   let osdHideTimer = null, osdTickTimer = null;
+  let childOsdOpen = false, lastReportedOsdOpen = false;
+
+  function notifyOsdOpen(open) {
+    const flag = !!open;
+    if (flag === lastReportedOsdOpen) return;
+    lastReportedOsdOpen = flag;
+    if (window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ imOsdOpen: flag }, '*'); } catch (e) {}
+    }
+  }
 
   function fmtTime(sec) {
     if (!isFinite(sec) || sec < 0) return '0:00';
@@ -382,7 +397,8 @@
     osdCcPanel = document.createElement('div');
     osdCcPanel.style.cssText =
       'display:none;position:absolute;right:5vw;bottom:18vh;min-width:24vw;max-width:44vw;' +
-      'max-height:42vh;overflow:hidden;background:rgba(20,20,24,0.96);border:2px solid rgba(255,255,255,0.22);' +
+      'max-height:42vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;' +
+      'background:rgba(20,20,24,0.96);border:2px solid rgba(255,255,255,0.22);' +
       'border-radius:1.4vh;padding:1.2vh;box-shadow:0 1.2vh 4vh rgba(0,0,0,0.85)';
     osdRoot.appendChild(osdCcPanel);
 
@@ -414,12 +430,13 @@
     const btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:1.6vw';
     const labels = ['↺ 15s', '▶ Play', '15s ↻', 'CC: Off', '1×'];
-    osdBtns = labels.map((lbl) => {
+    osdBtns = labels.map((lbl, idx) => {
       const b = document.createElement('div');
       b.textContent = lbl;
       b.style.cssText =
         'padding:1.3vh 2.2vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
-        'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap';
+        'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap' +
+        (idx === 3 ? ';max-width:24vw;overflow:hidden;text-overflow:ellipsis' : '');
       btnRow.appendChild(b);
       return b;
     });
@@ -464,6 +481,10 @@
       lastSkipCheck = now;
       requestAnimationFrame(syncSkipHighlight);
     }, true);
+    document.addEventListener('seeked', (e) => {
+      if (!e.target || e.target.tagName !== 'VIDEO') return;
+      requestAnimationFrame(syncSkipHighlight);
+    }, true);
   }
 
   function renderOsd(v) {
@@ -477,9 +498,11 @@
       if (document.documentElement) document.documentElement.classList.remove('im-osd-open');
       clearInterval(osdTickTimer);
       osdTickTimer = null;
+      notifyOsdOpen(false);
       syncSkipHighlight();
       return;
     }
+    notifyOsdOpen(true);
     syncSkipHighlight();
 
     const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
@@ -521,6 +544,7 @@
 
     if (osdState.ccOpen && tracks.length > 0) {
       osdCcPanel.innerHTML = '';
+      let focusedRow = null;
       const opts = ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
       opts.forEach((name, idx) => {
         const row = document.createElement('div');
@@ -531,9 +555,13 @@
           'padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
           `background:${focused ? '#ffffff' : 'transparent'};color:${focused ? '#111111' : '#ffffff'};` +
           'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+        if (focused) focusedRow = row;
         osdCcPanel.appendChild(row);
       });
       osdCcPanel.style.display = 'block';
+      if (focusedRow && focusedRow.scrollIntoView) {
+        try { focusedRow.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      }
     } else {
       osdCcPanel.style.display = 'none';
     }
@@ -642,9 +670,13 @@
     if (inFullscreen && document.activeElement && typeof document.activeElement.blur === 'function') {
       document.activeElement.blur();
     }
-    if (!inFullscreen && osdState.visible) {
-      osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
-      renderOsd(null);
+    if (!inFullscreen) {
+      childOsdOpen = false;
+      notifyOsdOpen(false);
+      if (osdState.visible) {
+        osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+        renderOsd(null);
+      }
     }
     for (const f of document.querySelectorAll('iframe')) {
       try { f.contentWindow.postMessage({ imFs: inFullscreen }, '*'); } catch (e) {}
@@ -739,11 +771,26 @@
         syncEmbedWaveUi();
         notifyPlaying(isPlaying);
       }
+      if (typeof e.data.imOsdOpen === 'boolean') {
+        childOsdOpen = e.data.imOsdOpen;
+        notifyOsdOpen(osdState.visible || childOsdOpen);
+      }
     }
   });
 
+  window.__imTvOsdBack = () => {
+    if (!osdState.visible && !childOsdOpen) return false;
+    handleTvKey('back', true);
+    return true;
+  };
+
   // ---- Phone voice search button (top frame of intomovies.vercel.app) ---------------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
+    hideCss.textContent +=
+      '.search-box.im-has-voice{position:relative!important}' +
+      '.search-box.im-has-voice input{padding-right:36px!important}' +
+      '.search-box.im-has-voice input::-webkit-search-cancel-button{margin-right:4px}';
+
     const MIC_SVG =
       '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
       'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -754,7 +801,8 @@
       if (window.__imHasVoice !== true || !window.imVoice) return;
       const tools = document.querySelector('.header-tools');
       const searchBox = tools && tools.querySelector('.search-box');
-      if (!tools || !searchBox || tools.querySelector('.im-phone-voice')) return;
+      if (!tools || !searchBox || searchBox.querySelector('.im-phone-voice')) return;
+      searchBox.classList.add('im-has-voice');
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'im-phone-voice';
@@ -762,13 +810,13 @@
       btn.title = 'Voice search';
       btn.innerHTML = MIC_SVG;
       btn.style.cssText =
-        'width:36px;height:36px;border-radius:999px;border:1px solid rgba(255,255,255,.12);' +
-        'background:rgba(255,255,255,.08);color:#f5f5f7;display:inline-flex;align-items:center;' +
-        'justify-content:center;flex-shrink:0;cursor:pointer';
+        'position:absolute;right:4px;top:50%;transform:translateY(-50%);width:30px;height:30px;' +
+        'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
+        'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
       btn.addEventListener('click', () => {
         try { window.imVoice.postMessage('mic'); } catch (e) {}
       });
-      tools.insertBefore(btn, searchBox.nextSibling);
+      searchBox.appendChild(btn);
     }
 
     window.__imVoiceSearch = (query) => {

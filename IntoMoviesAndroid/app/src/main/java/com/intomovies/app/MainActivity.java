@@ -516,6 +516,11 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (!isLocked() && fullscreenView != null && isTv) {
+            web.evaluateJavascript("!!(window.__imTvOsdBack&&window.__imTvOsdBack())",
+                    v -> { if (!"true".equals(v)) runBack(false); });
+            return;
+        }
         // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
         if (!isLocked() && fullscreenView == null && nav.siteTv()) {
             web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE,

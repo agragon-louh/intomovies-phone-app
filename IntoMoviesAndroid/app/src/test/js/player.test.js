@@ -10,15 +10,16 @@ const {
   TV_OSD_BUTTONS
 } = require('../../main/assets/player.js');
 
-test('shouldFixCinesrcLift applies on Android TV (960x540) unless customized', () => {
+test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, false), true);
   assert.strictEqual(shouldFixCinesrcLift('sub.cinesrc.st', true, 960, 540, false), true);
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, true), false);
+  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, true), true);
 });
 
-test('shouldFixCinesrcLift skips standard phone landscape and applies on tablets', () => {
+test('shouldFixCinesrcLift skips phone landscape/customized tablets and applies on uncustomized tablets', () => {
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 800, 360, false), false);
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 1024, 768, false), true);
+  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 1024, 768, true), false);
   assert.strictEqual(shouldFixCinesrcLift('embedwave.cc', true, 960, 540, false), false);
 });
 
@@ -101,4 +102,20 @@ test('tvOsdStep clicks Skip Intro on OK when OSD is hidden, without opening OSD'
 
   const toggle = tvOsdStep(wake.state, 'ok', 2, true);
   assert.strictEqual(toggle.action, 'toggle');
+});
+
+test('tvOsdStep back closes CC menu first, then hides OSD, then no-ops', () => {
+  const ccOpen = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex: 1 };
+  const closeCc = tvOsdStep(ccOpen, 'back', 2);
+  assert.strictEqual(closeCc.action, null);
+  assert.strictEqual(closeCc.state.ccOpen, false);
+  assert.strictEqual(closeCc.state.visible, true);
+
+  const closeOsd = tvOsdStep(closeCc.state, 'back', 2);
+  assert.strictEqual(closeOsd.action, null);
+  assert.strictEqual(closeOsd.state.visible, false);
+
+  const noop = tvOsdStep(closeOsd.state, 'back', 2);
+  assert.strictEqual(noop.action, null);
+  assert.strictEqual(noop.state.visible, false);
 });
