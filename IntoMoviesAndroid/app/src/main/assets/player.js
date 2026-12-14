@@ -51,7 +51,7 @@
   }
 
   /** Pure state machine for the Netflix-style TV fullscreen player OSD. */
-  function tvOsdStep(state, key, trackCount, hasPrompt) {
+  function tvOsdStep(state, key, trackCount, hasPrompt, hasNativeCc) {
     const s = state || { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
     const tc = Math.max(0, Number(trackCount) || 0);
     const next = (patch) => Object.assign({}, s, patch);
@@ -111,7 +111,10 @@
       if (s.index === 0) return { state: s, action: 'back15' };
       if (s.index === 1) return { state: s, action: 'toggle' };
       if (s.index === 2) return { state: s, action: 'fwd15' };
-      if (s.index === 3) return tc > 0 ? { state: next({ ccOpen: true }), action: null } : { state: s, action: null };
+      if (s.index === 3) {
+        if (hasNativeCc) return { state: next({ visible: false, ccOpen: false }), action: 'cc_native' };
+        return tc > 0 ? { state: next({ ccOpen: true }), action: null } : { state: s, action: null };
+      }
       if (s.index === 4) return { state: s, action: 'speed' };
       if (s.index === 5) return { state: next({ visible: false, ccOpen: false }), action: 'exit_fs' };
     }
@@ -274,8 +277,11 @@
   // subtitles to the very bottom-center, and highlight Skip Intro so OK clicks it directly.
   if (TV && host !== 'intomovies.vercel.app') {
     hideCss.textContent +=
-      'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
+      'html.im-fs .notflix-controlbar,html.im-fs .notflix-custom-time-range,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
       'html.im-fs .notflix-center-btn{display:none!important}' +
+      'html.im-fs .im-native-cc-pos{position:fixed!important;inset:auto 4vw 8vh auto!important;transform:none!important;z-index:2147483647!important}' +
+      'html.im-fs .notflix-settings-menu{max-height:80vh!important}' +
+      '.im-cc-hl{outline:3px solid #fff!important;outline-offset:-3px!important;background:rgba(255,255,255,0.22)!important;color:#fff!important}' +
       'video::-webkit-media-text-track-container{transform:none!important}' +
       ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}' +
       '.video-js .vjs-text-track-display{inset:0 0 2.5vh!important;bottom:2.5vh!important}' +
@@ -506,6 +512,172 @@
     try { v.textTracks.dispatchEvent(new Event('change')); } catch (e) {}
   }
 
+  let nativeCcOpen = false, nativeCcIndex = 0, highlightedNativeCc = null, nativeCcSyncTimers = [];
+
+  function findNativeCcButton() {
+    if (!TV || host === 'intomovies.vercel.app') return null;
+    return document.querySelector('button[aria-label="Subtitle settings"]');
+  }
+
+  function findNativeCcMenu() {
+    if (!TV || host === 'intomovies.vercel.app') return null;
+    const menu = document.querySelector('.notflix-settings-menu');
+    if (!menu || !menu.isConnected || menu.hidden || menu.hasAttribute('data-closed')) return null;
+    if (!menu.getClientRects || !menu.getClientRects().length) return null;
+    return menu;
+  }
+
+  function isNativeCcOpen() {
+    return !!(nativeCcOpen && findNativeCcMenu());
+  }
+
+  function clearNativeCcHighlight() {
+    while (nativeCcSyncTimers.length) clearTimeout(nativeCcSyncTimers.pop());
+    if (highlightedNativeCc) {
+      highlightedNativeCc.classList.remove('im-cc-hl');
+      highlightedNativeCc = null;
+    }
+  }
+
+  function getNativeCcItems(menu) {
+    const root = menu.querySelector('.notflix-settings-body') || menu;
+    const btns = root.querySelectorAll('button');
+    const out = [];
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (b.disabled) continue;
+      if (b.closest && b.closest('[inert], [aria-hidden="true"]')) continue;
+      if (/^(Like|Dislike) this subtitle$/i.test(b.getAttribute('aria-label') || '')) continue;
+      if (/^Upload Subtitles$/i.test((b.textContent || '').trim())) continue;
+      if (!b.getClientRects || !b.getClientRects().length) continue;
+      out.push(b);
+    }
+    return out;
+  }
+
+  function syncNativeCcMenu(preferActive) {
+    const menu = findNativeCcMenu();
+    if (!menu) {
+      clearNativeCcHighlight();
+      nativeCcOpen = false;
+      notifyOsdOpen(osdState.visible || childOsdOpen);
+      return null;
+    }
+    if (menu.parentElement) menu.parentElement.classList.add('im-native-cc-pos');
+    const items = getNativeCcItems(menu);
+    if (highlightedNativeCc) {
+      highlightedNativeCc.classList.remove('im-cc-hl');
+      highlightedNativeCc = null;
+    }
+    if (items.length) {
+      if (preferActive) {
+        const activeIdx = items.findIndex(b => b.getAttribute('aria-pressed') === 'true' || b.classList.contains('bg-white/10'));
+        nativeCcIndex = activeIdx >= 0 ? activeIdx : 0;
+      }
+      nativeCcIndex = Math.max(0, Math.min(items.length - 1, nativeCcIndex));
+      const cur = items[nativeCcIndex];
+      cur.classList.add('im-cc-hl');
+      highlightedNativeCc = cur;
+      try { cur.focus({ preventScroll: true }); } catch (e) {}
+      try { cur.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    } else {
+      nativeCcIndex = 0;
+    }
+    nativeCcOpen = true;
+    notifyOsdOpen(true);
+    return { menu, items };
+  }
+
+  function scheduleNativeCcSync(preferActive) {
+    while (nativeCcSyncTimers.length) clearTimeout(nativeCcSyncTimers.pop());
+    requestAnimationFrame(() => syncNativeCcMenu(preferActive));
+    nativeCcSyncTimers.push(setTimeout(() => syncNativeCcMenu(preferActive), 80));
+    nativeCcSyncTimers.push(setTimeout(() => syncNativeCcMenu(preferActive), 260));
+  }
+
+  function openNativeCcMenu(btn) {
+    nativeCcOpen = true;
+    nativeCcIndex = 0;
+    notifyOsdOpen(true);
+    osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
+    renderOsd(null);
+    btn.click();
+    scheduleNativeCcSync(true);
+  }
+
+  function closeNativeCcMenu(menu) {
+    clearNativeCcHighlight();
+    nativeCcOpen = false;
+    const targetMenu = menu || findNativeCcMenu();
+    if (targetMenu) {
+      try {
+        const ev = new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true
+        });
+        targetMenu.dispatchEvent(ev);
+        document.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true
+        }));
+      } catch (e) {}
+      setTimeout(() => {
+        if (nativeCcOpen || !findNativeCcMenu()) return;
+        try {
+          if (typeof PointerEvent === 'function') {
+            document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+          } else {
+            document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+          }
+        } catch (e) {}
+      }, 60);
+    }
+    notifyOsdOpen(osdState.visible || childOsdOpen);
+    syncPromptHighlight();
+  }
+
+  function handleNativeCcKey(menu, key, v) {
+    if (menu.parentElement) menu.parentElement.classList.add('im-native-cc-pos');
+    if (key === 'media_toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); return; }
+    if (key === 'media_play') { v.play().catch(() => {}); return; }
+    if (key === 'media_pause') { v.pause(); return; }
+    if (key === 'wake') return;
+
+    const items = getNativeCcItems(menu);
+    const titleEl = menu.querySelector('header h2');
+    const title = (titleEl && titleEl.textContent ? titleEl.textContent : '').trim();
+    const backBtn = menu.querySelector('button[data-settings-back]');
+    const inSubView = !!(backBtn && !/^(Subtitles|Settings)$/i.test(title));
+
+    if (key === 'up') {
+      nativeCcIndex = Math.max(0, nativeCcIndex - 1);
+      syncNativeCcMenu(false);
+    } else if (key === 'down') {
+      nativeCcIndex = Math.min(Math.max(0, items.length - 1), nativeCcIndex + 1);
+      syncNativeCcMenu(false);
+    } else if (key === 'left') {
+      if (inSubView) {
+        backBtn.click();
+        scheduleNativeCcSync(true);
+      }
+    } else if (key === 'right') {
+      if (!inSubView && items[nativeCcIndex] && (items[nativeCcIndex].textContent || '').trim() !== 'Off') {
+        items[nativeCcIndex].click();
+        scheduleNativeCcSync(true);
+      }
+    } else if (key === 'ok') {
+      if (items[nativeCcIndex]) {
+        items[nativeCcIndex].click();
+        scheduleNativeCcSync(!inSubView);
+      }
+    } else if (key === 'back') {
+      if (inSubView) {
+        backBtn.click();
+        scheduleNativeCcSync(true);
+      } else {
+        closeNativeCcMenu(menu);
+      }
+    }
+  }
+
   function ensureOsd() {
     if (osdRoot) return;
     osdRoot = document.createElement('div');
@@ -595,7 +767,7 @@
   function syncPromptHighlight() {
     if (!TV || host === 'intomovies.vercel.app') return;
     const fs = inFullscreen || !!(document.fullscreenElement || document.webkitFullscreenElement);
-    const btn = (fs && !osdState.visible) ? findPromptButton() : null;
+    const btn = (fs && !osdState.visible && !isNativeCcOpen()) ? findPromptButton() : null;
     if (highlightedPrompt && highlightedPrompt !== btn) {
       highlightedPrompt.classList.remove('im-skip-hl');
       highlightedPrompt = null;
@@ -665,7 +837,7 @@
       if (document.documentElement) document.documentElement.classList.remove('im-osd-open');
       clearInterval(osdTickTimer);
       osdTickTimer = null;
-      notifyOsdOpen(false);
+      notifyOsdOpen(nativeCcOpen || childOsdOpen);
       syncPromptHighlight();
       return;
     }
@@ -691,9 +863,10 @@
 
     const tracks = getTracks(v);
     const activeCc = activeTrackIndex(tracks);
+    const hasNativeCc = !!findNativeCcButton();
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
-      : (tracks.length > 0 ? 'CC: Off' : 'CC: —');
+      : ((tracks.length > 0 || hasNativeCc) ? 'CC: Off' : 'CC: —');
     const rate = v.playbackRate || 1;
     const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
 
@@ -705,7 +878,7 @@
       b.style.color = sel ? '#111111' : '#ffffff';
       b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
       b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
-      if (i === 3 && tracks.length === 0) b.style.opacity = '0.45';
+      if (i === 3 && tracks.length === 0 && !hasNativeCc) b.style.opacity = '0.45';
       else b.style.opacity = '1';
     }
 
@@ -765,10 +938,21 @@
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     const v = biggestVideo();
     if (v && ((fs && (fs === v || fs.contains(v))) || (outer && !fs))) {
+      const nativeMenu = findNativeCcMenu();
+      if (nativeMenu) {
+        handleNativeCcKey(nativeMenu, key, v);
+        return;
+      }
+      if (nativeCcOpen) {
+        nativeCcOpen = false;
+        clearNativeCcHighlight();
+        notifyOsdOpen(osdState.visible || childOsdOpen);
+      }
       const tracks = getTracks(v);
       const promptBtn = findPromptButton();
+      const nativeCcBtn = findNativeCcButton();
       const prevCcOpen = osdState.ccOpen;
-      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn);
+      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn, !!nativeCcBtn);
       if (step.action === 'activate_prompt' && promptBtn) {
         promptBtn.click();
         promptBtn.classList.remove('im-skip-hl');
@@ -776,6 +960,10 @@
         return;
       }
       osdState = step.state;
+      if (step.action === 'cc_native' && nativeCcBtn) {
+        openNativeCcMenu(nativeCcBtn);
+        return;
+      }
       if (step.action === 'exit_fs') {
         renderOsd(null);
         requestExitFullscreen();
@@ -855,6 +1043,7 @@
     if (!inFullscreen) {
       clearTimeout(holdTimer);
       if (holding) stopHold();
+      closeNativeCcMenu();
       childOsdOpen = false;
       osdChildSource = null;
       notifyOsdOpen(false);
@@ -922,7 +1111,7 @@
     const queryFs = () => {
       const v = biggestVideo();
       const playing = !!(isPlaying || (v && !v.paused && !v.ended));
-      const osdOpen = !!(osdState.visible || childOsdOpen);
+      const osdOpen = !!(osdState.visible || childOsdOpen || isNativeCcOpen());
       try {
         window.parent.postMessage({ imFsQuery: true, imPlaying: playing, imOsdOpen: osdOpen }, '*');
       } catch (e) {}
@@ -996,7 +1185,7 @@
       childOsdOpen = false;
       osdChildSource = null;
     }
-    if (!osdState.visible && !childOsdOpen) return false;
+    if (!osdState.visible && !childOsdOpen && !isNativeCcOpen()) return false;
     handleTvKey('back', true);
     return true;
   };

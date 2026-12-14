@@ -208,3 +208,21 @@ test('preferredTrackMode preserves hidden mode so custom subtitle renderers do n
   assert.strictEqual(preferredTrackMode([{ mode: 'showing' }], undefined), 'showing');
   assert.strictEqual(preferredTrackMode([], undefined), 'showing');
 });
+
+test('tvOsdStep opens native subtitle menu when hasNativeCc is true even with 0 active tracks', () => {
+  const onCc = { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 0 };
+
+  const nativeZero = tvOsdStep(onCc, 'ok', 0, false, true);
+  assert.strictEqual(nativeZero.action, 'cc_native');
+  assert.strictEqual(nativeZero.state.visible, false);
+  assert.strictEqual(nativeZero.state.ccOpen, false);
+
+  const noNativeZero = tvOsdStep(onCc, 'ok', 0, false, false);
+  assert.strictEqual(noNativeZero.action, null);
+  assert.strictEqual(noNativeZero.state.visible, true);
+  assert.strictEqual(noNativeZero.state.ccOpen, false);
+
+  const noNativeTracks = tvOsdStep(onCc, 'ok', 2, false, false);
+  assert.strictEqual(noNativeTracks.action, null);
+  assert.strictEqual(noNativeTracks.state.ccOpen, true);
+});
