@@ -1,13 +1,14 @@
-# IntoMovies update repo
+# IntoMovies update files
 
-The app reads two files from this repo (must be **public**), at
-`https://raw.githubusercontent.com/<owner>/intomovies-updates/main/`:
+The app reads two files from this folder of the public repo, at
+`https://raw.githubusercontent.com/<owner>/intomovies-phone-app/main/IntoMoviesAndroid/updates-repo/`:
 
 | File | What it does |
 |---|---|
 | `update.json` | Newest version. The app checks it at most every 6 hours. |
 | `blocklist.txt` | Extra ad domains, on top of the ones built into the app. Fetched once a day. |
 
+The files are read from the **main** branch, so changes count once they are on main.
 If the repo has another owner or name, change `OWNER` / `REPO` in
 `app/src/main/java/com/intomovies/app/RemoteConfig.java` and rebuild.
 
@@ -17,8 +18,8 @@ If the repo has another owner or name, change `OWNER` / `REPO` in
 2. Build on **the same PC as before** (`gradlew assembleRelease`). The APK is signed with that
    PC's key; an APK signed with another key can't update the app. Back up
    `%USERPROFILE%\.android\debug.keystore`; losing it means uninstalling and reinstalling on every phone.
-3. On GitHub, make a release with tag `v1.2` and attach the APK, named `IntoMovies.apk`.
-4. Edit `update.json` here: the new `versionCode`, `versionName`, the release's APK link
+3. On GitHub (this repo's Releases page), make a release with tag `v1.2` and attach the APK, named `IntoMovies.apk`.
+4. Edit `update.json` in this folder: the new `versionCode`, `versionName`, the release's APK link
    (`.../releases/download/v1.2/IntoMovies.apk`) and a short `notes` line. Commit.
 
 Phones see it the next time IntoMovies opens (within 6 hours) and offer **Update**.
