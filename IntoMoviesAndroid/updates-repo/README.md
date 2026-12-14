@@ -8,7 +8,7 @@ The app reads two files from this repo (must be **public**), at
 | `update.json` | Newest version. The app checks it at most every 6 hours. |
 | `blocklist.txt` | Extra ad domains, on top of the ones built into the app. Fetched once a day. |
 
-If the repo has another owner or name, change `BASE` in
+If the repo has another owner or name, change `OWNER` / `REPO` in
 `app/src/main/java/com/intomovies/app/RemoteConfig.java` and rebuild.
 
 ## Publish an update

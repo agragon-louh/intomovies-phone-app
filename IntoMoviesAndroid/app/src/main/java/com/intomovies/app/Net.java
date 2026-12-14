@@ -35,7 +35,7 @@ final class Net {
         }
         if (e instanceof HttpStatusException) {
             return ((HttpStatusException) e).code == 404
-                    ? "the update file isn't on GitHub (check the link in update.json)"
+                    ? "the update file couldn't be found"
                     : "GitHub didn't send the file";
         }
         if (e instanceof TooBigException) return "the file is too big";

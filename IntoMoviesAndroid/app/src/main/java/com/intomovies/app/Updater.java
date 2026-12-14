@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executor;
 
 /**
@@ -72,7 +73,8 @@ final class Updater {
     private final Executor bg;
     private final Handler ui;
     private final SharedPreferences prefs;
-    private volatile boolean cancelled;
+    /** Cancel switch of the download now running; each download has its own. */
+    private volatile AtomicBoolean cancelled = new AtomicBoolean();
     private volatile HttpURLConnection download;   // so onDestroy can cut it off
 
     Updater(Activity act, Executor bg, Handler ui) {
@@ -92,7 +94,7 @@ final class Updater {
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
                 prefs.edit().putLong("lastCheck", now).apply();
-                if (u.code > BuildConfig.VERSION_CODE && u.apk.startsWith("https://")) {
+                if (u.code > BuildConfig.VERSION_CODE && u.apk.startsWith(RemoteConfig.APK_PREFIX)) {
                     ui.post(() -> offer(u));
                 }
             } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try next launch
@@ -101,8 +103,12 @@ final class Updater {
 
     private void offer(Update u) {
         if (gone()) return;
-        String msg = "IntoMovies " + u.name + " is ready to install."
-                + (u.notes.isEmpty() ? "" : "\n\n" + u.notes);
+        // Notes come from the repo: keep them short, and the name too, so a bad file can't
+        // fill the dialog with instructions.
+        String name = u.name.length() > 20 ? u.name.substring(0, 20) : u.name;
+        String notes = u.notes.length() > 300 ? u.notes.substring(0, 300) + "…" : u.notes;
+        String msg = "IntoMovies " + name + " is ready to install."
+                + (notes.isEmpty() ? "" : "\n\nWhat's new: " + notes);
         new AlertDialog.Builder(act)
                 .setTitle("Update available")
                 .setMessage(msg)
@@ -122,8 +128,10 @@ final class Updater {
                         + "\"Allow from this source\", then press Back to come back here. "
                         + "You only do this once.")
                 .setPositiveButton("Continue", (d, w) -> {
+                    // commit(), not apply(): Android 11 may kill the app as soon as the setting
+                    // is turned on, before a background write lands.
                     prefs.edit().putString("pending", u.toJson())
-                            .putLong("pendingAt", System.currentTimeMillis()).apply();
+                            .putLong("pendingAt", System.currentTimeMillis()).commit();
                     try {
                         act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                 Uri.parse("package:" + act.getPackageName())));
@@ -147,6 +155,7 @@ final class Updater {
         if (age < 0 || age > PENDING_MAX_AGE_MS) return;   // stale: the next check offers it again
         try {
             Update u = Update.from(new JSONObject(json));
+            if (!u.apk.startsWith(RemoteConfig.APK_PREFIX)) return;
             if (act.getPackageManager().canRequestPackageInstalls()) download(u);
             else toast("Update cancelled: IntoMovies isn't allowed to install updates.");
         } catch (org.json.JSONException ignored) { }
@@ -154,13 +163,14 @@ final class Updater {
 
     /** The activity is going away: stop a running download (it can't finish into a dead window). */
     void onDestroy() {
-        cancelled = true;
+        cancelled.set(true);
         HttpURLConnection c = download;
         if (c != null) new Thread(c::disconnect).start();   // disconnect may touch the network
     }
 
     private void download(Update u) {
-        cancelled = false;
+        AtomicBoolean stop = new AtomicBoolean();   // this download's own cancel switch
+        cancelled = stop;
         float dp = act.getResources().getDisplayMetrics().density;
         TextView text = new TextView(act);
         text.setText("Downloading IntoMovies " + u.name + "…");
@@ -177,12 +187,13 @@ final class Updater {
                 .setTitle("Updating")
                 .setView(box)
                 .setCancelable(false)
-                .setNegativeButton("Cancel", (d, w) -> cancelled = true)
+                .setNegativeButton("Cancel", (d, w) -> stop.set(true))
                 .show();
 
         bg.execute(() -> {
             PackageInstaller installer = act.getPackageManager().getPackageInstaller();
             PackageInstaller.Session session = null;
+            int sessionId = -1;
             HttpURLConnection c = null;
             try {
                 c = Net.open(u.apk);
@@ -193,14 +204,15 @@ final class Updater {
                         PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(act.getPackageName());   // only this app can be installed
                 if (len > 0) params.setSize(len);
-                session = installer.openSession(installer.createSession(params));
+                sessionId = installer.createSession(params);
+                session = installer.openSession(sessionId);
                 try (InputStream in = c.getInputStream();
                      OutputStream out = session.openWrite("base.apk", 0, len > 0 ? len : -1)) {
                     byte[] buf = new byte[64 * 1024];
                     long done = 0;
                     int lastPct = -1;
                     for (int n; (n = in.read(buf)) > 0; ) {
-                        if (cancelled) throw new IOException("cancelled");
+                        if (stop.get()) throw new IOException("cancelled");
                         done += n;
                         if (done > MAX_APK_BYTES) throw new Net.TooBigException();
                         out.write(buf, 0, n);
@@ -214,7 +226,7 @@ final class Updater {
                     }
                     session.fsync(out);
                 }
-                if (cancelled) throw new IOException("cancelled");
+                if (stop.get()) throw new IOException("cancelled");
 
                 // The installer's answer comes back to the (exported) activity. Only an answer
                 // carrying this random token, which no other app can know, is acted on.
@@ -231,16 +243,20 @@ final class Updater {
                 session.commit(pi.getIntentSender());
                 session.close();
                 session = null;
+                sessionId = -1;
                 ui.post(() -> { if (!gone()) dlg.dismiss(); });
             } catch (Exception e) {
+                // Abandon by id too: openSession can fail after createSession made one.
                 if (session != null) {
                     try { session.abandon(); } catch (Exception ignored) { }
+                } else if (sessionId != -1) {
+                    try { installer.abandonSession(sessionId); } catch (Exception ignored) { }
                 }
                 String why = Net.plainReason(e);
                 ui.post(() -> {
                     if (gone()) return;
                     dlg.dismiss();
-                    if (!cancelled) toast("Update failed: " + why + ". Try again later.");
+                    if (!stop.get()) toast("Update failed: " + why + ". Try again later.");
                 });
             } finally {
                 download = null;
@@ -301,9 +317,10 @@ final class Updater {
                 || status == PackageInstaller.STATUS_FAILURE_ABORTED) {   // done, or user tapped Cancel
             return true;
         }
-        if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
-            toast("Update failed: this update was built with a different signing key. "
-                    + "Uninstall IntoMovies and install the new APK by hand.");
+        if (status == PackageInstaller.STATUS_FAILURE_CONFLICT
+                || status == PackageInstaller.STATUS_FAILURE_INVALID) {
+            // Not this app signed with our key. Never suggest working around that check.
+            toast("This update couldn't be verified, so it wasn't installed.");
         } else if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
             toast("Update failed: not enough storage space on this device.");
         } else {

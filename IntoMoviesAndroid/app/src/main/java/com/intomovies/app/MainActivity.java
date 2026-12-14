@@ -247,7 +247,9 @@ public class MainActivity extends Activity {
         if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
 
         updater = new Updater(this, bg, ui);
-        updater.handleIntent(getIntent());
+        // Only on a fresh start: a recreate() keeps the old intent, and the installer's
+        // "Install update?" screen must not open again each time.
+        if (state == null) updater.handleIntent(getIntent());
         updater.checkSoon();
 
         // Back button (Android 13+ uses this; older versions call onBackPressed).
