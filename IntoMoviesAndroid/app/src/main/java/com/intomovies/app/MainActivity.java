@@ -63,6 +63,8 @@ public class MainActivity extends Activity {
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean docStartScripts;
     private String tvNavJs;
+    /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
+    private String tvBootJs;
     private final NavMode nav = new NavMode();
     private boolean isTv;
     private Updater updater;
@@ -201,8 +203,10 @@ public class MainActivity extends Activity {
                 if (loadingView != null) loadingView.setVisibility(View.GONE);
                 if (!loadFailed && offline != null) offline.hide();
                 // Old WebViews can't run a script at document start: load the TV script now.
-                if (tvNavJs != null && !docStartScripts && isAllowedTop(Uri.parse(url))) {
-                    view.evaluateJavascript(tvNavJs, null);
+                if (!docStartScripts && isAllowedTop(Uri.parse(url))) {
+                    // The boot script goes first: it reloads the page once if TV mode wasn't saved yet.
+                    if (tvBootJs != null) view.evaluateJavascript("window.__imBootLate=true;\n" + tvBootJs, null);
+                    if (tvNavJs != null) view.evaluateJavascript(tvNavJs, null);
                 }
                 if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
             }
@@ -305,6 +309,12 @@ public class MainActivity extends Activity {
         // TV: the highlight script, only for the main frame of the site itself.
         if (isTv) {
             tvNavJs = readAsset("tvnav.js");
+            tvBootJs = readAsset("tvboot.js");
+            // The boot script goes first so the site reads its saved TV choice after we set it.
+            if (tvBootJs != null && docStartScripts) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        web, tvBootJs, java.util.Collections.singleton("https://" + HOME_HOST));
+            }
             if (tvNavJs != null && docStartScripts) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         web, tvNavJs, java.util.Collections.singleton("https://" + HOME_HOST));
