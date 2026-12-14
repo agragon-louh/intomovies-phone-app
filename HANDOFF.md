@@ -9,14 +9,14 @@ WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
 - **Version:** 1.1 (versionCode 2). Working toward v1.2: a good Android TV experience.
-- **Main branch of work:** `bigger-features-pip-tv-updates` (includes merged `claude/adoring-heisenberg-d21d01` at `f240a2d` plus TV UX + voice search). Nothing is pushed since `3aff78b`. `origin` is a **public** GitHub repo.
+- **Current branch:** `main` (locally fast-forward merged `bigger-features-pip-tv-updates` at `7bd7a85`; unpushed). `origin` is a **public** GitHub repo.
 - **Plan:** `IntoMoviesAndroid/ROADMAP-v1.2.md`. Read the section "Revised after the TV test"
   first; it replaces the older items below it.
 - **Rule for v1.2:** the site has its own TV mode now. The site drives the TV experience; the
   app only helps it.
 
 ## In progress
-- **TV UX overhaul + V12-E microphone search landed on `bigger-features-pip-tv-updates`:**
+- **TV UX overhaul, predictive search, V12-E voice search, and blind-review fixes merged locally into `main`:**
   - Watch-page D-pad order (`tvboot.js`): opens on Middle Play (`.big-play`), then Down steps through Season → Episode → Bottom Play → My List. Clicking Play on TV now auto-enters fullscreen cleanly; Back returns to the watch page and restores focus to the watch controls (`.tv-fullscreen-toggle` → Seasons → Episodes → Bottom Play → My List); `MainActivity.handleBack()` guards against rapid double-Back skips.
   - Server bar hidden while playing & fullscreen (`player.js`): hydration-proof `MutationObserver` in `<head>` + `syncEmbedWaveUi()` forces `.emb-bar` / `.emb-badge` hidden on `play`/`playing` (including direct `<video>` frames on `embedwave.cc`) and fullscreen, and resets `im-playing` cleanly on child `pagehide` / `imFsQuery` reloads.
   - Netflix-style TV fullscreen player (`player.js`, `MainActivity`, `MediaKeys`): no `TvCursor` dot in fullscreen; **any** remote navigation/media/Menu/Info/Captions press while the OSD is hidden wakes the bottom OSD settings bar first (with Play/Pause highlighted and zero unintended play/pause/seek side effects, auto-hiding cleanly after 5s while playing and cleaning up if `<video>` unmounts), and subsequent presses operate `↺ 15s`, `▶ Play`/`⏸ Pause`, `15s ↻`, `CC` track picker (preserving `'hidden'` track mode on custom renderers to prevent duplicate captions), playback speed, timeline scrub, or `⛶ Exit` fullscreen; Back closes an open CC list or OSD first before leaving fullscreen (`pagehide`, `imFsQuery`, and `osdChildSource` identity keep nested state accurate if a player iframe reloads or detaches); CC track list scrolls cleanly and long track names truncate cleanly; TV subtitles (including native `<track>`, Video.js, and Cinesrc) are pinned unconditionally to very bottom-center (`2.5vh`, lifting cleanly when the OSD opens); actually-visible **Skip Intro** and **Next Episode** prompts are auto-highlighted so pressing OK activates them immediately.
@@ -33,11 +33,11 @@ WebView. The website is the owner's brother's; this repo never changes it.
 4. Held for v1.3: own phone remote, native video player, the remaining K11 items.
 
 ## Tested and not tested
-- **Passing on `bigger-features-pip-tv-updates`:** `gradlew testDebugUnitTest assembleRelease` (35 JVM unit tests, none skipped) and 34 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
+- **Passing on `main`:** `gradlew testDebugUnitTest assembleRelease` (35 JVM unit tests, none skipped) and 34 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
   - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
-- **Never run on a device:** the latest build after blind-review #4 fixes (`app-release.apk`, 398,977 bytes).
+- **Ready for device testing (built on `main`):** `app-release.apk` (`398,977` bytes).
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,
