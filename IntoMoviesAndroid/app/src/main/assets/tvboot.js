@@ -46,7 +46,8 @@
   } catch (e) { /* storage blocked: the site stays in its own default */ }
 
   var style = document.createElement('style');
-  style.textContent = '.tv-mode-toggle{display:none !important}';
+  style.textContent = '.tv-mode-toggle{display:none !important}' +
+    'html.im-fs .tv-fullscreen .tv-player-controls{display:none !important}';
   // At document start there may be no <html> yet: add it as soon as the page has one.
   function addStyle() {
     var host = document.head || document.documentElement;

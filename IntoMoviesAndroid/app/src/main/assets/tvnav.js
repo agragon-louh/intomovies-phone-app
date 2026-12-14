@@ -88,9 +88,12 @@
 
   // The site's TV mode came on after we had started: undo everything we put on the page, once.
   var steppedAside = false;
+  var watchId = null;
+  function stopWatch() { if (watchId != null) { clearInterval(watchId); watchId = null; } }
   function stepAside() {
     if (steppedAside) return;
     steppedAside = true;
+    stopWatch();
     rootEl().classList.remove('im-keys');
     if (style.parentNode) style.parentNode.removeChild(style);
     var marked = doc.querySelectorAll('[data-im-hl],[data-im-nokb],[data-im-armed],[data-im-player]');
@@ -281,7 +284,6 @@
   // After a page or view change (or when the focused item goes away) land on the first useful item.
   // Paused whenever active is false (e.g. during fullscreen video or pointer mode) to avoid DOM layout work.
   var settleAt = 0;
-  var watchId = null;
   function watchTick() {
     if (siteTv()) { stepAside(); return; }
     if (!active) return;
@@ -296,8 +298,7 @@
     if (c && !c.hasAttribute('data-im-hl')) c.setAttribute('data-im-hl', '1');
   }
   function startWatch() { if (watchId === null) watchId = setInterval(watchTick, 400); }
-  function stopWatch() { if (watchId !== null) { clearInterval(watchId); watchId = null; } }
-  startWatch();
+  if (!siteTv()) startWatch();
 
   window.__imNav = {
     SITE_TV: -2,

@@ -654,16 +654,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * The banner is native, so the page can't highlight it. While it has the highlight: Up goes
-     * back to the page, Left/Right move between Update and x. From the page, Down at the very end
-     * of the page (tvnav.js stamps __imNavEdge) goes to the banner.
+     * The banner is native, so the page can't highlight it. While it has the highlight: Down goes
+     * back to the page (the banner sits at the top on TV), Left/Right move between Update and x.
+     * From the fallback highlight, Down at the very end of the page (tvnav.js stamps __imNavEdge)
+     * also goes to the banner.
      */
     private boolean handleBannerKey(android.view.KeyEvent e) {
         if (!updater.bannerVisible()) return false;
         int k = e.getKeyCode();
         if (updater.bannerHasFocus()) {
             if (k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
                     web.requestFocus();
                 }
                 return true;
