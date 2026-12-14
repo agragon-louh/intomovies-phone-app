@@ -1,0 +1,2 @@
+# Extra ad domains for IntoMovies. One per line; subdomains are blocked too.
+# The app downloads this file once a day, so new domains work without a new APK.

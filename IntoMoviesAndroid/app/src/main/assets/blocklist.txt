@@ -1,5 +1,5 @@
 # Built-in ad/tracker blocklist. One domain per line; subdomains are blocked too.
-# Add your own in %LOCALAPPDATA%\IntoMovies\blocklist.txt (same format) - no rebuild needed.
+# More domains are downloaded from the update repo once a day (see RemoteConfig.java), no rebuild needed.
 
 # Google ads / tracking
 doubleclick.net

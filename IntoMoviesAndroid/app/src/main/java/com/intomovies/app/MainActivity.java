@@ -42,12 +42,23 @@ public class MainActivity extends Activity {
             "intomovies.vercel.app", "vidsrc.to", "vidnest.fun", "megaplay.buzz", "embedwave.cc",
             "image.tmdb.org", "graphql.anilist.co", "fonts.googleapis.com", "fonts.gstatic.com"));
 
-    /** Runs in every page: window.open does nothing. */
+    /**
+     * window.open does nothing. Only needed on old WebViews that can't run player.js (which does
+     * the same in every frame) at document start.
+     */
     private static final String GUARD_JS =
             "try{Object.defineProperty(window,'open',{value:function(){return null},writable:false})}"
             + "catch(e){window.open=function(){return null}}";
 
-    private final Set<String> blocked = new HashSet<>();
+    /** Read on WebView's network thread while the remote list is added in the background. */
+    private final Set<String> blocked = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<>());
+    private final java.util.concurrent.ExecutorService bg =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean docStartScripts;
+    private boolean isTv;
+    private Updater updater;
+    private TvCursor tvCursor;
     private WebView web;
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
     private FrameLayout root;
@@ -59,11 +70,16 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         loadBlocklist();
+        RemoteBlocklist.load(this, blocked, bg);
+        android.app.UiModeManager uiMode = getSystemService(android.app.UiModeManager.class);
+        isTv = uiMode != null && uiMode.getCurrentModeType()
+                == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         // Keep the page clear of the status and navigation bars (edge-to-edge is on by default).
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
+        // Before Android 11 the window isn't edge-to-edge, so Android keeps it clear of the bars.
+        if (android.os.Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (fullscreenView == null) {
                 android.graphics.Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -120,13 +136,21 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 loadFailed = false;
-                view.evaluateJavascript(GUARD_JS, null);
+                if (!docStartScripts) view.evaluateJavascript(GUARD_JS, null);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 refresh.setRefreshing(false);
                 if (!loadFailed) hideError();
+            }
+
+            /** The page's renderer crashed or was killed for memory (common on TVs): start over
+             *  instead of letting the whole app crash. */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                recreate();
+                return true;
             }
 
             @Override
@@ -162,6 +186,8 @@ public class MainActivity extends Activity {
                 if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
                 hintPending = true;
                 ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
+                tvCursor.bringToFront();
+                updatePipParams();
                 setSystemBarsHidden(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             }
@@ -179,6 +205,7 @@ public class MainActivity extends Activity {
                 endSwipe();
                 hideSwipeHint();
                 setSystemBarsHidden(false);
+                updatePipParams();
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
                 fullscreenCallback = null;
@@ -198,12 +225,20 @@ public class MainActivity extends Activity {
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
+            docStartScripts = true;
         }
 
         buildLockUi();
         buildErrorUi();
         buildSwipeUi();
         watchNetwork();
+
+        tvCursor = new TvCursor(this, root, ui, () -> fullscreenView != null ? fullscreenView : web);
+        if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
+
+        updater = new Updater(this, bg, ui);
+        updater.handleIntent(getIntent());
+        updater.checkSoon();
 
         // Back button (Android 13+ uses this; older versions call onBackPressed).
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -318,6 +353,10 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
+        // A real finger on the screen: the remote-control pointer gets out of the way.
+        // (The pointer's own taps go straight to the page and never come through here.)
+        if (action == MotionEvent.ACTION_DOWN && tvCursor != null && tvCursor.isShown()) tvCursor.hide();
+        if (isInPictureInPictureMode()) return super.dispatchTouchEvent(e);
         if (swipe == SW_BRIGHT || swipe == SW_VOLUME) {          // mid-swipe: the player sees nothing
             boolean ownFingerUp = action == MotionEvent.ACTION_POINTER_UP
                     && e.getPointerId(e.getActionIndex()) == swipePointer;
@@ -444,6 +483,7 @@ public class MainActivity extends Activity {
     private final Runnable showSwipeHint = () -> {
         hintPending = false;
         if (fullscreenView == null || locked || swipe == SW_BRIGHT || swipe == SW_VOLUME) return;
+        if (isTv || isInPictureInPictureMode()) return;   // swipes are for touch screens
         android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
         int shown = p.getInt(PREF_HINTS, 0);
         if (shown >= HINT_TIMES) return;
@@ -696,7 +736,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void setSystemBarsHidden(boolean hide) {
+        if (android.os.Build.VERSION.SDK_INT < 30) {     // Android 8-10 (many TVs and Fire Sticks)
+            getWindow().getDecorView().setSystemUiVisibility(hide
+                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    : View.SYSTEM_UI_FLAG_VISIBLE);
+            return;
+        }
         WindowInsetsController c = getWindow().getInsetsController();
         if (c == null) return;
         if (hide) {
@@ -769,7 +817,9 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Android 12 and older; 13+ uses the OnBackInvokedCallback registered in onCreate. */
     @SuppressWarnings("deprecation")
+    @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() { handleBack(); }
 
@@ -779,14 +829,92 @@ public class MainActivity extends Activity {
         web.saveState(out);
     }
 
-    @Override
-    protected void onPause() { super.onPause(); web.onPause(); }
+    // ---- Remote control (Android TV) --------------------------------------------------------
 
     @Override
-    protected void onResume() { super.onResume(); web.onResume(); }
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (!locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
+        return super.dispatchKeyEvent(e);
+    }
+
+    // ---- Picture-in-picture -------------------------------------------------------------------
+    // Leaving the app (Home, or switching apps) during a fullscreen video shrinks it into a small
+    // window that keeps playing. Android 12+ does this smoothly by itself (auto-enter); older
+    // versions are sent into it from onUserLeaveHint.
+
+    private boolean hasPip() {
+        return getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private android.app.PictureInPictureParams pipParams() {
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(new android.util.Rational(16, 9));
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(fullscreenView != null);
+        return b.build();
+    }
+
+    private void updatePipParams() {
+        if (!hasPip()) return;
+        try { setPictureInPictureParams(pipParams()); } catch (Exception ignored) { }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (android.os.Build.VERSION.SDK_INT < 31 && fullscreenView != null && hasPip()) {
+            try { enterPictureInPictureMode(pipParams()); } catch (Exception ignored) { }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration cfg) {
+        super.onPictureInPictureModeChanged(inPip, cfg);
+        if (inPip) {
+            // Nothing but the video in the small window.
+            setLocked(false);
+            endSwipe();
+            hideSwipeHint();
+            ui.removeCallbacks(hideLock);
+            lockButton.animate().cancel();
+            lockButton.setVisibility(View.GONE);
+            levelBadge.setVisibility(View.GONE);
+            if (tvCursor != null) tvCursor.hide();
+        }
+    }
+
+    // ---- Lifecycle ------------------------------------------------------------------------------
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        if (updater != null) updater.handleIntent(intent);
+    }
+
+    /** In picture-in-picture the activity is paused but must keep playing. */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (!isInPictureInPictureMode()) web.onPause();
+    }
+
+    /** Fully hidden (including the small window being closed): stop playback. */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        web.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+        if (updater != null) updater.onResume();
+    }
 
     @Override
     protected void onDestroy() {
+        bg.shutdownNow();
         if (netCallback != null) {
             try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(netCallback); }
             catch (Exception ignored) { }

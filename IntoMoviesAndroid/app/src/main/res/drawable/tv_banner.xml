@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android TV home-screen banner (320 x 180 dp): the app icon on black. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#000000" />
+        </shape>
+    </item>
+    <item android:width="180dp" android:height="180dp" android:gravity="center"
+        android:drawable="@mipmap/ic_launcher_foreground" />
+</layer-list>

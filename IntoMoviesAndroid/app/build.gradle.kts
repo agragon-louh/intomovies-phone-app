@@ -10,8 +10,8 @@ android {
         applicationId = "com.intomovies.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
@@ -22,6 +22,10 @@ android {
             // Signed with this PC's debug key so it installs directly; fine for family use.
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true   // BuildConfig.VERSION_CODE, for the update check
     }
 
     compileOptions {
