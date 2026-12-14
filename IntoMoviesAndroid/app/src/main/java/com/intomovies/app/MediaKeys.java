@@ -24,26 +24,6 @@ final class MediaKeys {
         }
     }
 
-    /**
-     * Extra remote keys handled during TV fullscreen video while the pointer is hidden:
-     * OK toggles play/pause, Left/Right seek 15 s (Up/Down remain free to summon the pointer).
-     */
-    static String hiddenPointerCommandFor(int keyCode) {
-        switch (keyCode) {
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_NUMPAD_ENTER:
-            case KeyEvent.KEYCODE_BUTTON_A:
-                return TOGGLE;
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-                return BACK;
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
-                return FORWARD;
-            default:
-                return null;
-        }
-    }
-
     /** Key names routed to player.js's Netflix-style TV fullscreen OSD (no cursor in player). */
     static String tvPlayerKeyFor(int keyCode) {
         switch (keyCode) {

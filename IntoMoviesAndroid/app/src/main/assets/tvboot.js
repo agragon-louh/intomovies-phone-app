@@ -33,12 +33,82 @@
     return !inFs && !hasDialog && !!hasToggle && until > 0 && now <= until;
   }
 
+  function normalizeSuggestions(items, limit) {
+    var cap = Math.max(1, Number(limit) || 6);
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < (items ? items.length : 0); i++) {
+      var it = items[i];
+      if (!it) continue;
+      var title = String(it.title || '').replace(/\s+/g, ' ').trim();
+      if (!title) continue;
+      var meta = String(it.meta || '').replace(/\s+/g, ' ').trim();
+      var key = title.toLowerCase() + '|' + meta.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push({ title: title, meta: meta });
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  function parseTmdbSuggestions(data, fallbackType, limit) {
+    var raw = data && Array.isArray(data.results) ? data.results : [];
+    var mapped = [];
+    for (var i = 0; i < raw.length; i++) {
+      var r = raw[i];
+      if (!r || (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv')) continue;
+      var title = String(r.title || r.name || '').trim();
+      if (!title) continue;
+      var isTvItem = r.media_type === 'tv' || (!r.media_type && fallbackType === 'tv');
+      var year = String(r.release_date || r.first_air_date || '').slice(0, 4);
+      var meta = (isTvItem ? 'TV' : 'Movie') + (/^\d{4}$/.test(year) ? ' · ' + year : '');
+      mapped.push({ title: title, meta: meta });
+    }
+    return normalizeSuggestions(mapped, limit);
+  }
+
+  function parseAnimeSuggestions(data, limit) {
+    var media = data && data.data && data.data.Page && Array.isArray(data.data.Page.media)
+      ? data.data.Page.media : [];
+    var mapped = [];
+    for (var i = 0; i < media.length; i++) {
+      var m = media[i];
+      if (!m) continue;
+      var title = String((m.title && (m.title.english || m.title.romaji)) || '').trim();
+      if (!title) continue;
+      var yr = m.startDate && m.startDate.year ? String(m.startDate.year) : '';
+      var meta = 'Anime' + (/^\d{4}$/.test(yr) ? ' · ' + yr : '');
+      mapped.push({ title: title, meta: meta });
+    }
+    return normalizeSuggestions(mapped, limit);
+  }
+
+  function filterLocalTitles(titles, query, limit) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    var prefix = [];
+    var sub = [];
+    for (var i = 0; i < (titles ? titles.length : 0); i++) {
+      var t = String(titles[i] || '').replace(/\s+/g, ' ').trim();
+      if (!t) continue;
+      var lo = t.toLowerCase();
+      if (lo.indexOf(q) === 0) prefix.push({ title: t, meta: '' });
+      else if (lo.indexOf(q) > 0) sub.push({ title: t, meta: '' });
+    }
+    return normalizeSuggestions(prefix.concat(sub), limit);
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
       needsReload: needsReload,
       viewportContent: viewportContent,
       nextWatchIndex: nextWatchIndex,
-      shouldAutoFullscreen: shouldAutoFullscreen
+      shouldAutoFullscreen: shouldAutoFullscreen,
+      normalizeSuggestions: normalizeSuggestions,
+      parseTmdbSuggestions: parseTmdbSuggestions,
+      parseAnimeSuggestions: parseAnimeSuggestions,
+      filterLocalTitles: filterLocalTitles
     };
   }
 
@@ -63,7 +133,13 @@
     '.tv-dialog-backdrop.im-search-bar .tv-dialog>h2,.tv-dialog-backdrop.im-search-bar .tv-search-value,.tv-dialog-backdrop.im-search-bar .tv-key-grid,.tv-dialog-backdrop.im-search-bar .tv-search-actions,.tv-dialog-backdrop.im-search-bar .tv-dialog-close{display:none !important}' +
     '.im-search-row{display:flex;align-items:center;gap:12px}' +
     '.im-search-input{flex:1;min-width:0;min-height:54px;padding:10px 18px;border-radius:12px;border:2px solid rgba(255,255,255,0.22);background:#000;color:#fff;font-size:1.1rem}' +
-    '.im-voice-btn{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}';
+    '.im-voice-btn{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}' +
+    '.im-suggest-list{display:none;margin-top:10px;border-top:1px solid rgba(255,255,255,0.14);padding-top:8px;max-height:38vh;overflow-y:auto}' +
+    '.im-suggest-list.open{display:flex;flex-direction:column;gap:4px}' +
+    '.im-suggest-item{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding:10px 16px;border-radius:10px;border:2px solid transparent;background:rgba(255,255,255,0.06);color:#f5f5f7;font-size:1.02rem;text-align:left;cursor:pointer}' +
+    '.im-suggest-item:focus{background:#fff;color:#111;border-color:#fff;outline:none}' +
+    '.im-suggest-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}' +
+    '.im-suggest-meta{flex-shrink:0;font-size:0.86rem;opacity:0.72}';
 
   function addStyle() {
     var host = document.head || document.documentElement;
@@ -265,15 +341,93 @@
   }
 
   var focusResultGen = 0;
+  var suppressSearchFocus = false;
+  var tvSuggestCache = {};
+  var tvSuggestKeys = [];
+  var tvSuggestTimer = null;
+  var tvSuggestAbort = null;
+  var tvSuggestGen = 0;
+
   function cancelFocusFirstResult() { focusResultGen++; }
 
   window.addEventListener('keydown', function () {
     if (focusResultGen) cancelFocusFirstResult();
   }, true);
 
-  function focusFirstResult() {
+  function activeTvTab() {
+    var btn = document.querySelector('.nav-links button.active');
+    var txt = btn ? btn.textContent || '' : '';
+    if (/anime/i.test(txt)) return 'anime';
+    if (/tv/i.test(txt)) return 'tv';
+    if (/movie/i.test(txt)) return 'movie';
+    return 'multi';
+  }
+
+  function localTvTitles() {
+    var els = document.querySelectorAll('.poster-button[aria-label]');
+    var out = [];
+    for (var i = 0; i < els.length; i++) {
+      out.push((els[i].getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim());
+    }
+    return out;
+  }
+
+  function fetchTvSuggestions(query, tab, signal) {
+    var key = tab + '|' + query.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(tvSuggestCache, key)) {
+      return Promise.resolve(tvSuggestCache[key]);
+    }
+    var req;
+    if (tab === 'anime') {
+      req = fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          query: 'query($search:String){Page(page:1,perPage:6){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){title{english romaji}startDate{year}}}}',
+          variables: { search: query }
+        }),
+        signal: signal
+      }).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { return d ? parseAnimeSuggestions(d, 6) : []; });
+    } else {
+      var path = 'search/' + (tab === 'tv' ? 'tv' : tab === 'movie' ? 'movie' : 'multi');
+      var qs = new URLSearchParams({ path: path, page: '1', query: query }).toString();
+      req = fetch('/api/tmdb?' + qs, { signal: signal })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { return d ? parseTmdbSuggestions(d, tab, 6) : []; });
+    }
+    return req.catch(function (err) {
+      if (err && err.name === 'AbortError') throw err;
+      return [];
+    }).then(function (items) {
+      if (!items.length) items = filterLocalTitles(localTvTitles(), query, 6);
+      if (items.length) {
+        if (tvSuggestKeys.length >= 40) {
+          var oldest = tvSuggestKeys.shift();
+          delete tvSuggestCache[oldest];
+        }
+        tvSuggestKeys.push(key);
+        tvSuggestCache[key] = items;
+      }
+      return items;
+    });
+  }
+
+  function clearTvSuggest() {
+    tvSuggestGen++;
+    if (tvSuggestTimer) { clearTimeout(tvSuggestTimer); tvSuggestTimer = null; }
+    if (tvSuggestAbort) { try { tvSuggestAbort.abort(); } catch (e) {} tvSuggestAbort = null; }
+    var list = document.querySelector('.im-suggest-list');
+    if (list) {
+      list.classList.remove('open');
+      list.innerHTML = '';
+    }
+  }
+
+  function focusFirstResult(preferredTitle) {
     var myGen = ++focusResultGen;
     var delays = [120, 320, 650];
+    var want = preferredTitle ? ('view ' + String(preferredTitle).trim().toLowerCase()) : '';
     function attempt() {
       if (myGen !== focusResultGen) return;
       if (!document.documentElement.classList.contains('tv-mode')) return;
@@ -282,7 +436,17 @@
       var safeToMove = !active || active === document.body
         || (active.classList && (active.classList.contains('tv-search') || active.classList.contains('im-voice-btn')));
       if (!safeToMove) return;
-      var poster = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+      var posters = document.querySelectorAll('.movie-grid .poster-button');
+      var poster = null;
+      if (want && posters.length) {
+        for (var i = 0; i < posters.length; i++) {
+          var lbl = String(posters[i].getAttribute('aria-label') || '').trim().toLowerCase();
+          if (lbl === want && isShownEl(posters[i])) { poster = posters[i]; break; }
+        }
+      }
+      if (!poster) {
+        poster = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+      }
       if (isShownEl(poster)) {
         focusResultGen++;
         poster.focus({ preventScroll: true });
@@ -294,16 +458,19 @@
     }
   }
 
-  function closeSearchBar() {
+  function closeSearchBar(preferredTitle) {
+    suppressSearchFocus = false;
+    clearTvSuggest();
     var input = document.querySelector('.im-search-input');
     var q = input ? String(input.value || '').trim() : '';
     if (input && typeof input.blur === 'function') input.blur();
     var closeBtn = document.querySelector('.tv-dialog-backdrop.im-search-bar .tv-dialog-close');
     if (closeBtn) closeBtn.click();
-    if (q) focusFirstResult();
+    var pick = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle : q;
+    if (q) focusFirstResult(pick);
   }
 
-  function syncSearchValue(targetText, closeAfter) {
+  function syncSearchValue(targetText, closeAfter, preferredTitle) {
     var target = String(targetText || '').slice(0, 100);
     var cur = readSiteSearch();
     searchGen++;
@@ -311,13 +478,13 @@
     var myGen = searchGen;
 
     if (target === cur) {
-      if (closeAfter) closeSearchBar();
+      if (closeAfter) closeSearchBar(preferredTitle);
       return;
     }
     if (target === '') {
       var clr = findActionButton('Clear');
       if (clr) clr.click();
-      if (closeAfter) searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(); }, 24);
+      if (closeAfter) searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(preferredTitle); }, 24);
       return;
     }
     if (target.length === cur.length + 1 && target.indexOf(cur) === 0 && !closeAfter) {
@@ -340,7 +507,7 @@
         dispatchSiteKey(target.charAt(pos++));
         searchTimer = setTimeout(step, 16);
       } else if (closeAfter) {
-        searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(); }, 24);
+        searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(preferredTitle); }, 24);
       }
     }
     searchTimer = setTimeout(step, 16);
@@ -384,7 +551,96 @@
     input.placeholder = 'Type movie, TV show, or anime…';
     input.value = readSiteSearch();
     input.setAttribute('aria-label', 'Search titles');
-    input.addEventListener('input', function () { syncSearchValue(input.value, false); });
+
+    var suggestList = document.createElement('div');
+    suggestList.className = 'im-suggest-list';
+    suggestList.setAttribute('role', 'listbox');
+
+    function pickSuggestion(it) {
+      suppressSearchFocus = true;
+      clearTvSuggest();
+      input.value = it.title;
+      syncSearchValue(it.title, true, it.title);
+    }
+
+    function renderTvSuggest(items) {
+      suggestList.innerHTML = '';
+      if (!items.length || !dialog.isConnected) {
+        suggestList.classList.remove('open');
+        return;
+      }
+      var rowEls = [];
+      for (var i = 0; i < items.length; i++) {
+        (function (it, idx) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'im-suggest-item';
+          var titleSpan = document.createElement('span');
+          titleSpan.className = 'im-suggest-title';
+          titleSpan.textContent = it.title;
+          btn.appendChild(titleSpan);
+          if (it.meta) {
+            var metaSpan = document.createElement('span');
+            metaSpan.className = 'im-suggest-meta';
+            metaSpan.textContent = it.meta;
+            btn.appendChild(metaSpan);
+          }
+          btn.addEventListener('click', function () { pickSuggestion(it); });
+          btn.addEventListener('keydown', function (e) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (idx + 1 < rowEls.length) {
+                rowEls[idx + 1].focus();
+                try { rowEls[idx + 1].scrollIntoView({ block: 'nearest' }); } catch (err) {}
+              }
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (idx > 0) {
+                rowEls[idx - 1].focus();
+                try { rowEls[idx - 1].scrollIntoView({ block: 'nearest' }); } catch (err) {}
+              } else {
+                input.focus();
+              }
+            } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              e.stopPropagation();
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              pickSuggestion(it);
+            }
+          });
+          rowEls.push(btn);
+          suggestList.appendChild(btn);
+        })(items[i], i);
+      }
+      suggestList.classList.add('open');
+    }
+
+    function scheduleTvSuggest(text) {
+      var q = String(text || '').trim();
+      if (q.length < 2) { clearTvSuggest(); return; }
+      var gen = ++tvSuggestGen;
+      if (tvSuggestTimer) clearTimeout(tvSuggestTimer);
+      if (tvSuggestAbort) { try { tvSuggestAbort.abort(); } catch (e) {} tvSuggestAbort = null; }
+      tvSuggestTimer = setTimeout(function () {
+        if (gen !== tvSuggestGen) return;
+        var ac = typeof AbortController === 'function' ? new AbortController() : null;
+        tvSuggestAbort = ac;
+        fetchTvSuggestions(q, activeTvTab(), ac ? ac.signal : undefined).then(function (items) {
+          if (gen === tvSuggestGen && dialog.isConnected && !suppressSearchFocus) {
+            renderTvSuggest(items);
+          }
+        }, function () {});
+      }, 180);
+    }
+
+    input.addEventListener('input', function () {
+      syncSearchValue(input.value, false);
+      scheduleTvSuggest(input.value);
+    });
 
     var btns = [];
     if (window.__imHasVoice === true && window.imVoice) {
@@ -402,6 +658,7 @@
     clearBtn.textContent = 'Clear';
     clearBtn.addEventListener('click', function () {
       input.value = '';
+      clearTvSuggest();
       syncSearchValue('', false);
       input.focus();
     });
@@ -411,14 +668,31 @@
     doneBtn.type = 'button';
     doneBtn.className = 'primary-button';
     doneBtn.textContent = 'Done';
-    doneBtn.addEventListener('click', closeSearchBar);
+    doneBtn.addEventListener('click', function () { closeSearchBar(); });
     btns.push(doneBtn);
 
+    function moveDownToSuggestOrClose() {
+      var firstItem = suggestList.classList.contains('open') && suggestList.querySelector('.im-suggest-item');
+      if (firstItem) {
+        firstItem.focus();
+        try { firstItem.scrollIntoView({ block: 'nearest' }); } catch (err) {}
+      } else {
+        closeSearchBar();
+      }
+    }
+
     input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
         closeSearchBar();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        moveDownToSuggestOrClose();
       } else if (e.key === 'ArrowRight' && input.selectionStart === input.value.length
           && input.selectionEnd === input.value.length && btns.length) {
         e.preventDefault();
@@ -429,47 +703,64 @@
 
     btns.forEach(function (b, idx) {
       b.addEventListener('keydown', function (e) {
-        if (e.key === 'ArrowLeft') {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+        } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
           e.stopPropagation();
           if (idx === 0) input.focus();
           else btns[idx - 1].focus();
-        } else if (e.key === 'ArrowRight' && idx + 1 < btns.length) {
+        } else if (e.key === 'ArrowRight') {
           e.preventDefault();
           e.stopPropagation();
-          btns[idx + 1].focus();
+          if (idx + 1 < btns.length) btns[idx + 1].focus();
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
           e.stopPropagation();
-          closeSearchBar();
+          moveDownToSuggestOrClose();
         }
       });
     });
 
     row.appendChild(input);
     for (var i = 0; i < btns.length; i++) row.appendChild(btns[i]);
-    dialog.insertBefore(row, dialog.firstChild);
+    dialog.insertBefore(suggestList, dialog.firstChild);
+    dialog.insertBefore(row, suggestList);
 
-    requestAnimationFrame(function () { input.focus(); });
+    requestAnimationFrame(function () { if (!suppressSearchFocus) input.focus(); });
   }
 
   window.__imVoiceSearch = function (query) {
     var q = String(query || '').slice(0, 100);
+    clearTvSuggest();
     var openInput = document.querySelector('.im-search-input');
     if (openInput) {
+      suppressSearchFocus = true;
       openInput.value = q;
-      syncSearchValue(q, true);
+      syncSearchValue(q, true, q);
       return;
     }
     var searchBtn = document.querySelector('.tv-search');
     if (!searchBtn) return;
+    suppressSearchFocus = true;
     searchBtn.click();
-    requestAnimationFrame(function () {
-      enhanceSearchDialog();
-      var input = document.querySelector('.im-search-input');
-      if (input) input.value = q;
-      syncSearchValue(q, true);
-    });
+    var tries = 0;
+    function waitDialog() {
+      if (document.querySelector('.tv-search-value')) {
+        enhanceSearchDialog();
+        var input = document.querySelector('.im-search-input');
+        if (input) input.value = q;
+        syncSearchValue(q, true, q);
+        return;
+      }
+      if (++tries < 25) {
+        setTimeout(waitDialog, 25);
+      } else {
+        suppressSearchFocus = false;
+      }
+    }
+    waitDialog();
   };
 
   function tickUi() {

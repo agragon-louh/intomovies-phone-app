@@ -21,25 +21,18 @@ public class MediaKeysTest {
         assertNull(MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_NEXT));
     }
 
-    @Test public void mapsHiddenPointerKeys() {
-        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_CENTER));
-        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_ENTER));
-        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_NUMPAD_ENTER));
-        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_BUTTON_A));
-        assertEquals("back", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_LEFT));
-        assertEquals("fwd", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_RIGHT));
-        assertNull(MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_UP));
-        assertNull(MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_DOWN));
-    }
-
     @Test public void mapsTvFullscreenOsdKeys() {
         assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_CENTER));
         assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_ENTER));
+        assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_NUMPAD_ENTER));
+        assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_BUTTON_A));
         assertEquals("left", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_LEFT));
         assertEquals("right", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_RIGHT));
         assertEquals("up", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_UP));
         assertEquals("down", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_DOWN));
         assertEquals("media_toggle", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        assertEquals("media_play", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PLAY));
+        assertEquals("media_pause", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PAUSE));
         assertEquals("media_fwd", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD));
         assertEquals("media_back", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_REWIND));
         assertEquals("wake", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MENU));

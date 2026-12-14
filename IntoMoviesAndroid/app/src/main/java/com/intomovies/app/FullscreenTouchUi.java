@@ -253,9 +253,14 @@ final class FullscreenTouchUi {
     void onExitFullscreen() {
         fullscreen = false;
         ui.removeCallbacks(showLockDelayed);
+        ui.removeCallbacks(hideLock);
+        ui.removeCallbacks(hideBadge);
         lastTapUpTime = 0;
         setLocked(false);
+        lockButton.animate().cancel();
         lockButton.setVisibility(View.GONE);
+        levelBadge.animate().cancel();
+        levelBadge.setVisibility(View.GONE);
         setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
         endSwipe();
         hideSwipeHint();
@@ -347,10 +352,9 @@ final class FullscreenTouchUi {
                     if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
                             && downY >= h * 0.15f && downY <= h * 0.85f) {
                         long now = e.getEventTime();
-                        if (now - lastTapUpTime <= LOCK_TAP_DELAY_MS) {
-                            lastTapUpTime = 0;
-                        } else {
-                            lastTapUpTime = now;
+                        boolean multiTap = (now - lastTapUpTime) <= LOCK_TAP_DELAY_MS;
+                        lastTapUpTime = now;
+                        if (!multiTap) {
                             ui.postDelayed(showLockDelayed, LOCK_TAP_DELAY_MS);
                         }
                     }

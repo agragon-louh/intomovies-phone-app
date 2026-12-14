@@ -1,7 +1,16 @@
 // Run with: node --test app/src/test/js/tvboot.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { needsReload, viewportContent, nextWatchIndex, shouldAutoFullscreen } = require('../../main/assets/tvboot.js');
+const {
+  needsReload,
+  viewportContent,
+  nextWatchIndex,
+  shouldAutoFullscreen,
+  normalizeSuggestions,
+  parseTmdbSuggestions,
+  parseAnimeSuggestions,
+  filterLocalTitles
+} = require('../../main/assets/tvboot.js');
 
 test('at document start nothing needs a reload', () => {
   assert.strictEqual(needsReload(false, null, '1'), false);
@@ -49,4 +58,42 @@ test('shouldAutoFullscreen fires only inside the click window when toggle exists
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, false, false, false), false);
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, true, false), false);
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, false, true), false);
+});
+
+test('predictive search helpers parse TMDB, AniList, and local fallback titles', () => {
+  const tmdb = parseTmdbSuggestions({
+    results: [
+      { media_type: 'person', name: 'Keanu Reeves' },
+      { media_type: 'movie', title: 'Dune', release_date: '2021-10-22' },
+      { media_type: 'movie', title: 'Dune', release_date: '2021-10-22' },
+      { media_type: 'tv', name: 'Dark', first_air_date: '2017-12-01' },
+      { title: 'Fallout', first_air_date: '2024-04-10' }
+    ]
+  }, 'tv', 6);
+  assert.deepStrictEqual(tmdb, [
+    { title: 'Dune', meta: 'Movie · 2021' },
+    { title: 'Dark', meta: 'TV · 2017' },
+    { title: 'Fallout', meta: 'TV · 2024' }
+  ]);
+
+  const anime = parseAnimeSuggestions({
+    data: {
+      Page: {
+        media: [
+          { title: { english: 'Attack on Titan', romaji: 'Shingeki no Kyojin' }, startDate: { year: 2013 } },
+          { title: { english: null, romaji: 'Frieren' }, startDate: { year: 2023 } }
+        ]
+      }
+    }
+  }, 6);
+  assert.deepStrictEqual(anime, [
+    { title: 'Attack on Titan', meta: 'Anime · 2013' },
+    { title: 'Frieren', meta: 'Anime · 2023' }
+  ]);
+
+  assert.deepStrictEqual(
+    filterLocalTitles(['The Batman', 'Batman Begins', 'batMAN begins', 'Superman'], 'bat', 6),
+    [{ title: 'Batman Begins', meta: '' }, { title: 'The Batman', meta: '' }]
+  );
+  assert.strictEqual(normalizeSuggestions([{ title: 'A' }, { title: 'B' }, { title: 'C' }], 2).length, 2);
 });

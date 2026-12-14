@@ -9,7 +9,11 @@ const {
   isNextEpisodeLabel,
   isPromptButtonLabel,
   tvOsdStep,
-  TV_OSD_BUTTONS
+  TV_OSD_BUTTONS,
+  normalizeSuggestions,
+  parseTmdbSuggestions,
+  parseAnimeSuggestions,
+  filterLocalTitles
 } = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
@@ -165,4 +169,34 @@ test('tvOsdStep back closes CC menu first, then hides OSD, then no-ops', () => {
   const noop = tvOsdStep(closeOsd.state, 'back', 2);
   assert.strictEqual(noop.action, null);
   assert.strictEqual(noop.state.visible, false);
+});
+
+test('predictive search helpers normalize, parse TMDB/AniList, and rank local fallback', () => {
+  assert.deepStrictEqual(
+    parseTmdbSuggestions({
+      results: [
+        { media_type: 'person', name: 'Tom Hanks' },
+        { title: 'Inception', release_date: '2010-07-16' },
+        { media_type: 'tv', name: 'Arcane', first_air_date: '2021-11-06' },
+        { title: 'Inception', release_date: '2010-07-16' }
+      ]
+    }, 'movie', 6),
+    [
+      { title: 'Inception', meta: 'Movie · 2010' },
+      { title: 'Arcane', meta: 'TV · 2021' }
+    ]
+  );
+
+  assert.deepStrictEqual(
+    parseAnimeSuggestions({
+      data: { Page: { media: [{ title: { english: null, romaji: 'Bleach' }, startDate: { year: 2004 } }] } }
+    }, 6),
+    [{ title: 'Bleach', meta: 'Anime · 2004' }]
+  );
+
+  assert.deepStrictEqual(
+    filterLocalTitles(['Inside Out', 'Oppenheimer', 'Oprah'], 'op', 6),
+    [{ title: 'Oppenheimer', meta: '' }, { title: 'Oprah', meta: '' }]
+  );
+  assert.strictEqual(normalizeSuggestions([{ title: 'X' }, { title: 'Y' }], 1).length, 1);
 });

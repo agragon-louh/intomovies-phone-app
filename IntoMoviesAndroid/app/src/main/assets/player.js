@@ -118,6 +118,72 @@
     return { state: s, action: null };
   }
 
+  function normalizeSuggestions(items, limit) {
+    const cap = Math.max(1, Number(limit) || 6);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < (items ? items.length : 0); i++) {
+      const it = items[i];
+      if (!it) continue;
+      const title = String(it.title || '').replace(/\s+/g, ' ').trim();
+      if (!title) continue;
+      const meta = String(it.meta || '').replace(/\s+/g, ' ').trim();
+      const key = title.toLowerCase() + '|' + meta.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ title, meta });
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  function parseTmdbSuggestions(data, fallbackType, limit) {
+    const raw = data && Array.isArray(data.results) ? data.results : [];
+    const mapped = [];
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      if (!r || (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv')) continue;
+      const title = String(r.title || r.name || '').trim();
+      if (!title) continue;
+      const isTvItem = r.media_type === 'tv' || (!r.media_type && fallbackType === 'tv');
+      const year = String(r.release_date || r.first_air_date || '').slice(0, 4);
+      const meta = (isTvItem ? 'TV' : 'Movie') + (/^\d{4}$/.test(year) ? ' · ' + year : '');
+      mapped.push({ title, meta });
+    }
+    return normalizeSuggestions(mapped, limit);
+  }
+
+  function parseAnimeSuggestions(data, limit) {
+    const media = data && data.data && data.data.Page && Array.isArray(data.data.Page.media)
+      ? data.data.Page.media : [];
+    const mapped = [];
+    for (let i = 0; i < media.length; i++) {
+      const m = media[i];
+      if (!m) continue;
+      const title = String((m.title && (m.title.english || m.title.romaji)) || '').trim();
+      if (!title) continue;
+      const yr = m.startDate && m.startDate.year ? String(m.startDate.year) : '';
+      const meta = 'Anime' + (/^\d{4}$/.test(yr) ? ' · ' + yr : '');
+      mapped.push({ title, meta });
+    }
+    return normalizeSuggestions(mapped, limit);
+  }
+
+  function filterLocalTitles(titles, query, limit) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const prefix = [];
+    const sub = [];
+    for (let i = 0; i < (titles ? titles.length : 0); i++) {
+      const t = String(titles[i] || '').replace(/\s+/g, ' ').trim();
+      if (!t) continue;
+      const lo = t.toLowerCase();
+      if (lo.indexOf(q) === 0) prefix.push({ title: t, meta: '' });
+      else if (lo.indexOf(q) > 0) sub.push({ title: t, meta: '' });
+    }
+    return normalizeSuggestions(prefix.concat(sub), limit);
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
       shouldFixCinesrcLift,
@@ -127,7 +193,11 @@
       isNextEpisodeLabel,
       isPromptButtonLabel,
       tvOsdStep,
-      TV_OSD_BUTTONS
+      TV_OSD_BUTTONS,
+      normalizeSuggestions,
+      parseTmdbSuggestions,
+      parseAnimeSuggestions,
+      filterLocalTitles
     };
   }
 
@@ -162,7 +232,8 @@
     hideCss.textContent +=
       '@media (orientation:portrait){' +
       '.emb-bar{background:#000!important}' +
-      '.emb-frame{top:56px!important;height:calc(100% - 56px)!important}}' +
+      'html:not(.im-fs):not(.im-playing) .emb-frame{top:56px!important;height:calc(100% - 56px)!important}' +
+      'html.im-fs .emb-frame,html.im-playing .emb-frame{top:0!important;height:100%!important}}' +
       'html.im-fs .emb-bar,html.im-fs .emb-badge,' +
       'html.im-playing .emb-bar,html.im-playing .emb-badge{display:none!important}';
   }
@@ -178,7 +249,8 @@
       hideCss.textContent +=
         ':root{--subtitle-lift:0px!important}' +
         '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
-        ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}';
+        ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}' +
+        ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}';
       if (!hasCustomized) {
         hideCss.textContent +=
           ':root{--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
@@ -197,6 +269,7 @@
       'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
       'html.im-fs .notflix-center-btn{display:none!important}' +
       'video::-webkit-media-text-track-container{transform:none!important}' +
+      ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}' +
       '.video-js .vjs-text-track-display{inset:0 0 2.5vh!important;bottom:2.5vh!important}' +
       ':root.im-osd-open .video-js .vjs-text-track-display{inset:0 0 20vh!important;bottom:20vh!important}' +
       '.im-skip-hl{outline:4px solid #fff!important;outline-offset:4px!important;' +
@@ -253,6 +326,12 @@
 
   // Bubble shown on the left or right of the video (22% clears the phone lock button).
   let badge = null, hideTimer = null;
+  function overlayContainer() {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && fs.tagName !== 'VIDEO') return fs;
+    return (fs && fs.parentElement) || document.body || document.documentElement;
+  }
+
   function show(text, side, sticky) {
     if (!badge) {
       badge = document.createElement('div');
@@ -262,7 +341,7 @@
         `pointer-events:none;padding:${pad};border-radius:999px;background:rgba(0,0,0,.55);` +
         `color:#fff;font:${font};transition:opacity .2s;opacity:0`;
     }
-    const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+    const container = overlayContainer();
     if (badge.parentNode !== container) container.appendChild(badge);
     badge.textContent = text;
     badge.style.left = side === 'L' ? '22%' : '';
@@ -294,6 +373,7 @@
   // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
   if (!TV) {
     document.addEventListener('touchstart', e => {
+      if (holding) stopHold();
       video = null;
       if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
       if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
@@ -332,12 +412,12 @@
 
     document.addEventListener('touchend', e => {
       clearTimeout(holdTimer);
-      if (!video) return;
       if (holding) {
         stopHold();
         e.preventDefault(); e.stopPropagation();
         return;
       }
+      if (!video) return;
       const now = performance.now();
       if (now - lastTapTime < DOUBLE_MS && side === lastSide) {
         seekTotal += SEEK;
@@ -573,7 +653,7 @@
     notifyOsdOpen(true);
     syncPromptHighlight();
 
-    const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+    const container = overlayContainer();
     if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
     if (document.documentElement) document.documentElement.classList.add('im-osd-open');
 
@@ -812,6 +892,7 @@
     const queryFs = () => { try { window.parent.postMessage({ imFsQuery: true }, '*'); } catch (e) {} };
     queryFs();
     window.addEventListener('load', queryFs);
+    window.addEventListener('pagehide', () => notifyOsdOpen(false));
     setTimeout(queryFs, 500);
     setTimeout(queryFs, 1500);
     setTimeout(queryFs, 3000);
@@ -840,6 +921,8 @@
     }
     if (isFromChild(e.source)) {
       if (e.data.imFsQuery === true) {
+        childOsdOpen = false;
+        notifyOsdOpen(osdState.visible || childOsdOpen);
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
@@ -862,17 +945,31 @@
   });
 
   window.__imTvOsdBack = () => {
+    if (childOsdOpen && !document.querySelector('iframe')) {
+      childOsdOpen = false;
+    }
     if (!osdState.visible && !childOsdOpen) return false;
     handleTvKey('back', true);
     return true;
   };
 
-  // ---- Phone voice search button (top frame of intomovies.vercel.app) ---------------------
+  // ---- Phone voice + predictive search (top frame of intomovies.vercel.app) ----------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
     hideCss.textContent +=
       '.search-box.im-has-voice{position:relative!important}' +
       '.search-box.im-has-voice input{padding-right:36px!important}' +
-      '.search-box.im-has-voice input::-webkit-search-cancel-button{margin-right:4px}';
+      '.search-box.im-has-voice input::-webkit-search-cancel-button{margin-right:4px}' +
+      '.im-phone-suggest{position:fixed;z-index:2147483640;display:none;flex-direction:column;gap:2px;' +
+      'padding:6px;border-radius:14px;background:rgba(18,18,22,0.97);' +
+      'border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 32px rgba(0,0,0,0.65);' +
+      'max-height:45vh;overflow-y:auto;overscroll-behavior:contain}' +
+      '.im-phone-suggest.open{display:flex}' +
+      '.im-phone-suggest-item{display:flex;align-items:center;justify-content:space-between;gap:12px;' +
+      'width:100%;padding:11px 14px;border:none;border-radius:10px;background:transparent;' +
+      'color:#f5f5f7;font:500 14px system-ui,-apple-system,sans-serif;text-align:left;cursor:pointer}' +
+      '.im-phone-suggest-item:active{background:rgba(255,255,255,0.14)}' +
+      '.im-phone-suggest-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.im-phone-suggest-meta{flex-shrink:0;font-size:12px;color:rgba(245,245,247,0.62)}';
 
     const MIC_SVG =
       '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
@@ -880,44 +977,210 @@
       '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>' +
       '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
 
-    function ensurePhoneMic() {
-      if (window.__imHasVoice !== true || !window.imVoice) return;
-      const tools = document.querySelector('.header-tools');
-      const searchBox = tools && tools.querySelector('.search-box');
-      if (!tools || !searchBox || searchBox.querySelector('.im-phone-voice')) return;
-      searchBox.classList.add('im-has-voice');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'im-phone-voice';
-      btn.setAttribute('aria-label', 'Voice search');
-      btn.title = 'Voice search';
-      btn.innerHTML = MIC_SVG;
-      btn.style.cssText =
-        'position:absolute;right:4px;top:50%;transform:translateY(-50%);width:30px;height:30px;' +
-        'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
-        'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
-      btn.addEventListener('click', () => {
-        try { window.imVoice.postMessage('mic'); } catch (e) {}
-      });
-      searchBox.appendChild(btn);
+    const suggestCache = new Map();
+    let suggestDrop = null, suggestTimer = null, suggestAbort = null, suggestGen = 0;
+
+    function activeTab() {
+      const btn = document.querySelector('.nav-links button.active');
+      const txt = btn ? btn.textContent || '' : '';
+      if (/anime/i.test(txt)) return 'anime';
+      if (/tv/i.test(txt)) return 'tv';
+      if (/movie/i.test(txt)) return 'movie';
+      return 'multi';
     }
 
+    function localPosterTitles() {
+      const els = document.querySelectorAll('.poster-button[aria-label]');
+      const out = [];
+      for (let i = 0; i < els.length; i++) {
+        out.push((els[i].getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim());
+      }
+      return out;
+    }
+
+    async function fetchSuggestions(query, tab, signal) {
+      const key = tab + '|' + query.toLowerCase();
+      if (suggestCache.has(key)) return suggestCache.get(key);
+      let items = [];
+      try {
+        if (tab === 'anime') {
+          const resp = await fetch('https://graphql.anilist.co', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              query: 'query($search:String){Page(page:1,perPage:6){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){title{english romaji}startDate{year}}}}',
+              variables: { search: query }
+            }),
+            signal
+          });
+          if (resp.ok) items = parseAnimeSuggestions(await resp.json(), 6);
+        } else {
+          const path = 'search/' + (tab === 'tv' ? 'tv' : tab === 'movie' ? 'movie' : 'multi');
+          const resp = await fetch('/api/tmdb?' + new URLSearchParams({ path, page: '1', query }), { signal });
+          if (resp.ok) items = parseTmdbSuggestions(await resp.json(), tab, 6);
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+      }
+      if (!items.length) items = filterLocalTitles(localPosterTitles(), query, 6);
+      if (items.length) {
+        if (suggestCache.size >= 40) suggestCache.delete(suggestCache.keys().next().value);
+        suggestCache.set(key, items);
+      }
+      return items;
+    }
+
+    function hidePhoneSuggest() {
+      suggestGen++;
+      clearTimeout(suggestTimer);
+      suggestTimer = null;
+      if (suggestAbort) { try { suggestAbort.abort(); } catch (e) {} suggestAbort = null; }
+      if (suggestDrop) {
+        suggestDrop.classList.remove('open');
+        suggestDrop.innerHTML = '';
+      }
+    }
+
+    function setReactInputValue(input, val) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, String(val || ''));
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function positionPhoneSuggest(searchBox) {
+      if (!suggestDrop || !searchBox) return;
+      const r = searchBox.getBoundingClientRect();
+      const w = Math.min(Math.max(r.width, 260), window.innerWidth - 24);
+      const left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12));
+      suggestDrop.style.width = w + 'px';
+      suggestDrop.style.left = left + 'px';
+      suggestDrop.style.top = Math.max(8, r.bottom + 6) + 'px';
+    }
+
+    function showPhoneSuggest(items, input, searchBox) {
+      if (!suggestDrop) {
+        suggestDrop = document.createElement('div');
+        suggestDrop.className = 'im-phone-suggest';
+        suggestDrop.setAttribute('role', 'listbox');
+      }
+      if (suggestDrop.parentNode !== document.body && document.body) document.body.appendChild(suggestDrop);
+      suggestDrop.innerHTML = '';
+      if (!items.length || !input || !input.isConnected) {
+        suggestDrop.classList.remove('open');
+        return;
+      }
+      positionPhoneSuggest(searchBox);
+      items.forEach((it) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'im-phone-suggest-item';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'im-phone-suggest-title';
+        titleSpan.textContent = it.title;
+        row.appendChild(titleSpan);
+        if (it.meta) {
+          const metaSpan = document.createElement('span');
+          metaSpan.className = 'im-phone-suggest-meta';
+          metaSpan.textContent = it.meta;
+          row.appendChild(metaSpan);
+        }
+        row.addEventListener('pointerdown', (e) => e.preventDefault());
+        row.addEventListener('mousedown', (e) => e.preventDefault());
+        row.addEventListener('click', () => {
+          hidePhoneSuggest();
+          setReactInputValue(input, it.title);
+          if (typeof input.blur === 'function') input.blur();
+        });
+        suggestDrop.appendChild(row);
+      });
+      suggestDrop.classList.add('open');
+    }
+
+    function ensurePhoneSearchUi() {
+      const tools = document.querySelector('.header-tools');
+      const searchBox = tools && tools.querySelector('.search-box');
+      if (!tools || !searchBox) return;
+
+      if (window.__imHasVoice === true && window.imVoice && !searchBox.querySelector('.im-phone-voice')) {
+        searchBox.classList.add('im-has-voice');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'im-phone-voice';
+        btn.setAttribute('aria-label', 'Voice search');
+        btn.title = 'Voice search';
+        btn.innerHTML = MIC_SVG;
+        btn.style.cssText =
+          'position:absolute;right:4px;top:50%;transform:translateY(-50%);width:30px;height:30px;' +
+          'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
+          'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
+        btn.addEventListener('click', () => {
+          hidePhoneSuggest();
+          try { window.imVoice.postMessage('mic'); } catch (e) {}
+        });
+        searchBox.appendChild(btn);
+      }
+
+      const input = searchBox.querySelector('input');
+      if (input && input.dataset.imPred !== '1') {
+        input.dataset.imPred = '1';
+        const schedule = () => {
+          const q = input.value.trim();
+          if (q.length < 2) { hidePhoneSuggest(); return; }
+          const gen = ++suggestGen;
+          clearTimeout(suggestTimer);
+          if (suggestAbort) { try { suggestAbort.abort(); } catch (e) {} suggestAbort = null; }
+          suggestTimer = setTimeout(async () => {
+            if (gen !== suggestGen) return;
+            const ac = typeof AbortController === 'function' ? new AbortController() : null;
+            suggestAbort = ac;
+            try {
+              const items = await fetchSuggestions(q, activeTab(), ac ? ac.signal : undefined);
+              if (gen === suggestGen && document.activeElement === input) {
+                showPhoneSuggest(items, input, searchBox);
+              }
+            } catch (e) {}
+          }, 180);
+        };
+        input.addEventListener('input', schedule);
+        input.addEventListener('focus', () => { if (input.value.trim().length >= 2) schedule(); });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' || e.key === 'Enter') hidePhoneSuggest();
+        });
+        input.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (document.activeElement !== input) hidePhoneSuggest();
+          }, 120);
+        });
+        searchBox.addEventListener('click', (e) => {
+          if (e.target && e.target.closest('button:not(.im-phone-voice)')) hidePhoneSuggest();
+        }, true);
+      }
+    }
+
+    document.addEventListener('pointerdown', (e) => {
+      if (!suggestDrop || !suggestDrop.classList.contains('open')) return;
+      const t = e.target;
+      if (t && (suggestDrop.contains(t) || (t.closest && t.closest('.search-box')))) return;
+      hidePhoneSuggest();
+    }, true);
+    window.addEventListener('scroll', hidePhoneSuggest, { passive: true });
+    window.addEventListener('resize', hidePhoneSuggest);
+
     window.__imVoiceSearch = (query) => {
+      hidePhoneSuggest();
       const input = document.querySelector('.search-box input');
       if (!input) return;
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, String(query || ''));
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      setReactInputValue(input, query);
       if (typeof input.blur === 'function') input.blur();
     };
 
-    const bootPhoneMic = () => {
-      ensurePhoneMic();
+    const bootPhoneSearch = () => {
+      ensurePhoneSearchUi();
       if (document.body) {
-        new MutationObserver(ensurePhoneMic).observe(document.body, { childList: true, subtree: true });
+        new MutationObserver(ensurePhoneSearchUi).observe(document.body, { childList: true, subtree: true });
       }
     };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootPhoneMic);
-    else bootPhoneMic();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootPhoneSearch);
+    else bootPhoneSearch();
   }
 })();

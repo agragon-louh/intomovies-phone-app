@@ -575,11 +575,7 @@ public class MainActivity extends Activity {
      * element holds the video acts on it.
      */
     private boolean handleMediaKey(android.view.KeyEvent e) {
-        int k = e.getKeyCode();
-        String cmd = MediaKeys.commandFor(k);
-        if (cmd == null && isTv && tvCursor != null && !tvCursor.isShown()) {
-            cmd = MediaKeys.hiddenPointerCommandFor(k);
-        }
+        String cmd = MediaKeys.commandFor(e.getKeyCode());
         if (cmd == null) return false;
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
             web.evaluateJavascript(MediaKeys.script(cmd), null);
