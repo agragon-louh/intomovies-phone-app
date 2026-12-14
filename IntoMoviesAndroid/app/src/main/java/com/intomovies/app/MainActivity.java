@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        web = new WebView(this);
+        web = new KeyboardWebView(this);
         web.setBackgroundColor(Color.BLACK);
 
         // Pull down at the top of the page to reload, like Chrome.
