@@ -4,6 +4,11 @@
  * of intomovies.vercel.app. The app turns it on and off with __imNav.setActive(true|false) when
  * the viewer switches to the pointer, and reads __imNav.count() to know whether the page has
  * anything to highlight. No bridge: the app only calls evaluateJavascript.
+ *
+ * The site has its own TV mode (class "tv-mode" on <html>) with its own arrow keys. While that is
+ * on, this script does nothing: no keys, no frame, no field changes, no player box. It is only a
+ * fallback for a page without the site's TV mode. count() then answers SITE_TV (-2) so the app
+ * knows the site is in charge.
  */
 (function (root) {
   'use strict';
@@ -49,7 +54,15 @@
     return (r.r - r.l) >= vw * 0.4 && (r.b - r.t) >= vh * 0.25;
   }
 
-  if (typeof module === 'object' && module.exports) module.exports = { pickNext: pickNext, isPlayerFrame: isPlayerFrame };
+  // The site's own TV mode is on when <html> carries this class (a class list or a class string).
+  var SITE_TV_CLASS = 'tv-mode';
+  function isSiteTvClass(classes) {
+    return (' ' + String(classes || '').replace(/\s+/g, ' ') + ' ').indexOf(' ' + SITE_TV_CLASS + ' ') >= 0;
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { pickNext: pickNext, isPlayerFrame: isPlayerFrame, isSiteTvClass: isSiteTvClass };
+  }
 
   // ---- In the page --------------------------------------------------------------------------
   if (typeof window === 'undefined' || !window.document) return;
@@ -64,12 +77,32 @@
 
   var style = doc.createElement('style');
   style.textContent =
-    'html.im-keys [data-im-hl]:focus{outline:4px solid #fff !important;outline-offset:3px !important;' +
+    'html.im-keys:not(.tv-mode) [data-im-hl]:focus{outline:4px solid #fff !important;outline-offset:3px !important;' +
     'box-shadow:0 0 0 8px rgba(0,0,0,.65) !important;z-index:2147483000;}';
   function addStyle() { (doc.head || doc.documentElement).appendChild(style); }
   if (doc.head) addStyle(); else doc.addEventListener('DOMContentLoaded', addStyle);
 
   function rootEl() { return doc.documentElement; }
+
+  function siteTv() { return isSiteTvClass(rootEl().className); }
+
+  // The site's TV mode came on after we had started: undo everything we put on the page, once.
+  var steppedAside = false;
+  function stepAside() {
+    if (steppedAside) return;
+    steppedAside = true;
+    rootEl().classList.remove('im-keys');
+    if (style.parentNode) style.parentNode.removeChild(style);
+    var marked = doc.querySelectorAll('[data-im-hl],[data-im-nokb],[data-im-armed],[data-im-player]');
+    for (var i = 0; i < marked.length; i++) {
+      var el = marked[i];
+      if (el.hasAttribute('data-im-nokb')) el.removeAttribute('inputmode');
+      if (el.hasAttribute('data-im-tab')) el.removeAttribute('tabindex');
+      ['data-im-hl', 'data-im-nokb', 'data-im-armed', 'data-im-player', 'data-im-tab'].forEach(function (a) {
+        el.removeAttribute(a);
+      });
+    }
+  }
 
   function inHiddenRow(el) {
     // Off to the side is fine only inside a row that scrolls sideways (a poster row).
@@ -104,7 +137,7 @@
       var box = f.closest('.player-frame, .player') || f.parentElement;
       if (!box || box.hasAttribute('data-im-player')) continue;
       box.setAttribute('data-im-player', '1');
-      if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '0');
+      if (!box.hasAttribute('tabindex')) { box.setAttribute('tabindex', '0'); box.setAttribute('data-im-tab', '1'); }
       box.__imFrame = f;
     }
   }
@@ -144,7 +177,7 @@
     arming = false;
   }
   doc.addEventListener('focusout', function (e) {
-    if (arming) return;
+    if (arming || siteTv()) return;
     var el = e.target;
     if (el && el.removeAttribute) {
       el.removeAttribute('data-im-armed');
@@ -207,6 +240,7 @@
   var DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
   window.addEventListener('keydown', function (e) {
+    if (siteTv()) { stepAside(); return; }
     if (!active || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     var a = doc.activeElement;
     var dir = DIRS[e.key];
@@ -249,6 +283,7 @@
   var settleAt = 0;
   var watchId = null;
   function watchTick() {
+    if (siteTv()) { stepAside(); return; }
     if (!active) return;
     var changed = location.href !== lastHref;
     if (changed) { lastHref = location.href; settleAt = Date.now() + 500; if (doc.activeElement && doc.activeElement.blur) doc.activeElement.blur(); }
@@ -265,9 +300,11 @@
   startWatch();
 
   window.__imNav = {
-    count: function () { return candidates().length; },
+    SITE_TV: -2,
+    count: function () { return siteTv() ? -2 : candidates().length; },
     setActive: function (on) {
       active = !!on;
+      if (siteTv()) { stepAside(); return; }
       if (!active) {
         stopWatch();
         rootEl().classList.remove('im-keys');
@@ -278,5 +315,5 @@
       }
     }
   };
-  rootEl().classList.add('im-keys');
+  if (!siteTv()) rootEl().classList.add('im-keys');
 })(typeof globalThis !== 'undefined' ? globalThis : this);

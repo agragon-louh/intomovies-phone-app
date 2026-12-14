@@ -7,6 +7,38 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class NavModeTest {
+    @Test public void siteTvModeIsNeverAnEmptyPage() {
+        NavMode m = new NavMode();
+        for (int i = 0; i < 10; i++) assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+        assertTrue(m.siteTv());
+    }
+
+    @Test public void appHoldsBackOkOnlyWhenItDrivesTheHighlight() {
+        NavMode m = new NavMode();
+        assertTrue(m.appDrivesHighlight());
+        m.assumeSiteTv(true);
+        assertFalse(m.appDrivesHighlight());
+        m.onPoll(5);                       // a page without the site's TV mode
+        assertTrue(m.appDrivesHighlight());
+        m.onPoll(NavMode.SITE_TV);
+        assertFalse(m.appDrivesHighlight());
+    }
+
+    @Test public void anAutoPointerHandsBackWhenTheSiteTvModeAppears() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0);
+        assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(0));
+        assertEquals(NavMode.Poll.TO_HIGHLIGHT, m.onPoll(NavMode.SITE_TV));
+    }
+
+    @Test public void aHandPickedPointerStaysWhenTheSiteTvModeAppears() {
+        NavMode m = new NavMode();
+        m.okDown(0); m.tick(1000); m.okUp();
+        assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+    }
+
     @Test public void startsInHighlight() {
         assertEquals(NavMode.Mode.HIGHLIGHT, new NavMode().mode());
     }

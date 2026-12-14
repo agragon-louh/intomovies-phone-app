@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
         android.app.UiModeManager uiMode = getSystemService(android.app.UiModeManager.class);
         isTv = uiMode != null && uiMode.getCurrentModeType()
                 == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        nav.assumeSiteTv(isTv);   // tvboot.js turns the site's TV mode on; the first poll confirms it
         float dp = getResources().getDisplayMetrics().density;
 
         root = new FrameLayout(this);
@@ -269,7 +270,8 @@ public class MainActivity extends Activity {
                 web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
                 if (isTv) {
                     pushNavActive(web, false);
-                    startPlayerIfAsked();
+                    // The player box is a fallback of tvnav.js; the site has its own fullscreen button.
+                    if (!nav.siteTv()) startPlayerIfAsked();
                 } else {
                     if (touchUi != null) touchUi.onEnterFullscreen();
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -479,14 +481,36 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
-        if (isLocked()) { touchUi.showLockButton(); return; }   // back does nothing while locked
-        if (fullscreenView != null) {
-            web.getWebChromeClient().onHideCustomView();
-        } else if (web.canGoBack()) {
-            web.goBack();
+        // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
+        if (!isLocked() && fullscreenView == null && nav.siteTv()) {
+            web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE,
+                    v -> runBack("true".equals(v)));
         } else {
-            moveTaskToBack(true);
+            runBack(false);
         }
+    }
+
+    private void runBack(boolean siteOverlayOpen) {
+        switch (BackKeys.decide(isLocked(), fullscreenView != null, siteOverlayOpen, web.canGoBack())) {
+            case LOCKED: touchUi.showLockButton(); break;   // back does nothing while locked
+            case LEAVE_FULLSCREEN: web.getWebChromeClient().onHideCustomView(); break;
+            case CLOSE_SITE_OVERLAY: sendEscapeToPage(); break;
+            case PAGE_BACK: web.goBack(); break;
+            default: moveTaskToBack(true);
+        }
+    }
+
+    /**
+     * The site closes its search dialog and leaves its fullscreen on Escape (it also takes
+     * Backspace and GoBack). A real Escape key press is sent to the page, so the site handles it
+     * as it would on a keyboard.
+     */
+    private void sendEscapeToPage() {
+        long t = android.os.SystemClock.uptimeMillis();
+        web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN,
+                android.view.KeyEvent.KEYCODE_ESCAPE, 0));
+        web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP,
+                android.view.KeyEvent.KEYCODE_ESCAPE, 0));
     }
 
     /** Android 12 and older; 13+ uses the OnBackInvokedCallback registered in onCreate. */
@@ -539,10 +563,12 @@ public class MainActivity extends Activity {
     }
 
     // ---- TV modes: highlight or pointer ---------------------------------------------------------
-    // Hold OK for 1 s (outside a fullscreen video) to switch. In highlight mode a short OK is held
-    // back until it is released, so a hold never also presses the highlighted item; then it is
-    // replayed to the page as a normal press. If the page has nothing to highlight, the pointer
-    // comes on by itself (checked by asking the page, no bridge).
+    // Hold OK for 1 s (outside a fullscreen video) to switch. When the site's own TV mode is on, the
+    // site drives the highlight: arrows and OK go to the page untouched (a hold also presses the
+    // item under it, then the pointer comes on). Only for a page without the site's TV mode (the
+    // fallback, tvnav.js) is a short OK held back until it is released and then replayed, so a
+    // hold never presses the item. If such a page has nothing to highlight, the pointer comes on
+    // by itself (checked by asking the page, no bridge).
 
     private static final long POLL_MS = 1500;
     private int okCode;
@@ -564,6 +590,7 @@ public class MainActivity extends Activity {
     /** True if this OK key was used here; false lets it carry on to the pointer or the page. */
     private boolean handleOkKey(android.view.KeyEvent e) {
         boolean highlight = nav.mode() == NavMode.Mode.HIGHLIGHT;
+        boolean holdBack = nav.appDrivesHighlight();   // else the site gets the key straight away
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) {
                 okCode = e.getKeyCode();
@@ -571,13 +598,14 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(holdTick);
                 ui.postDelayed(holdTick, NavMode.HOLD_MS);
             }
-            return highlight;
+            return holdBack;
         }
         if (e.getAction() != android.view.KeyEvent.ACTION_UP) return false;
         ui.removeCallbacks(holdTick);
         NavMode.OkUp up = nav.okUp();
         if (up == NavMode.OkUp.HOLD_END) return true;
         if (!highlight) return false;                  // the pointer handles its own tap
+        if (!holdBack) return false;                   // the site already has the press
         if (up == NavMode.OkUp.TAP) {                  // replay the held-back press to the page
             long t = android.os.SystemClock.uptimeMillis();
             super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, okCode, 0));
@@ -672,7 +700,9 @@ public class MainActivity extends Activity {
         boolean errorUp = offline != null && offline.isVisible();
         if (fullscreenView != null || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
                 || web.getProgress() < 100) return;
-        web.evaluateJavascript("(window.__imNav?window.__imNav.count():-1)", v -> {
+        // -2: the site's TV mode is on (it drives the highlight); -1: no script; else item count.
+        web.evaluateJavascript("(document.documentElement.classList.contains('tv-mode')?"
+                + NavMode.SITE_TV + ":(window.__imNav?window.__imNav.count():-1))", v -> {
             int count;
             try { count = Integer.parseInt(v.trim()); } catch (Exception ex) { count = -1; }
             NavMode.Poll r = nav.onPoll(count);

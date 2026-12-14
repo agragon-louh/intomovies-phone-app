@@ -7,6 +7,8 @@ package com.intomovies.app;
  *   - If the page has nothing to highlight for EMPTY_POLLS checks in a row, it falls back to the
  *     pointer by itself, and comes back to the highlight once the page has items again. A mode
  *     the viewer picked by hand is never changed by those checks.
+ *   - While the site's own TV mode is on (siteTv), the site moves the highlight, not the app: the
+ *     "highlight" mode then means only "the pointer is off", and the page is never judged empty.
  */
 final class NavMode {
     enum Mode { HIGHLIGHT, POINTER }
@@ -16,12 +18,23 @@ final class NavMode {
 
     static final long HOLD_MS = 1000;
     static final int EMPTY_POLLS = 3;
+    /** What the page reports instead of an item count when the site's TV mode is on. */
+    static final int SITE_TV = -2;
 
     private Mode mode = Mode.HIGHLIGHT;
     private boolean auto;            // the pointer is on because the page had nothing to highlight
     private long downAt = -1;
     private boolean fired;
     private int empty;
+    private boolean siteTv;
+
+    /** Start out believing the site is in TV mode (the app turns it on itself); polls correct it. */
+    void assumeSiteTv(boolean on) { siteTv = on; }
+
+    boolean siteTv() { return siteTv; }
+
+    /** The app holds back and replays OK only when it, not the site, drives the highlight. */
+    boolean appDrivesHighlight() { return mode == Mode.HIGHLIGHT && !siteTv; }
 
     Mode mode() { return mode; }
 
@@ -58,6 +71,12 @@ final class NavMode {
 
     /** count: items the page can highlight; 0 for none, -1 when the script isn't there. */
     Poll onPoll(int count) {
+        siteTv = count == SITE_TV;
+        if (siteTv) {
+            empty = 0;
+            if (mode == Mode.POINTER && auto) { mode = Mode.HIGHLIGHT; auto = false; return Poll.TO_HIGHLIGHT; }
+            return Poll.NONE;
+        }
         if (count > 0) {
             empty = 0;
             if (mode == Mode.POINTER && auto) { mode = Mode.HIGHLIGHT; auto = false; return Poll.TO_HIGHLIGHT; }

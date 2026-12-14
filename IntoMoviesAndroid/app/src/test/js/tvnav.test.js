@@ -1,7 +1,7 @@
 // Run with: node --test app/src/test/js/tvnav.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { pickNext, isPlayerFrame } = require('../../main/assets/tvnav.js');
+const { pickNext, isPlayerFrame, isSiteTvClass } = require('../../main/assets/tvnav.js');
 
 const box = (l, t, w, h) => ({ l, t, r: l + w, b: t + h });
 // Two rows of three posters, and a tab bar above.
@@ -53,4 +53,16 @@ test('a big frame is the player; a small one (an ad, a tracker) is not', () => {
   assert.strictEqual(isPlayerFrame({ l: 100, t: 100, r: 1100, b: 650 }, 1280, 720), true);
   assert.strictEqual(isPlayerFrame({ l: 0, t: 0, r: 300, b: 250 }, 1280, 720), false);
   assert.strictEqual(isPlayerFrame({ l: 0, t: 0, r: 1, b: 1 }, 1280, 720), false);
+});
+
+test('the site\'s TV mode is spotted by its class on <html>', () => {
+  assert.strictEqual(isSiteTvClass('tv-mode'), true);
+  assert.strictEqual(isSiteTvClass('dark tv-mode im-keys'), true);
+  assert.strictEqual(isSiteTvClass('dark\ttv-mode'), true);
+});
+test('a similar class name or no class is not the site\'s TV mode', () => {
+  assert.strictEqual(isSiteTvClass(''), false);
+  assert.strictEqual(isSiteTvClass(undefined), false);
+  assert.strictEqual(isSiteTvClass('tv-mode-toggle'), false);
+  assert.strictEqual(isSiteTvClass('no-tv-mode'), false);
 });
