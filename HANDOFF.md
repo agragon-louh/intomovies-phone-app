@@ -17,14 +17,24 @@ WebView. The website is the owner's brother's; this repo never changes it.
   app only helps it.
 
 ## In progress
-- **Builder session "v1.2: follow the site's own TV mode"** (Sonnet, own worktree and branch,
-  started 15 Dec): items V12-A to V12-D.
-  - V12-A: site's TV mode on automatically on a TV, switch hidden.
-  - V12-B: the app's own highlight (`tvnav.js`) steps aside while the site's TV mode is on.
-  - V12-C: page laid out about 1920 wide on a TV (it looked zoomed in).
-  - V12-D: Android's keyboard no longer covers the whole screen.
-- **When it reports:** review its branch (read-only), then ask the owner before merging into
+- **Builder session "v1.2: follow the site's own TV mode"** (Sonnet), branch
+  `claude/adoring-heisenberg-d21d01`, not merged. V12-A to V12-D are built in four commits
+  (`30429a0`, `c0140e4`, `7b1faad`, `f35c56d`); its build and tests pass by its own report.
+  - V12-A: site's TV mode on automatically on a TV, switch hidden (`tvboot.js`).
+  - V12-B: the app's own highlight (`tvnav.js`) does nothing while the site's TV mode is on.
+    Back closes the site's search dialog or its fullscreen first (`BackKeys`).
+  - V12-C: page laid out 1920 wide on a TV (`MainActivity.TV_PAGE_WIDTH`, one number to tune).
+  - V12-D: Android's keyboard no longer covers the whole screen (`KeyboardWebView`).
+- **Reviewed 15 Dec (read-only): no security finding.** Two fixes sent back to that session,
+  in progress: (1) holding OK for the pointer must not also press the highlighted item;
+  (2) `tvboot.js` should watch only `<head>`, not the whole page.
+- **When it reports:** glance at the two fixes, ask the owner before merging into
   `bigger-features-pip-tv-updates`, build the APK, and the owner tests on the TV.
+- **Hand checks for that TV test:** opens in TV mode with no switch; each arrow press moves the
+  highlight once; search grid, server picker and fullscreen button work with arrows and OK; Back
+  closes search and fullscreen before leaving the page; 6 posters per row at a readable size;
+  the players' own buttons and subtitles aren't too small now that the page is 1920 wide;
+  keyboard stays at the bottom.
 
 ## Next
 1. Session 2 (Builder, Opus, then a Security look): V12-E microphone in the site's search, and
