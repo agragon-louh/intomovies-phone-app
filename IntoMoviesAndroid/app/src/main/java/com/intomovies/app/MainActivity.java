@@ -67,7 +67,9 @@ public class MainActivity extends Activity {
     private final java.util.concurrent.ExecutorService bg =
             java.util.concurrent.Executors.newFixedThreadPool(2);
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final int REQ_VOICE = 701;
     private boolean docStartScripts;
+    private boolean hasVoice;
     private String tvNavJs;
     /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
     private String tvBootJs;
@@ -216,6 +218,7 @@ public class MainActivity extends Activity {
                 if (!loadFailed && offline != null) offline.hide();
                 // Old WebViews can't run a script at document start: load the TV script now.
                 if (!docStartScripts && isAllowedTop(Uri.parse(url))) {
+                    if (hasVoice) view.evaluateJavascript("window.__imHasVoice=true;", null);
                     // The boot script goes first: it reloads the page once if TV mode wasn't saved yet.
                     if (tvBootJs != null) view.evaluateJavascript("window.__imBootLate=true;\n" + tvBootJs, null);
                     if (tvNavJs != null) view.evaluateJavascript(tvNavJs, null);
@@ -269,9 +272,15 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(holdTick);
                 web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
                 if (isTv) {
+                    tvCursor.hide();
                     pushNavActive(web, false);
                     // The player box is a fallback of tvnav.js; the site has its own fullscreen button.
                     if (!nav.siteTv()) startPlayerIfAsked();
+                    ui.postDelayed(() -> {
+                        if (fullscreenView != null) {
+                            web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
+                        }
+                    }, 700);
                 } else {
                     if (touchUi != null) touchUi.onEnterFullscreen();
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -319,11 +328,37 @@ public class MainActivity extends Activity {
             docStartScripts = true;
         }
 
+        // Voice search: only exposed to the top frame of https://intomovies.vercel.app.
+        hasVoice = voiceIntent().resolveActivity(getPackageManager()) != null
+                && androidx.webkit.WebViewFeature.isFeatureSupported(
+                        androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER);
+        if (hasVoice) {
+            androidx.webkit.WebViewCompat.addWebMessageListener(
+                    web,
+                    VoiceBridge.JS_OBJECT,
+                    java.util.Collections.singleton("https://" + HOME_HOST),
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                        if (VoiceBridge.isAllowed(sourceOrigin.getScheme(), sourceOrigin.getHost(),
+                                isMainFrame, message.getData())) {
+                            ui.post(this::startVoiceSearch);
+                        }
+                    });
+            if (!isTv && docStartScripts) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        web, "window.__imHasVoice=true;",
+                        java.util.Collections.singleton("https://" + HOME_HOST));
+            }
+        }
+
         // TV: the highlight script, only for the main frame of the site itself.
         if (isTv) {
             tvNavJs = readAsset("tvnav.js");
             tvBootJs = readAsset("tvboot.js");
-            if (tvBootJs != null) tvBootJs = "window.__imTvWidth=" + TV_PAGE_WIDTH + ";\n" + tvBootJs;
+            if (tvBootJs != null) {
+                tvBootJs = "window.__imTvWidth=" + TV_PAGE_WIDTH + ";\n"
+                        + (hasVoice ? "window.__imHasVoice=true;\n" : "")
+                        + tvBootJs;
+            }
             // The boot script goes first so the site reads its saved TV choice after we set it.
             if (tvBootJs != null && docStartScripts) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
@@ -550,16 +585,63 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         boolean locked = isLocked();
+        if (isTv && fullscreenView != null && !locked) {
+            String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode());
+            if (tvKey != null) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN
+                        && (e.getRepeatCount() == 0
+                        || ((MediaKeys.TV_LEFT.equals(tvKey) || MediaKeys.TV_RIGHT.equals(tvKey))
+                        && e.getRepeatCount() % 3 == 0))) {
+                    web.evaluateJavascript(MediaKeys.tvPlayerKeyScript(tvKey), null);
+                }
+                return true;
+            }
+        }
         if (fullscreenView != null && !locked && handleMediaKey(e)) return true;
-        // On a TV the pointer takes keys only in a fullscreen video; elsewhere arrows and OK go to
-        // the page, where tvnav.js moves the highlight.
+        // On a TV the pointer is never active during fullscreen video; elsewhere arrows and OK go
+        // to the page, where the site's TV mode or tvnav.js moves the highlight.
         if (isTv && fullscreenView == null && !locked && !isInPictureInPictureMode()
                 && isOkKey(e.getKeyCode()) && handleOkKey(e)) return true;
         if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
                 && handleBannerKey(e)) return true;
-        boolean pointerKeys = !isTv || fullscreenView != null || nav.mode() == NavMode.Mode.POINTER;
+        boolean pointerKeys = !isTv || (fullscreenView == null && nav.mode() == NavMode.Mode.POINTER);
         if (pointerKeys && !locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
+    }
+
+    // ---- Voice search (Android RecognizerIntent, no RECORD_AUDIO permission) -------------------
+
+    private android.content.Intent voiceIntent() {
+        return new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search IntoMovies");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void startVoiceSearch() {
+        try {
+            startActivityForResult(voiceIntent(), REQ_VOICE);
+        } catch (android.content.ActivityNotFoundException e) {
+            toastMode("Voice search isn't available on this device.");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_VOICE || res != RESULT_OK || data == null || web == null) return;
+        java.util.ArrayList<String> results = data.getStringArrayListExtra(
+                android.speech.RecognizerIntent.EXTRA_RESULTS);
+        if (results == null) return;
+        for (String r : results) {
+            String q = VoiceBridge.sanitizeQuery(r);
+            if (!q.isEmpty()) {
+                web.evaluateJavascript(VoiceBridge.applyQueryScript(q), null);
+                return;
+            }
+        }
     }
 
     // ---- TV modes: highlight or pointer ---------------------------------------------------------

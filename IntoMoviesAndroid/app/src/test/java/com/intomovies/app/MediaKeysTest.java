@@ -32,6 +32,21 @@ public class MediaKeysTest {
         assertNull(MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_DOWN));
     }
 
+    @Test public void mapsTvFullscreenOsdKeys() {
+        assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_CENTER));
+        assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_ENTER));
+        assertEquals("left", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_LEFT));
+        assertEquals("right", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_RIGHT));
+        assertEquals("up", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_UP));
+        assertEquals("down", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_DOWN));
+        assertEquals("media_toggle", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        assertEquals("media_fwd", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD));
+        assertEquals("media_back", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_REWIND));
+        assertNull(MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_VOLUME_UP));
+        assertNull(MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_BACK));
+        assertEquals("window.__imTvKey&&window.__imTvKey('ok')", MediaKeys.tvPlayerKeyScript("ok"));
+    }
+
     @Test public void scriptCallsTheBridgeSafely() {
         assertEquals("window.__imMedia&&window.__imMedia('toggle')", MediaKeys.script("toggle"));
     }

@@ -1,7 +1,13 @@
 // Run with: node --test app/src/test/js/player.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { shouldFixCinesrcLift, isInteractiveTarget, shouldRelayOuter } = require('../../main/assets/player.js');
+const {
+  shouldFixCinesrcLift,
+  isInteractiveTarget,
+  shouldRelayOuter,
+  tvOsdStep,
+  TV_OSD_BUTTONS
+} = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift applies on Android TV (960x540) unless customized', () => {
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, false), true);
@@ -30,4 +36,46 @@ test('shouldRelayOuter marks child frames as fullscreen for any fullscreen eleme
   assert.strictEqual(shouldRelayOuter(true, null), true);
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'SECTION' }), true);
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
+});
+
+test('tvOsdStep wakes OSD on first OK without pausing, and toggles on second OK', () => {
+  const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+  const first = tvOsdStep(hidden, 'ok', 2);
+  assert.strictEqual(first.state.visible, true);
+  assert.strictEqual(first.state.row, 'buttons');
+  assert.strictEqual(first.state.index, 1);
+  assert.strictEqual(first.action, null);
+
+  const second = tvOsdStep(first.state, 'ok', 2);
+  assert.strictEqual(second.action, 'toggle');
+});
+
+test('tvOsdStep navigates buttons, timeline scrubber, CC menu, and instant seeks', () => {
+  const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+  const seekR = tvOsdStep(hidden, 'right', 2);
+  assert.strictEqual(seekR.state.visible, true);
+  assert.strictEqual(seekR.state.row, 'scrub');
+  assert.strictEqual(seekR.action, 'fwd15');
+
+  let s = tvOsdStep(seekR.state, 'down', 2).state; // -> buttons, index 1 (play)
+  assert.strictEqual(s.row, 'buttons');
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+
+  s = tvOsdStep(s, 'right', 2).state; // fwd15
+  s = tvOsdStep(s, 'right', 2).state; // cc
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'cc');
+
+  const openCc = tvOsdStep(s, 'ok', 2);
+  assert.strictEqual(openCc.state.ccOpen, true);
+  assert.strictEqual(openCc.action, null);
+
+  const moveCc = tvOsdStep(openCc.state, 'down', 2);
+  assert.strictEqual(moveCc.state.ccIndex, 1);
+
+  const pickCc = tvOsdStep(moveCc.state, 'ok', 2);
+  assert.strictEqual(pickCc.state.ccOpen, false);
+  assert.strictEqual(pickCc.action, 'cc_pick');
+
+  const hide = tvOsdStep(pickCc.state, 'down', 2);
+  assert.strictEqual(hide.state.visible, false);
 });

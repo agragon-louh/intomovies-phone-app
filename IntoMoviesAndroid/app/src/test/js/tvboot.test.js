@@ -1,7 +1,7 @@
 // Run with: node --test app/src/test/js/tvboot.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { needsReload, viewportContent } = require('../../main/assets/tvboot.js');
+const { needsReload, viewportContent, nextWatchIndex } = require('../../main/assets/tvboot.js');
 
 test('at document start nothing needs a reload', () => {
   assert.strictEqual(needsReload(false, null, '1'), false);
@@ -27,4 +27,16 @@ test('a missing or silly width falls back to 1920', () => {
   assert.strictEqual(viewportContent('abc'), 'width=1920');
   assert.strictEqual(viewportContent(10), 'width=1920');
   assert.strictEqual(viewportContent(99999), 'width=1920');
+});
+
+test('nextWatchIndex walks Middle Play -> Seasons -> Episodes -> Bottom Play -> My List', () => {
+  assert.strictEqual(nextWatchIndex(0, 5, 'down'), 1);
+  assert.strictEqual(nextWatchIndex(1, 5, 'down'), 2);
+  assert.strictEqual(nextWatchIndex(2, 5, 'down'), 3);
+  assert.strictEqual(nextWatchIndex(3, 5, 'down'), 4);
+  assert.strictEqual(nextWatchIndex(4, 5, 'down'), -1);
+
+  assert.strictEqual(nextWatchIndex(4, 5, 'up'), 3);
+  assert.strictEqual(nextWatchIndex(0, 5, 'up'), -1);
+  assert.strictEqual(nextWatchIndex(1, 5, 'left'), -1);
 });

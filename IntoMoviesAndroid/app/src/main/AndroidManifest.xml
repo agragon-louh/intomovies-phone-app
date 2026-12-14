@@ -9,11 +9,15 @@
     <!-- Android 12+: after the user taps Update, install without a second prompt where allowed. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
-    <!-- So the updater can check that the "Install update?" screen is the system installer's. -->
+    <!-- So the updater can check that the "Install update?" screen is the system installer's,
+         and voice search can check if the TV/phone has a speech recognizer. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
     </queries>
 

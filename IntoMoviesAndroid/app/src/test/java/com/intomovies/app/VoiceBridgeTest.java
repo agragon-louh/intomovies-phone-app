@@ -1,0 +1,33 @@
+package com.intomovies.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class VoiceBridgeTest {
+    @Test public void allowsOnlyTopHttpsSiteWithMicCommand() {
+        assertTrue(VoiceBridge.isAllowed("https", "intomovies.vercel.app", true, "mic"));
+        assertTrue(VoiceBridge.isAllowed("https", "IntoMovies.Vercel.App", true, "mic"));
+        assertFalse(VoiceBridge.isAllowed("http", "intomovies.vercel.app", true, "mic"));
+        assertFalse(VoiceBridge.isAllowed("https", "embedwave.cc", true, "mic"));
+        assertFalse(VoiceBridge.isAllowed("https", "intomovies.vercel.app", false, "mic"));
+        assertFalse(VoiceBridge.isAllowed("https", "intomovies.vercel.app", true, "other"));
+        assertFalse(VoiceBridge.isAllowed("https", "intomovies.vercel.app", true, null));
+    }
+
+    @Test public void sanitizesAndCapsVoiceQueries() {
+        assertEquals("", VoiceBridge.sanitizeQuery(null));
+        assertEquals("House of the Dragon", VoiceBridge.sanitizeQuery("  House\n of\t  the  Dragon \r"));
+        String longText = "a".repeat(150);
+        assertEquals(100, VoiceBridge.sanitizeQuery(longText).length());
+    }
+
+    @Test public void escapesSpecialCharactersInJsScript() {
+        String s = VoiceBridge.applyQueryScript("O'Brien\\<script>\"test\"");
+        assertEquals(
+                "window.__imVoiceSearch&&window.__imVoiceSearch('O\\'Brien\\\\\\u003Cscript\\u003E\\\"test\\\"')",
+                s);
+    }
+}

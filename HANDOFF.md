@@ -9,36 +9,34 @@ WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
 - **Version:** 1.1 (versionCode 2). Working toward v1.2: a good Android TV experience.
-- **Main branch of work:** `bigger-features-pip-tv-updates` (merge commit `f240a2d` includes `claude/adoring-heisenberg-d21d01` through `3aef573`). Nothing is pushed since `3aff78b`. `origin` is a **public** GitHub repo.
+- **Main branch of work:** `bigger-features-pip-tv-updates` (includes merged `claude/adoring-heisenberg-d21d01` at `f240a2d` plus TV UX + voice search). Nothing is pushed since `3aff78b`. `origin` is a **public** GitHub repo.
 - **Plan:** `IntoMoviesAndroid/ROADMAP-v1.2.md`. Read the section "Revised after the TV test"
   first; it replaces the older items below it.
 - **Rule for v1.2:** the site has its own TV mode now. The site drives the TV experience; the
   app only helps it.
 
 ## In progress
-- **Merged `claude/adoring-heisenberg-d21d01` (`f240a2d`) into `bigger-features-pip-tv-updates`**, including V12-A to V12-D (`30429a0`, `c0140e4`, `7b1faad`, `f35c56d`), earlier fixes (`19833d7`, `8437b34`), and the 5 TV-mode review fixes (`3aef573`).
-  - V12-A: site's TV mode on automatically on a TV, switch hidden (`tvboot.js`).
-  - V12-B: `tvnav.js` steps aside while the site's TV mode is on and stops its 400 ms watcher; Back closes the site's search dialog or fullscreen first (`BackKeys`).
-  - V12-C: page laid out 1920 wide on a TV (`MainActivity.TV_PAGE_WIDTH`, one number to tune).
-  - V12-D: Android's keyboard stays at the bottom (`KeyboardWebView`).
-  - Fullscreen & TV polish: `<section class="player-shell">` fullscreen relays media keys (`player.js`), `.tv-player-controls` hides and blurs during native fullscreen (`tvboot.js`/`player.js`), TV subtitles and seek badge scale with `vh`/`vw`, and the TV update banner sits at the top.
-- **Waiting on the owner:** test `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` on the TCL TV (and verify on phone).
+- **TV UX overhaul + V12-E microphone search landed on `bigger-features-pip-tv-updates`:**
+  - Watch-page D-pad order (`tvboot.js`): opens on Middle Play (`.big-play`), then Down steps through Season → Episode → Bottom Play → My List.
+  - Server bar hidden while playing (`player.js`): `embedwave.cc` `.emb-bar` / `.emb-badge` hide on `play`/`playing` as well as fullscreen.
+  - Netflix-style TV fullscreen player (`player.js`, `MainActivity`, `MediaKeys`): no `TvCursor` dot in fullscreen; first OK/Down wakes the bottom OSD (first click highlights Play/Pause without pausing outright); second OK toggles play/pause; Left/Right scrub or step `-15s`/`+15s`; CC track picker & speed cycle built in; subtitles lift above the OSD when open.
+  - Bottom-keyboard search on TV (`tvboot.js`): replaces the A–Z letter-grid modal with a slim top search bar whose `<input>` pops Android's bottom keyboard (`KeyboardWebView`) directly.
+  - Voice search / microphone (`VoiceBridge.java`, `MainActivity`, `tvboot.js`, `player.js`, `AndroidManifest.xml`): `RecognizerIntent` via locked-down `WebMessageListener` (`imVoice`, top frame of `https://intomovies.vercel.app` only, command `"mic"` only) adds a `Voice` button on both TV and phone.
+- **Waiting on the owner:** test `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` on the TCL TV and phone.
 - **Known gap:** in the site's TV mode, pressing Up from the top of the page doesn't jump into the top update banner; it takes the highlight when it first appears.
-- **Hand checks for that TV test:** opens in TV mode with no switch; each arrow press moves the highlight once; search grid, server picker and fullscreen button work with arrows and OK; top player controls hide in fullscreen and OK / Left / Right / Back work; Back closes search and fullscreen before leaving the page; 6 posters per row at a readable size; player buttons and subtitles look well-sized at 1920 width; keyboard stays at the bottom.
 
 ## Next
-1. Owner tests the merged `app-release.apk` on the TCL TV and phone.
-2. Session 2 (Builder, Opus, then a Security look): V12-E microphone in the site's search, plus a verification test for K11-13 (the main-frame block itself landed in `f52881f`).
+1. Owner tests `app-release.apk` on the TCL TV and phone (watch-page order, server bar hide, Netflix OSD first-click highlight & no cursor, bottom-keyboard search, and mic).
+2. Security look at `VoiceBridge` (`imVoice`) + add a verification test for K11-13 (the main-frame block itself landed in `f52881f`).
 3. Owner tries the Google TV phone app as a remote (V12-06, no code).
 4. Held for v1.3: own phone remote, native video player, the remaining K11 items.
 
 ## Tested and not tested
-- **Passing at `f240a2d` (`bigger-features-pip-tv-updates`):** `gradlew testDebugUnitTest assembleRelease` (32 unit tests, none skipped) and 24 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
+- **Passing on `bigger-features-pip-tv-updates`:** `gradlew testDebugUnitTest assembleRelease` (36 JVM unit tests, none skipped) and 27 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
-  - Highlight build of 14 Dec: **not good**. Two modes, search unusable in TV mode, zoomed in,
-    keyboard full screen. Causes are in the roadmap's revised section.
-- **Never run on a device:** the newly merged `f240a2d` build.
+  - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
+- **Never run on a device:** the latest TV UX + voice search build (`app-release.apk`, 389,245 bytes).
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,

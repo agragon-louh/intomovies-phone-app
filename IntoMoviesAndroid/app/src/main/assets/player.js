@@ -1,14 +1,14 @@
 // Runs in every frame (including the nested video-player frames) before the page's own scripts.
-// Adds YouTube-style gestures to the biggest <video> in the frame (fullscreen only):
-//   double-tap left/right  -> back/forward 15 s (more taps add more)
-//   hold right half        -> 2x speed while held (1.5x on a TV)
-//   hold left half         -> rewind while held (accumulates, one seek on release)
+// Adds YouTube-style touch gestures on phones, Netflix-style D-pad OSD in TV fullscreen,
+// subtitle/server-bar fixes, and phone voice-search button wiring on the top frame.
 (() => {
   const INTERACTIVE_SELECTOR =
     'button, a, input, select, textarea, [role="button"], [role="slider"], [role="menu"], ' +
     '[role="menuitem"], [role="menuitemradio"], [role="dialog"], media-control-bar, ' +
     'media-time-range, media-volume-range, .notflix-controlbar, .notflix-custom-time-range, ' +
     '.vjs-control-bar, .emb-bar, .emb-menu';
+
+  const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed'];
 
   function shouldFixCinesrcLift(hostname, isTv, vw, vh, hasCustomized) {
     if (hasCustomized) return false;
@@ -26,8 +26,77 @@
     return !!(outer || fs);
   }
 
+  /** Pure state machine for the Netflix-style TV fullscreen player OSD. */
+  function tvOsdStep(state, key, trackCount) {
+    const s = state || { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+    const tc = Math.max(0, Number(trackCount) || 0);
+    const next = (patch) => Object.assign({}, s, patch);
+
+    const mediaMap = {
+      media_toggle: 'toggle',
+      media_play: 'play',
+      media_pause: 'pause',
+      media_fwd: 'fwd15',
+      media_back: 'back15'
+    };
+    if (mediaMap[key]) {
+      return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: mediaMap[key] };
+    }
+
+    if (!s.visible) {
+      if (key === 'ok' || key === 'down') {
+        return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: null };
+      }
+      if (key === 'up') {
+        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: null };
+      }
+      if (key === 'left') {
+        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: 'back15' };
+      }
+      if (key === 'right') {
+        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: 'fwd15' };
+      }
+      return { state: s, action: null };
+    }
+
+    if (s.ccOpen) {
+      if (key === 'up') return { state: next({ ccIndex: Math.max(0, s.ccIndex - 1) }), action: null };
+      if (key === 'down') return { state: next({ ccIndex: Math.min(tc, s.ccIndex + 1) }), action: null };
+      if (key === 'ok') return { state: next({ ccOpen: false }), action: 'cc_pick' };
+      if (key === 'left' || key === 'right') return { state: next({ ccOpen: false }), action: null };
+      return { state: s, action: null };
+    }
+
+    if (s.row === 'scrub') {
+      if (key === 'left') return { state: s, action: 'back15' };
+      if (key === 'right') return { state: s, action: 'fwd15' };
+      if (key === 'down') return { state: next({ row: 'buttons', index: 1 }), action: null };
+      if (key === 'ok') return { state: s, action: 'toggle' };
+      return { state: s, action: null };
+    }
+
+    if (key === 'left') return { state: next({ index: Math.max(0, s.index - 1) }), action: null };
+    if (key === 'right') return { state: next({ index: Math.min(TV_OSD_BUTTONS.length - 1, s.index + 1) }), action: null };
+    if (key === 'up') return { state: next({ row: 'scrub' }), action: null };
+    if (key === 'down') return { state: next({ visible: false, ccOpen: false }), action: null };
+    if (key === 'ok') {
+      if (s.index === 0) return { state: s, action: 'back15' };
+      if (s.index === 1) return { state: s, action: 'toggle' };
+      if (s.index === 2) return { state: s, action: 'fwd15' };
+      if (s.index === 3) return tc > 0 ? { state: next({ ccOpen: true }), action: null } : { state: s, action: null };
+      if (s.index === 4) return { state: s, action: 'speed' };
+    }
+    return { state: s, action: null };
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = { shouldFixCinesrcLift, isInteractiveTarget, shouldRelayOuter };
+    module.exports = {
+      shouldFixCinesrcLift,
+      isInteractiveTarget,
+      shouldRelayOuter,
+      tvOsdStep,
+      TV_OSD_BUTTONS
+    };
   }
 
   if (typeof window === 'undefined' || !window.document) return;
@@ -39,34 +108,33 @@
   catch (e) { window.open = () => null; }
 
   const SEEK = 15, DOUBLE_MS = 300, HOLD_MS = 450;
-  // MainActivity prepends `window.__imTv=true;` to this script on a TV. 2x decoding is too heavy
-  // for a weak TV chip.
+  // MainActivity prepends `window.__imTv=true;` to this script on a TV.
   const TV = window.__imTv === true;
   const HOLD_RATE = TV ? 1.5 : 2;
   const REWIND_TICK_MS = 200;
+  const OSD_HIDE_MS = 4000;
+  const SPEEDS = [1, 1.25, 1.5, 0.75];
 
   // Hide the player's own screen lock (Cinesrc/"Wave"): the app has its own lock.
   const hideCss = document.createElement('style');
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
   const host = location.hostname;
-  // On the site itself: in portrait, give the 16:9 player box more height so the
-  // player's controls (title, seek bar, buttons) don't pile on top of each other.
   if (host === 'intomovies.vercel.app') {
-    hideCss.textContent += '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}';
+    hideCss.textContent +=
+      '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}' +
+      'html.im-fs .server-bar{display:none!important}';
   }
-  // Wave's server picker floats over the top of the player and covers its title.
-  // In portrait, put the player below the picker; in fullscreen, hide the bar and badge.
+  // Wave's server picker floats over the top of the player: move below in portrait,
+  // and hide whenever the video is playing or fullscreen.
   if (host === 'embedwave.cc') {
     hideCss.textContent +=
       '@media (orientation:portrait){' +
       '.emb-bar{background:#000!important}' +
       '.emb-frame{top:56px!important;height:calc(100% - 56px)!important}}' +
-      'html.im-fs .emb-bar,html.im-fs .emb-badge{display:none!important}';
+      'html.im-fs .emb-bar,html.im-fs .emb-badge,' +
+      'html.im-playing .emb-bar,html.im-playing .emb-badge{display:none!important}';
   }
-  // Cinesrc subtitle fixes:
-  // - Native <track> fallback shifts -100px + --subtitle-lift (-125px total on phones); reset it.
-  // - TV WebViews (~960x540 CSS px, no touch) and tablets miss Cinesrc's mobile query and get
-  //   a desktop 100px bottom lift, pushing captions to the middle of the screen.
+  // Cinesrc subtitle fixes + lift above Netflix OSD while open on TV.
   if (host === 'cinesrc.st' || host.endsWith('.cinesrc.st')) {
     hideCss.textContent += 'video::-webkit-media-text-track-container{transform:none!important}';
     let hasCustomized = false;
@@ -78,13 +146,20 @@
       if (TV) {
         hideCss.textContent +=
           ':root{--subtitle-lift:5.5vh!important;--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
-          '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}';
+          '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}' +
+          ':root.im-osd-open{--subtitle-lift:22vh!important}';
       } else {
         hideCss.textContent +=
           '@media (min-width:641px) and (min-height:641px){:root{--subtitle-lift:20px!important}}' +
           '@media (max-width:500px){:root{--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
       }
     }
+  }
+  // In TV fullscreen, replace the built-in mouse/touch bars with our D-pad Netflix OSD.
+  if (TV && host !== 'intomovies.vercel.app') {
+    hideCss.textContent +=
+      'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
+      'html.im-fs .notflix-center-btn{display:none!important}';
   }
   (function add() {
     const head = document.head || document.documentElement;
@@ -143,7 +218,7 @@
     if (holding === 'R' && video) video.playbackRate = savedRate;
     clearInterval(rewindTimer);
     rewindTimer = null;
-    if (holding === 'L' && video && rewound > 0) {   // one seek on release (smoother on HLS)
+    if (holding === 'L' && video && rewound > 0) {
       video.currentTime = Math.max(0, video.currentTime - rewound);
     }
     rewound = 0;
@@ -151,70 +226,292 @@
     hide();
   }
 
-  document.addEventListener('touchstart', e => {
-    video = null;
-    if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
-    if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
-    if (isInteractiveTarget(e.target)) return;
-    video = biggestVideo();
-    if (!video) return;
-    noSelect();
-    const t = e.touches[0], r = video.getBoundingClientRect();
-    if (t.clientY < r.top || t.clientY > r.bottom) { video = null; return; }
-    startX = t.clientX; startY = t.clientY;
-    side = startX < r.left + r.width / 2 ? 'L' : 'R';
-    if (performance.now() - lastTapTime > DOUBLE_MS) wasPlaying = !video.paused;
+  // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
+  if (!TV) {
+    document.addEventListener('touchstart', e => {
+      video = null;
+      if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
+      if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
+      if (isInteractiveTarget(e.target)) return;
+      video = biggestVideo();
+      if (!video) return;
+      noSelect();
+      const t = e.touches[0], r = video.getBoundingClientRect();
+      if (t.clientY < r.top || t.clientY > r.bottom) { video = null; return; }
+      startX = t.clientX; startY = t.clientY;
+      side = startX < r.left + r.width / 2 ? 'L' : 'R';
+      if (performance.now() - lastTapTime > DOUBLE_MS) wasPlaying = !video.paused;
 
-    clearTimeout(holdTimer);
-    holdTimer = setTimeout(() => {
-      holding = side;
-      if (side === 'R') {
-        savedRate = video.playbackRate || 1;
-        video.playbackRate = HOLD_RATE;
-        show(HOLD_RATE + '×  ▶▶', 'R', true);
-      } else {
-        rewound = 0;
-        show('◀◀  −0s', 'L', true);
-        rewindTimer = setInterval(() => {
-          rewound = Math.min(video.currentTime, rewound + 1);
-          show('◀◀  −' + Math.round(rewound) + 's', 'L', true);
-        }, REWIND_TICK_MS);
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        holding = side;
+        if (side === 'R') {
+          savedRate = video.playbackRate || 1;
+          video.playbackRate = HOLD_RATE;
+          show(HOLD_RATE + '×  ▶▶', 'R', true);
+        } else {
+          rewound = 0;
+          show('◀◀  −0s', 'L', true);
+          rewindTimer = setInterval(() => {
+            rewound = Math.min(video.currentTime, rewound + 1);
+            show('◀◀  −' + Math.round(rewound) + 's', 'L', true);
+          }, REWIND_TICK_MS);
+        }
+      }, HOLD_MS);
+    }, { capture: true, passive: true });
+
+    document.addEventListener('touchmove', e => {
+      const t = e.touches[0];
+      if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > 15) clearTimeout(holdTimer);
+    }, { capture: true, passive: true });
+
+    document.addEventListener('touchend', e => {
+      clearTimeout(holdTimer);
+      if (!video) return;
+      if (holding) {
+        stopHold();
+        e.preventDefault(); e.stopPropagation();
+        return;
       }
-    }, HOLD_MS);
-  }, { capture: true, passive: true });
+      const now = performance.now();
+      if (now - lastTapTime < DOUBLE_MS && side === lastSide) {
+        seekTotal += SEEK;
+        const d = side === 'R' ? SEEK : -SEEK;
+        const dur = isFinite(video.duration) ? video.duration : Infinity;
+        video.currentTime = Math.min(dur, Math.max(0, video.currentTime + d));
+        show(side === 'R' ? `${seekTotal}s  ▶▶` : `◀◀  ${seekTotal}s`, side, false);
+        if (wasPlaying && video.paused) video.play().catch(() => {});
+        e.preventDefault(); e.stopPropagation();
+        lastTapTime = now;
+        return;
+      }
+      seekTotal = 0;
+      lastTapTime = now;
+      lastSide = side;
+    }, { capture: true, passive: false });
 
-  document.addEventListener('touchmove', e => {
-    const t = e.touches[0];
-    if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > 15) clearTimeout(holdTimer);
-  }, { capture: true, passive: true });
+    document.addEventListener('touchcancel', () => { clearTimeout(holdTimer); if (holding) stopHold(); }, true);
+  }
 
-  document.addEventListener('touchend', e => {
-    clearTimeout(holdTimer);
-    if (!video) return;
-    if (holding) {                         // end of a hold: swallow it so the player doesn't toggle
-      stopHold();
-      e.preventDefault(); e.stopPropagation();
+  // ---- Netflix-style TV fullscreen OSD ---------------------------------------------------
+
+  let osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+  let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
+      osdThumb = null, osdBtns = [], osdCcPanel = null;
+  let osdHideTimer = null, osdTickTimer = null;
+
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) return '0:00';
+    const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    const pad = (n) => (n < 10 ? '0' + n : '' + n);
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  }
+
+  function getTracks(v) {
+    if (!v || !v.textTracks) return [];
+    const out = [];
+    for (let i = 0; i < v.textTracks.length; i++) {
+      const t = v.textTracks[i];
+      if (!t.kind || t.kind === 'subtitles' || t.kind === 'captions') out.push(t);
+    }
+    return out;
+  }
+
+  function activeTrackIndex(tracks) {
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].mode === 'showing' || tracks[i].mode === 'hidden') return i + 1;
+    }
+    return 0;
+  }
+
+  function applyTrackChoice(v, idx) {
+    const tracks = getTracks(v);
+    for (let i = 0; i < tracks.length; i++) {
+      try { tracks[i].mode = (idx > 0 && i === idx - 1) ? 'showing' : 'disabled'; } catch (e) {}
+    }
+    try { v.textTracks.dispatchEvent(new Event('change')); } catch (e) {}
+  }
+
+  function ensureOsd() {
+    if (osdRoot) return;
+    osdRoot = document.createElement('div');
+    osdRoot.style.cssText =
+      'position:fixed;left:0;right:0;bottom:0;z-index:2147483646;pointer-events:none;' +
+      'padding:4vh 5vw 4.2vh;background:linear-gradient(transparent,rgba(0,0,0,0.9));' +
+      'color:#fff;font-family:system-ui,-apple-system,sans-serif;transition:opacity .18s ease;opacity:0;display:none';
+
+    osdCcPanel = document.createElement('div');
+    osdCcPanel.style.cssText =
+      'display:none;position:absolute;right:5vw;bottom:18vh;min-width:24vw;max-width:44vw;' +
+      'max-height:42vh;overflow:hidden;background:rgba(20,20,24,0.96);border:2px solid rgba(255,255,255,0.22);' +
+      'border-radius:1.4vh;padding:1.2vh;box-shadow:0 1.2vh 4vh rgba(0,0,0,0.85)';
+    osdRoot.appendChild(osdCcPanel);
+
+    const scrubRow = document.createElement('div');
+    scrubRow.style.cssText = 'display:flex;align-items:center;gap:1.8vw;margin-bottom:2.4vh';
+
+    osdTimeEl = document.createElement('span');
+    osdTimeEl.style.cssText = 'font:600 clamp(14px,2.5vh,28px) system-ui,sans-serif;min-width:5vw';
+    osdDurEl = document.createElement('span');
+    osdDurEl.style.cssText = 'font:600 clamp(14px,2.5vh,28px) system-ui,sans-serif;min-width:5vw;text-align:right;color:rgba(255,255,255,0.75)';
+
+    osdBarWrap = document.createElement('div');
+    osdBarWrap.style.cssText =
+      'position:relative;flex:1;height:1vh;border-radius:999px;background:rgba(255,255,255,0.28);padding:0';
+    osdFill = document.createElement('div');
+    osdFill.style.cssText = 'height:100%;width:0%;border-radius:999px;background:#e50914';
+    osdThumb = document.createElement('div');
+    osdThumb.style.cssText =
+      'position:absolute;top:50%;left:0%;width:2.2vh;height:2.2vh;border-radius:50%;' +
+      'background:#fff;transform:translate(-50%,-50%);box-shadow:0 0 0 0.4vh rgba(255,255,255,0.35);display:none';
+    osdBarWrap.appendChild(osdFill);
+    osdBarWrap.appendChild(osdThumb);
+
+    scrubRow.appendChild(osdTimeEl);
+    scrubRow.appendChild(osdBarWrap);
+    scrubRow.appendChild(osdDurEl);
+    osdRoot.appendChild(scrubRow);
+
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:1.6vw';
+    const labels = ['↺ 15s', '▶ Play', '15s ↻', 'CC: Off', '1×'];
+    osdBtns = labels.map((lbl) => {
+      const b = document.createElement('div');
+      b.textContent = lbl;
+      b.style.cssText =
+        'padding:1.3vh 2.2vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
+        'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap';
+      btnRow.appendChild(b);
+      return b;
+    });
+    osdRoot.appendChild(btnRow);
+  }
+
+  function renderOsd(v) {
+    if (!TV) return;
+    ensureOsd();
+    if (!osdState.visible || !v) {
+      if (osdRoot) {
+        osdRoot.style.opacity = '0';
+        osdRoot.style.display = 'none';
+      }
+      if (document.documentElement) document.documentElement.classList.remove('im-osd-open');
+      clearInterval(osdTickTimer);
+      osdTickTimer = null;
       return;
     }
-    const now = performance.now();
-    if (now - lastTapTime < DOUBLE_MS && side === lastSide) {
-      seekTotal += SEEK;
-      const d = side === 'R' ? SEEK : -SEEK;
-      const dur = isFinite(video.duration) ? video.duration : Infinity;
-      video.currentTime = Math.min(dur, Math.max(0, video.currentTime + d));
-      show(side === 'R' ? `${seekTotal}s  ▶▶` : `◀◀  ${seekTotal}s`, side, false);
-      if (wasPlaying && video.paused) video.play().catch(() => {});
-      e.preventDefault(); e.stopPropagation();   // no click from the second tap
-      lastTapTime = now;                         // keep tapping to add more
-      return;
-    }
-    seekTotal = 0;
-    lastTapTime = now;
-    lastSide = side;
-  }, { capture: true, passive: false });
 
-  // Fullscreen state relay: MainActivity calls window.__imFs(true/false) in the main frame and
-  // each frame relays it down to child frames so embedwave.cc can hide its server bar cleanly.
+    const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+    if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
+    if (document.documentElement) document.documentElement.classList.add('im-osd-open');
+
+    const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const cur = v.currentTime || 0;
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+    osdTimeEl.textContent = fmtTime(cur);
+    osdDurEl.textContent = dur > 0 ? fmtTime(dur) : '--:--';
+    osdFill.style.width = pct + '%';
+    osdThumb.style.left = pct + '%';
+
+    const onScrub = osdState.row === 'scrub';
+    osdBarWrap.style.height = onScrub ? '1.4vh' : '0.9vh';
+    osdBarWrap.style.boxShadow = onScrub ? '0 0 0 0.45vh rgba(255,255,255,0.85)' : 'none';
+    osdThumb.style.display = onScrub ? 'block' : 'none';
+
+    const tracks = getTracks(v);
+    const activeCc = activeTrackIndex(tracks);
+    const ccLabel = activeCc > 0
+      ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
+      : (tracks.length > 0 ? 'CC: Off' : 'CC: —');
+    const rate = v.playbackRate || 1;
+    const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×'];
+
+    for (let i = 0; i < osdBtns.length; i++) {
+      const sel = osdState.row === 'buttons' && !osdState.ccOpen && osdState.index === i;
+      const b = osdBtns[i];
+      b.textContent = texts[i];
+      b.style.background = sel ? '#ffffff' : 'rgba(255,255,255,0.14)';
+      b.style.color = sel ? '#111111' : '#ffffff';
+      b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
+      b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
+      if (i === 3 && tracks.length === 0) b.style.opacity = '0.45';
+      else b.style.opacity = '1';
+    }
+
+    if (osdState.ccOpen && tracks.length > 0) {
+      osdCcPanel.innerHTML = '';
+      const opts = ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
+      opts.forEach((name, idx) => {
+        const row = document.createElement('div');
+        const focused = idx === osdState.ccIndex;
+        const active = idx === activeCc;
+        row.textContent = (active ? '✓  ' : '    ') + name;
+        row.style.cssText =
+          'padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
+          `background:${focused ? '#ffffff' : 'transparent'};color:${focused ? '#111111' : '#ffffff'};` +
+          'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+        osdCcPanel.appendChild(row);
+      });
+      osdCcPanel.style.display = 'block';
+    } else {
+      osdCcPanel.style.display = 'none';
+    }
+
+    osdRoot.style.display = 'block';
+    osdRoot.style.opacity = '1';
+
+    clearTimeout(osdHideTimer);
+    if (!v.paused && !osdState.ccOpen) {
+      osdHideTimer = setTimeout(() => {
+        osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
+        renderOsd(biggestVideo());
+      }, OSD_HIDE_MS);
+    }
+    if (!osdTickTimer) {
+      osdTickTimer = setInterval(() => {
+        const vid = biggestVideo();
+        if (osdState.visible && vid) renderOsd(vid);
+      }, 500);
+    }
+  }
+
+  function handleTvKey(key, outer) {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const v = biggestVideo();
+    if (v && ((fs && (fs === v || fs.contains(v))) || (outer && !fs))) {
+      const tracks = getTracks(v);
+      const prevCcOpen = osdState.ccOpen;
+      const step = tvOsdStep(osdState, key, tracks.length);
+      osdState = step.state;
+      if (!prevCcOpen && osdState.ccOpen) {
+        osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks) });
+      }
+      if (step.action === 'toggle') {
+        if (v.paused) v.play().catch(() => {}); else v.pause();
+      } else if (step.action === 'play') {
+        v.play().catch(() => {});
+      } else if (step.action === 'pause') {
+        v.pause();
+      } else if (step.action === 'fwd15' || step.action === 'back15') {
+        const dur = isFinite(v.duration) ? v.duration : Infinity;
+        v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (step.action === 'fwd15' ? SEEK : -SEEK)));
+      } else if (step.action === 'cc_pick') {
+        applyTrackChoice(v, osdState.ccIndex);
+      } else if (step.action === 'speed') {
+        const idx = SPEEDS.indexOf(v.playbackRate);
+        v.playbackRate = SPEEDS[(idx + 1) % SPEEDS.length];
+      }
+      renderOsd(v);
+    }
+    const below = shouldRelayOuter(outer, fs);
+    for (const f of document.querySelectorAll('iframe')) {
+      try { f.contentWindow.postMessage({ imTvKey: key, imOuter: !!below }, '*'); } catch (e) {}
+    }
+  }
+  window.__imTvKey = handleTvKey;
+
+  // ---- Fullscreen & playing relays across frames -----------------------------------------
+
   function setFullscreen(on) {
     inFullscreen = !!on;
     if (document.documentElement) {
@@ -223,18 +520,16 @@
     if (inFullscreen && document.activeElement && typeof document.activeElement.blur === 'function') {
       document.activeElement.blur();
     }
+    if (!inFullscreen && osdState.visible) {
+      osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+      renderOsd(null);
+    }
     for (const f of document.querySelectorAll('iframe')) {
       try { f.contentWindow.postMessage({ imFs: inFullscreen }, '*'); } catch (e) {}
     }
   }
   window.__imFs = setFullscreen;
 
-  // Remote-control media keys (Play/Pause, Fast-forward, Rewind). MainActivity calls
-  // window.__imMedia(cmd) in the main frame only; each frame passes it on to its child frames
-  // by postMessage (works across origins), and the frame whose fullscreen element holds the
-  // video acts on it.
-  // When the page above fullscreens this whole frame (the TV highlight does), there is no
-  // fullscreen element in here: `outer` says an ancestor is fullscreen, so any video here counts.
   function mediaCommand(cmd, outer) {
     if (cmd === 'pause') {
       for (const vid of document.querySelectorAll('video')) {
@@ -252,23 +547,120 @@
         show(cmd === 'fwd' ? SEEK + 's  ▶▶' : '◀◀  ' + SEEK + 's', cmd === 'fwd' ? 'R' : 'L', false);
       }
     }
-    // Any fullscreen element here (section, video, or iframe) puts child frames in fullscreen too.
     const below = shouldRelayOuter(outer, fs);
     for (const f of document.querySelectorAll('iframe')) {
       try { f.contentWindow.postMessage({ imMedia: cmd, imOuter: !!below }, '*'); } catch (e) {}
     }
   }
   window.__imMedia = mediaCommand;
+
+  // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
+  function notifyPlaying(playing) {
+    if (window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ imPlaying: !!playing }, '*'); } catch (e) {}
+    }
+  }
+  document.addEventListener('play', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') notifyPlaying(true);
+  }, true);
+  document.addEventListener('playing', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') notifyPlaying(true);
+  }, true);
+  document.addEventListener('pause', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO' && !e.target.seeking) notifyPlaying(false);
+  }, true);
+  document.addEventListener('ended', (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') notifyPlaying(false);
+  }, true);
+
+  // Ask parent for current fullscreen state when a nested frame finishes loading.
+  if (window.parent && window.parent !== window) {
+    const queryFs = () => { try { window.parent.postMessage({ imFsQuery: true }, '*'); } catch (e) {} };
+    queryFs();
+    setTimeout(queryFs, 500);
+    setTimeout(queryFs, 1500);
+  }
+
+  function isFromChild(source) {
+    for (const f of document.querySelectorAll('iframe')) {
+      try { if (f.contentWindow === source) return true; } catch (e) {}
+    }
+    return false;
+  }
+
   window.addEventListener('message', e => {
-    if (e.source === window.parent && e.data) {
+    if (!e.data) return;
+    if (e.source === window.parent) {
       if (typeof e.data.imMedia === 'string') {
         mediaCommand(e.data.imMedia, e.data.imOuter === true);
+      }
+      if (typeof e.data.imTvKey === 'string') {
+        handleTvKey(e.data.imTvKey, e.data.imOuter === true);
       }
       if (typeof e.data.imFs === 'boolean') {
         setFullscreen(e.data.imFs);
       }
+      return;
+    }
+    if (isFromChild(e.source)) {
+      if (e.data.imFsQuery === true) {
+        const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
+        try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
+      }
+      if (typeof e.data.imPlaying === 'boolean') {
+        if (document.documentElement) {
+          document.documentElement.classList.toggle('im-playing', e.data.imPlaying);
+        }
+        notifyPlaying(e.data.imPlaying);
+      }
     }
   });
 
-  document.addEventListener('touchcancel', () => { clearTimeout(holdTimer); if (holding) stopHold(); }, true);
+  // ---- Phone voice search button (top frame of intomovies.vercel.app) ---------------------
+  if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
+    const MIC_SVG =
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>' +
+      '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+
+    function ensurePhoneMic() {
+      if (window.__imHasVoice !== true || !window.imVoice) return;
+      const tools = document.querySelector('.header-tools');
+      const searchBox = tools && tools.querySelector('.search-box');
+      if (!tools || !searchBox || tools.querySelector('.im-phone-voice')) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'im-phone-voice';
+      btn.setAttribute('aria-label', 'Voice search');
+      btn.title = 'Voice search';
+      btn.innerHTML = MIC_SVG;
+      btn.style.cssText =
+        'width:36px;height:36px;border-radius:999px;border:1px solid rgba(255,255,255,.12);' +
+        'background:rgba(255,255,255,.08);color:#f5f5f7;display:inline-flex;align-items:center;' +
+        'justify-content:center;flex-shrink:0;cursor:pointer';
+      btn.addEventListener('click', () => {
+        try { window.imVoice.postMessage('mic'); } catch (e) {}
+      });
+      tools.insertBefore(btn, searchBox.nextSibling);
+    }
+
+    window.__imVoiceSearch = (query) => {
+      const input = document.querySelector('.search-box input');
+      if (!input) return;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, String(query || ''));
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (typeof input.blur === 'function') input.blur();
+    };
+
+    const bootPhoneMic = () => {
+      ensurePhoneMic();
+      if (document.body) {
+        new MutationObserver(ensurePhoneMic).observe(document.body, { childList: true, subtree: true });
+      }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootPhoneMic);
+    else bootPhoneMic();
+  }
 })();
