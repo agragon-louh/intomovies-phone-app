@@ -274,7 +274,10 @@ final class Updater {
     private java.util.function.IntConsumer insetListener;
     private boolean bannerShown;
 
-    void setBannerListener(BannerListener l) { bannerListener = l; }
+    void setBannerListener(BannerListener l) {
+        bannerListener = l;
+        if (bannerShown && l != null) l.onBannerShown(true);
+    }
 
     void setBannerInsetListener(java.util.function.IntConsumer l) {
         insetListener = l;

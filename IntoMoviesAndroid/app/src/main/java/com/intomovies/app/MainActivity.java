@@ -56,6 +56,26 @@ public class MainActivity extends Activity {
             "try{Object.defineProperty(window,'open',{value:function(){return null},writable:false})}"
             + "catch(e){window.open=function(){return null}}";
 
+    private static final class BlockSwClient extends androidx.webkit.ServiceWorkerClientCompat {
+        private java.lang.ref.WeakReference<MainActivity> ref;
+
+        BlockSwClient(MainActivity act) { this.ref = new java.lang.ref.WeakReference<>(act); }
+
+        void clearIf(MainActivity act) {
+            MainActivity cur = ref != null ? ref.get() : null;
+            if (cur == null || cur == act) ref = null;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebResourceRequest req) {
+            java.lang.ref.WeakReference<MainActivity> r = ref;
+            MainActivity act = r != null ? r.get() : null;
+            return act != null && act.isBlockedUrl(req.getUrl()) ? blockedResponse() : null;
+        }
+    }
+
+    private static BlockSwClient swClient;
+
     /** Built-in list: filled once in onCreate, before the WebView exists, then only read. */
     private final Set<String> blocked = new HashSet<>();
     /** Downloaded list: swapped whole (never changed in place), read on WebView's network thread. */
@@ -183,18 +203,14 @@ public class MainActivity extends Activity {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); // players need it
 
-        // Apply the same blocklist to requests made by service workers.
+        // Apply the same blocklist to requests made by service workers without leaking Activity.
         if (androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.SERVICE_WORKER_BASIC_USAGE)
                 && androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
-            androidx.webkit.ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(
-                    new androidx.webkit.ServiceWorkerClientCompat() {
-                        @Override
-                        public WebResourceResponse shouldInterceptRequest(WebResourceRequest req) {
-                            return isBlockedUrl(req.getUrl()) ? blockedResponse() : null;
-                        }
-                    });
+            BlockSwClient client = new BlockSwClient(this);
+            swClient = client;
+            androidx.webkit.ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(client);
         }
 
         web.setWebViewClient(new WebViewClient() {
@@ -401,7 +417,6 @@ public class MainActivity extends Activity {
         offline.watchNetwork();
 
         updater = new Updater(this, root, bg, ui, isTv);
-        updater.onCreate();
         // On a TV the banner takes the highlight when it shows, and gives it back when it goes.
         updater.setBannerListener(shown -> {
             if (!isTv || fullscreenView != null) return;
@@ -417,6 +432,7 @@ public class MainActivity extends Activity {
                 refresh.setLayoutParams(lp);
             }
         });
+        updater.onCreate();
 
         // The pointer taps through root, so it reaches whatever is on top at that spot: the
         // page, the fullscreen video, the update banner or the "Try again" button.
@@ -922,6 +938,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        BlockSwClient c = swClient;
+        if (c != null) c.clearIf(this);
         if (updater != null) updater.onDestroy();
         if (offline != null) offline.onDestroy();
         if (tvCursor != null) tvCursor.hide();
