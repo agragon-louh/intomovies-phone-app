@@ -37,4 +37,5 @@ android {
 dependencies {
     implementation("androidx.webkit:webkit:1.18.0") // Apache-2.0; scripts in nested player frames
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0") // Apache-2.0; pull to refresh
+    testImplementation("junit:junit:4.13.2") // EPL-2.0; JVM unit tests, not shipped in the APK
 }
