@@ -184,6 +184,13 @@
     return normalizeSuggestions(prefix.concat(sub), limit);
   }
 
+  function preferredTrackMode(tracks, savedMode) {
+    for (let i = 0; i < (tracks ? tracks.length : 0); i++) {
+      if (tracks[i] && tracks[i].mode === 'hidden') return 'hidden';
+    }
+    return savedMode === 'hidden' ? 'hidden' : 'showing';
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
       shouldFixCinesrcLift,
@@ -197,7 +204,8 @@
       normalizeSuggestions,
       parseTmdbSuggestions,
       parseAnimeSuggestions,
-      filterLocalTitles
+      filterLocalTitles,
+      preferredTrackMode
     };
   }
 
@@ -481,8 +489,10 @@
 
   function applyTrackChoice(v, idx) {
     const tracks = getTracks(v);
+    const onMode = preferredTrackMode(tracks, v._imTrackMode);
+    v._imTrackMode = onMode;
     for (let i = 0; i < tracks.length; i++) {
-      try { tracks[i].mode = (idx > 0 && i === idx - 1) ? 'showing' : 'disabled'; } catch (e) {}
+      try { tracks[i].mode = (idx > 0 && i === idx - 1) ? onMode : 'disabled'; } catch (e) {}
     }
     try { v.textTracks.dispatchEvent(new Event('change')); } catch (e) {}
   }
@@ -734,7 +744,10 @@
     if (!osdTickTimer) {
       osdTickTimer = setInterval(() => {
         const vid = biggestVideo();
-        if (osdState.visible && vid) renderOsd(vid, true);
+        if (osdState.visible) {
+          if (!vid) osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
+          renderOsd(vid, true);
+        }
       }, 500);
     }
   }
@@ -870,6 +883,11 @@
 
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
   function notifyPlaying(playing) {
+    if (host === 'embedwave.cc') {
+      isPlaying = !!playing;
+      if (document.documentElement) document.documentElement.classList.toggle('im-playing', isPlaying);
+      syncEmbedWaveUi();
+    }
     if (window.parent && window.parent !== window) {
       try { window.parent.postMessage({ imPlaying: !!playing }, '*'); } catch (e) {}
     }
@@ -978,7 +996,7 @@
       '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
 
     const suggestCache = new Map();
-    let suggestDrop = null, suggestTimer = null, suggestAbort = null, suggestGen = 0;
+    let suggestDrop = null, suggestTimer = null, suggestAbort = null, suggestGen = 0, activeSearchBox = null;
 
     function activeTab() {
       const btn = document.querySelector('.nav-links button.active');
@@ -1034,6 +1052,7 @@
       suggestGen++;
       clearTimeout(suggestTimer);
       suggestTimer = null;
+      activeSearchBox = null;
       if (suggestAbort) { try { suggestAbort.abort(); } catch (e) {} suggestAbort = null; }
       if (suggestDrop) {
         suggestDrop.classList.remove('open');
@@ -1050,11 +1069,17 @@
     function positionPhoneSuggest(searchBox) {
       if (!suggestDrop || !searchBox) return;
       const r = searchBox.getBoundingClientRect();
-      const w = Math.min(Math.max(r.width, 260), window.innerWidth - 24);
-      const left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12));
+      const vv = window.visualViewport;
+      const vw = (vv && vv.width) || window.innerWidth;
+      const vh = (vv && vv.height) || window.innerHeight;
+      const w = Math.min(Math.max(r.width, 260), vw - 24);
+      const left = Math.max(12, Math.min(r.left, vw - w - 12));
+      const top = Math.max(8, r.bottom + 6);
+      const maxH = Math.max(96, Math.min(vh * 0.45, vh - top - 12));
       suggestDrop.style.width = w + 'px';
       suggestDrop.style.left = left + 'px';
-      suggestDrop.style.top = Math.max(8, r.bottom + 6) + 'px';
+      suggestDrop.style.top = top + 'px';
+      suggestDrop.style.maxHeight = maxH + 'px';
     }
 
     function showPhoneSuggest(items, input, searchBox) {
@@ -1069,6 +1094,7 @@
         suggestDrop.classList.remove('open');
         return;
       }
+      activeSearchBox = searchBox;
       positionPhoneSuggest(searchBox);
       items.forEach((it) => {
         const row = document.createElement('button');
@@ -1165,6 +1191,13 @@
     }, true);
     window.addEventListener('scroll', hidePhoneSuggest, { passive: true });
     window.addEventListener('resize', hidePhoneSuggest);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => {
+        if (suggestDrop && suggestDrop.classList.contains('open') && activeSearchBox && activeSearchBox.isConnected) {
+          positionPhoneSuggest(activeSearchBox);
+        }
+      });
+    }
 
     window.__imVoiceSearch = (query) => {
       hidePhoneSuggest();

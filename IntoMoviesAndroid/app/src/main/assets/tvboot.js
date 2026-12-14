@@ -252,19 +252,26 @@
   }, true);
 
   var lastWatchHref = '';
+  var watchWasFs = false;
   function ensureWatchFocus() {
     if (!document.documentElement.classList.contains('tv-mode')) return;
-    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
+    var inFs = !!(document.querySelector('[data-tv-fullscreen]')
+      || document.fullscreenElement || document.webkitFullscreenElement);
+    if (inFs) { watchWasFs = true; return; }
+    if (document.querySelector('[data-tv-dialog]')) return;
     var wp = document.querySelector('.watch-page');
-    if (!wp) { lastWatchHref = ''; return; }
+    if (!wp) { lastWatchHref = ''; watchWasFs = false; return; }
     var bigPlay = wp.querySelector('.big-play');
-    if (isShownEl(bigPlay) && location.href !== lastWatchHref) {
+    var shouldFocus = watchWasFs || (isShownEl(bigPlay) && location.href !== lastWatchHref);
+    if (shouldFocus) {
+      watchWasFs = false;
       lastWatchHref = location.href;
       requestAnimationFrame(function () {
-        var bp = document.querySelector('.watch-page .big-play');
-        if (isShownEl(bp) && !document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) {
-          bp.focus({ preventScroll: true });
-          try { bp.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+        if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
+        var target = watchOrder()[0];
+        if (isShownEl(target)) {
+          target.focus({ preventScroll: true });
+          try { target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
         }
       });
     }
@@ -458,7 +465,10 @@
     }
   }
 
+  var searchDialogWasOpen = false;
   function closeSearchBar(preferredTitle) {
+    searchGen++;
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     suppressSearchFocus = false;
     clearTvSuggest();
     var input = document.querySelector('.im-search-input');
@@ -468,6 +478,20 @@
     if (closeBtn) closeBtn.click();
     var pick = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle : q;
     if (q) focusFirstResult(pick);
+  }
+
+  function commitSearchAndClose(preferredTitle) {
+    var input = document.querySelector('.im-search-input');
+    var raw = input ? String(input.value || '') : '';
+    var trimmed = raw.trim();
+    var titleArg = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle : trimmed;
+    if (raw.slice(0, 100) !== readSiteSearch()) {
+      suppressSearchFocus = true;
+      clearTvSuggest();
+      syncSearchValue(raw, true, titleArg);
+    } else {
+      closeSearchBar(titleArg);
+    }
   }
 
   function syncSearchValue(targetText, closeAfter, preferredTitle) {
@@ -668,7 +692,7 @@
     doneBtn.type = 'button';
     doneBtn.className = 'primary-button';
     doneBtn.textContent = 'Done';
-    doneBtn.addEventListener('click', function () { closeSearchBar(); });
+    doneBtn.addEventListener('click', function () { commitSearchAndClose(); });
     btns.push(doneBtn);
 
     function moveDownToSuggestOrClose() {
@@ -677,7 +701,7 @@
         firstItem.focus();
         try { firstItem.scrollIntoView({ block: 'nearest' }); } catch (err) {}
       } else {
-        closeSearchBar();
+        commitSearchAndClose();
       }
     }
 
@@ -688,7 +712,7 @@
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        closeSearchBar();
+        commitSearchAndClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopPropagation();
@@ -764,6 +788,14 @@
   };
 
   function tickUi() {
+    var dialogOpen = !!document.querySelector('.tv-dialog-backdrop.im-search-bar');
+    if (searchDialogWasOpen && !dialogOpen) {
+      suppressSearchFocus = false;
+      searchGen++;
+      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      clearTvSuggest();
+    }
+    searchDialogWasOpen = dialogOpen;
     ensureHeaderVoice();
     enhanceSearchDialog();
     ensureWatchFocus();

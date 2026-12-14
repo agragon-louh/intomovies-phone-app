@@ -249,7 +249,8 @@
     var dir = DIRS[e.key];
     if (dir) {
       // Inside a text field Left and Right move the caret, while the keyboard is open.
-      if (isTextField(a) && a.hasAttribute('data-im-armed') && (dir === 'left' || dir === 'right')) {
+      if (isTextField(a) && a.hasAttribute('data-im-armed') && (dir === 'left' || dir === 'right')
+          && a.selectionStart !== null && a.selectionEnd !== null) {
         var atStart = a.selectionStart === 0 && a.selectionEnd === 0;
         var atEnd = a.selectionStart === a.value.length;
         if (!(dir === 'left' ? atStart : atEnd)) return;

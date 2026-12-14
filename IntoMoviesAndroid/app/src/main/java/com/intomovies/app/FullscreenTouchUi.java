@@ -54,11 +54,12 @@ final class FullscreenTouchUi {
     private final TextView levelBadge;
     private final View swipeHint;
     private final FrameLayout leftHintHalf;
+    private final FrameLayout rightHintHalf;
 
     private boolean fullscreen;
     private boolean locked;
     private boolean unlockedThisPress;
-    private int cutoutLeft, cutoutTop;
+    private int cutoutLeft, cutoutTop, cutoutRight;
 
     private int swipe = SW_NONE;
     private float downX, downY, startLevel;
@@ -175,7 +176,7 @@ final class FullscreenTouchUi {
         hint.setZ(6 * dp);
         leftHintHalf = hintHalf(R.drawable.ic_brightness, "Swipe up or down\nfor brightness");
         leftHintHalf.setPadding((int) (16 * dp), 0, (int) (8 * dp), 0);
-        FrameLayout rightHintHalf = hintHalf(R.drawable.ic_volume, "Swipe up or down\nfor volume");
+        rightHintHalf = hintHalf(R.drawable.ic_volume, "Swipe up or down\nfor volume");
         rightHintHalf.setPadding((int) (8 * dp), 0, (int) (16 * dp), 0);
         hint.addView(leftHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         hint.addView(rightHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
@@ -228,10 +229,11 @@ final class FullscreenTouchUi {
 
     boolean isLocked() { return locked; }
 
-    void setCutoutInsets(int left, int top) {
-        if (cutoutLeft == left && cutoutTop == top) return;
+    void setCutoutInsets(int left, int top, int right) {
+        if (cutoutLeft == left && cutoutTop == top && cutoutRight == right) return;
         cutoutLeft = left;
         cutoutTop = top;
+        cutoutRight = right;
         FrameLayout.LayoutParams lockLp = (FrameLayout.LayoutParams) lockButton.getLayoutParams();
         lockLp.leftMargin = Math.max((int) (20 * dp), cutoutLeft + (int) (12 * dp));
         lockButton.setLayoutParams(lockLp);
@@ -241,6 +243,7 @@ final class FullscreenTouchUi {
         levelBadge.setLayoutParams(badgeLp);
 
         leftHintHalf.setPadding(Math.max((int) (16 * dp), cutoutLeft + (int) (16 * dp)), 0, (int) (8 * dp), 0);
+        rightHintHalf.setPadding((int) (8 * dp), 0, Math.max((int) (16 * dp), cutoutRight + (int) (16 * dp)), 0);
     }
 
     void onEnterFullscreen() {
@@ -253,11 +256,14 @@ final class FullscreenTouchUi {
     void onExitFullscreen() {
         fullscreen = false;
         ui.removeCallbacks(showLockDelayed);
+        ui.removeCallbacks(unlockNow);
         ui.removeCallbacks(hideLock);
         ui.removeCallbacks(hideBadge);
         lastTapUpTime = 0;
         setLocked(false);
         lockButton.animate().cancel();
+        lockButton.setScaleX(1f);
+        lockButton.setScaleY(1f);
         lockButton.setVisibility(View.GONE);
         levelBadge.animate().cancel();
         levelBadge.setVisibility(View.GONE);
@@ -268,18 +274,23 @@ final class FullscreenTouchUi {
 
     void onEnterPip() {
         ui.removeCallbacks(showLockDelayed);
+        ui.removeCallbacks(unlockNow);
+        ui.removeCallbacks(hideLock);
+        ui.removeCallbacks(hideBadge);
         lastTapUpTime = 0;
         setLocked(false);
         endSwipe();
         hideSwipeHint();
-        ui.removeCallbacks(hideLock);
         lockButton.animate().cancel();
+        lockButton.setScaleX(1f);
+        lockButton.setScaleY(1f);
         lockButton.setVisibility(View.GONE);
+        levelBadge.animate().cancel();
         levelBadge.setVisibility(View.GONE);
     }
 
     void showLockButton() {
-        if (!fullscreen) return;
+        if (!fullscreen || act.isInPictureInPictureMode()) return;
         lockButton.animate().cancel();
         lockButton.setAlpha(1f);
         lockButton.setVisibility(View.VISIBLE);

@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
     private OfflineOverlay offline;
     private android.widget.ProgressBar loadingView;
     private boolean loadFailed;
+    private boolean backPending;
     private String failedUrl;
     private WebView web;
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
@@ -107,15 +108,17 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 if (fullscreenView == null) {
-                    android.graphics.Insets bars = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    int types = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+                    if (!isTv) types |= WindowInsets.Type.ime();
+                    android.graphics.Insets bars = insets.getInsets(types);
                     v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                 } else {
                     v.setPadding(0, 0, 0, 0);
                     if (touchUi != null) {
                         android.view.DisplayCutout dc = insets.getDisplayCutout();
                         touchUi.setCutoutInsets(dc != null ? dc.getSafeInsetLeft() : 0,
-                                dc != null ? dc.getSafeInsetTop() : 0);
+                                dc != null ? dc.getSafeInsetTop() : 0,
+                                dc != null ? dc.getSafeInsetRight() : 0);
                     }
                 }
                 return insets;
@@ -125,7 +128,8 @@ public class MainActivity extends Activity {
                 if (fullscreenView != null && touchUi != null) {
                     android.view.DisplayCutout dc = insets.getDisplayCutout();
                     touchUi.setCutoutInsets(dc != null ? dc.getSafeInsetLeft() : 0,
-                            dc != null ? dc.getSafeInsetTop() : 0);
+                            dc != null ? dc.getSafeInsetTop() : 0,
+                            dc != null ? dc.getSafeInsetRight() : 0);
                 }
                 return insets;
             });
@@ -516,15 +520,18 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (backPending) return;
         if (!isLocked() && fullscreenView != null && isTv) {
+            backPending = true;
             web.evaluateJavascript("!!(window.__imTvOsdBack&&window.__imTvOsdBack())",
-                    v -> { if (!"true".equals(v)) runBack(false); });
+                    v -> { backPending = false; if (!"true".equals(v)) runBack(false); });
             return;
         }
         // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
         if (!isLocked() && fullscreenView == null && nav.siteTv()) {
+            backPending = true;
             web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE,
-                    v -> runBack("true".equals(v)));
+                    v -> { backPending = false; runBack("true".equals(v)); });
         } else {
             runBack(false);
         }
@@ -862,6 +869,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        backPending = false;
         web.onResume();
         if (isTv) { ui.removeCallbacks(pollNav); ui.postDelayed(pollNav, POLL_MS); }
         if (updater != null) updater.onResume();

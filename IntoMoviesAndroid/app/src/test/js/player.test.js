@@ -13,7 +13,8 @@ const {
   normalizeSuggestions,
   parseTmdbSuggestions,
   parseAnimeSuggestions,
-  filterLocalTitles
+  filterLocalTitles,
+  preferredTrackMode
 } = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
@@ -199,4 +200,11 @@ test('predictive search helpers normalize, parse TMDB/AniList, and rank local fa
     [{ title: 'Oppenheimer', meta: '' }, { title: 'Oprah', meta: '' }]
   );
   assert.strictEqual(normalizeSuggestions([{ title: 'X' }, { title: 'Y' }], 1).length, 1);
+});
+
+test('preferredTrackMode preserves hidden mode so custom subtitle renderers do not duplicate captions', () => {
+  assert.strictEqual(preferredTrackMode([{ mode: 'hidden' }, { mode: 'disabled' }], undefined), 'hidden');
+  assert.strictEqual(preferredTrackMode([{ mode: 'disabled' }], 'hidden'), 'hidden');
+  assert.strictEqual(preferredTrackMode([{ mode: 'showing' }], undefined), 'showing');
+  assert.strictEqual(preferredTrackMode([], undefined), 'showing');
 });
