@@ -5,7 +5,8 @@ import android.view.KeyEvent;
 /** Maps remote-control media keys to the command words player.js understands. */
 final class MediaKeys {
     static final String TOGGLE = "toggle", PLAY = "play", PAUSE = "pause", FORWARD = "fwd", BACK = "back";
-    static final String TV_OK = "ok", TV_LEFT = "left", TV_RIGHT = "right", TV_UP = "up", TV_DOWN = "down";
+    static final String TV_OK = "ok", TV_LEFT = "left", TV_RIGHT = "right", TV_UP = "up", TV_DOWN = "down",
+            TV_WAKE = "wake";
     static final String TV_MEDIA_TOGGLE = "media_toggle", TV_MEDIA_PLAY = "media_play",
             TV_MEDIA_PAUSE = "media_pause", TV_MEDIA_FWD = "media_fwd", TV_MEDIA_BACK = "media_back";
 
@@ -60,6 +61,10 @@ final class MediaKeys {
             case KeyEvent.KEYCODE_MEDIA_PAUSE: return TV_MEDIA_PAUSE;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: return TV_MEDIA_FWD;
             case KeyEvent.KEYCODE_MEDIA_REWIND: return TV_MEDIA_BACK;
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_INFO:
+            case KeyEvent.KEYCODE_CAPTIONS:
+                return TV_WAKE;
             default: return null;
         }
     }

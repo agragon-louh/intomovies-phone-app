@@ -42,6 +42,9 @@ public class MediaKeysTest {
         assertEquals("media_toggle", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         assertEquals("media_fwd", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD));
         assertEquals("media_back", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_REWIND));
+        assertEquals("wake", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MENU));
+        assertEquals("wake", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_INFO));
+        assertEquals("wake", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_CAPTIONS));
         assertNull(MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_VOLUME_UP));
         assertNull(MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_BACK));
         assertEquals("window.__imTvKey&&window.__imTvKey('ok')", MediaKeys.tvPlayerKeyScript("ok"));

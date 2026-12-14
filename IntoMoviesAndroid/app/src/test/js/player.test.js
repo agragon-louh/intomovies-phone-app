@@ -6,6 +6,8 @@ const {
   isInteractiveTarget,
   shouldRelayOuter,
   isSkipIntroLabel,
+  isNextEpisodeLabel,
+  isPromptButtonLabel,
   tvOsdStep,
   TV_OSD_BUTTONS
 } = require('../../main/assets/player.js');
@@ -40,28 +42,41 @@ test('shouldRelayOuter marks child frames as fullscreen for any fullscreen eleme
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
 });
 
-test('tvOsdStep wakes OSD on first OK without pausing, and toggles on second OK', () => {
+test('tvOsdStep wakes OSD first on any remote button without registering a command', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
-  const first = tvOsdStep(hidden, 'ok', 2);
-  assert.strictEqual(first.state.visible, true);
-  assert.strictEqual(first.state.row, 'buttons');
-  assert.strictEqual(first.state.index, 1);
-  assert.strictEqual(first.action, null);
+  for (const key of [
+    'ok', 'left', 'right', 'up', 'down', 'wake',
+    'media_toggle', 'media_play', 'media_pause', 'media_fwd', 'media_back'
+  ]) {
+    const res = tvOsdStep(hidden, key, 2);
+    assert.strictEqual(res.state.visible, true, `key ${key} should show OSD`);
+    assert.strictEqual(res.state.row, 'buttons', `key ${key} should highlight button bar`);
+    assert.strictEqual(res.state.index, 1, `key ${key} should highlight Play/Pause`);
+    assert.strictEqual(res.action, null, `first ${key} press must not act before OSD shows`);
+  }
 
-  const second = tvOsdStep(first.state, 'ok', 2);
-  assert.strictEqual(second.action, 'toggle');
+  const secondOk = tvOsdStep(tvOsdStep(hidden, 'ok', 2).state, 'ok', 2);
+  assert.strictEqual(secondOk.action, 'toggle');
 });
 
-test('tvOsdStep navigates buttons, timeline scrubber, CC menu, and instant seeks', () => {
+test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media keys, and exit_fs', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
-  const seekR = tvOsdStep(hidden, 'right', 2);
-  assert.strictEqual(seekR.state.visible, true);
-  assert.strictEqual(seekR.state.row, 'scrub');
+  let s = tvOsdStep(hidden, 'right', 2).state; // wakes OSD first without seeking
+  assert.strictEqual(s.visible, true);
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+
+  // Move up to scrubber and seek +15s while OSD is open
+  s = tvOsdStep(s, 'up', 2).state;
+  assert.strictEqual(s.row, 'scrub');
+  const seekR = tvOsdStep(s, 'right', 2);
   assert.strictEqual(seekR.action, 'fwd15');
 
-  let s = tvOsdStep(seekR.state, 'down', 2).state; // -> buttons, index 1 (play)
-  assert.strictEqual(s.row, 'buttons');
+  // Back down to buttons -> step right to CC -> pick track -> step to Exit Fullscreen
+  s = tvOsdStep(seekR.state, 'down', 2).state;
   assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+
+  const mediaFwd = tvOsdStep(s, 'media_fwd', 2);
+  assert.strictEqual(mediaFwd.action, 'fwd15');
 
   s = tvOsdStep(s, 'right', 2).state; // fwd15
   s = tvOsdStep(s, 'right', 2).state; // cc
@@ -78,29 +93,56 @@ test('tvOsdStep navigates buttons, timeline scrubber, CC menu, and instant seeks
   assert.strictEqual(pickCc.state.ccOpen, false);
   assert.strictEqual(pickCc.action, 'cc_pick');
 
+  s = tvOsdStep(pickCc.state, 'right', 2).state; // speed
+  s = tvOsdStep(s, 'right', 2).state; // exit_fs
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'exit_fs');
+  const exitRes = tvOsdStep(s, 'ok', 2);
+  assert.strictEqual(exitRes.action, 'exit_fs');
+  assert.strictEqual(exitRes.state.visible, false);
+
+  // Moving down from buttons hides OSD
   const hide = tvOsdStep(pickCc.state, 'down', 2);
   assert.strictEqual(hide.state.visible, false);
 });
 
-test('isSkipIntroLabel matches skip intro buttons and ignores unrelated labels', () => {
+test('isPromptButtonLabel detects Skip Intro and Next Episode prompts and ignores others', () => {
   assert.strictEqual(isSkipIntroLabel('Skip Intro'), true);
   assert.strictEqual(isSkipIntroLabel('Skip intro'), true);
   assert.strictEqual(isSkipIntroLabel('Skip Opening'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip Outro'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip Credits'), true);
   assert.strictEqual(isSkipIntroLabel('Skip 15s'), false);
   assert.strictEqual(isSkipIntroLabel('Next Episode'), false);
+
+  assert.strictEqual(isNextEpisodeLabel('Next Episode'), true);
+  assert.strictEqual(isNextEpisodeLabel('Play Next Episode'), true);
+  assert.strictEqual(isNextEpisodeLabel('Next Episode\n5s'), true);
+  assert.strictEqual(isNextEpisodeLabel('Next Ep.'), true);
+  assert.strictEqual(isNextEpisodeLabel('Play Next'), true);
+  assert.strictEqual(isNextEpisodeLabel('Watch Next'), true);
+  assert.strictEqual(isNextEpisodeLabel('Next Page'), false);
+  assert.strictEqual(isNextEpisodeLabel('Next'), false);
+  assert.strictEqual(isNextEpisodeLabel('Play'), false);
+
+  assert.strictEqual(isPromptButtonLabel('Skip Intro'), true);
+  assert.strictEqual(isPromptButtonLabel('Next Episode'), true);
+  assert.strictEqual(isPromptButtonLabel('Play'), false);
 });
 
-test('tvOsdStep clicks Skip Intro on OK when OSD is hidden, without opening OSD', () => {
+test('tvOsdStep activates highlighted prompt on OK when OSD is hidden, while arrows still wake OSD', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
-  const skip = tvOsdStep(hidden, 'ok', 2, true);
-  assert.strictEqual(skip.action, 'skip_intro');
-  assert.strictEqual(skip.state.visible, false);
+  const promptHit = tvOsdStep(hidden, 'ok', 2, true);
+  assert.strictEqual(promptHit.action, 'activate_prompt');
+  assert.strictEqual(promptHit.state.visible, false);
 
-  const wake = tvOsdStep(hidden, 'down', 2, true);
-  assert.strictEqual(wake.action, null);
-  assert.strictEqual(wake.state.visible, true);
+  for (const key of ['left', 'right', 'up', 'down', 'media_toggle']) {
+    const wake = tvOsdStep(hidden, key, 2, true);
+    assert.strictEqual(wake.action, null);
+    assert.strictEqual(wake.state.visible, true);
+  }
 
-  const toggle = tvOsdStep(wake.state, 'ok', 2, true);
+  const wakeOkAfter = tvOsdStep(hidden, 'down', 2, true);
+  const toggle = tvOsdStep(wakeOkAfter.state, 'ok', 2, true);
   assert.strictEqual(toggle.action, 'toggle');
 });
 

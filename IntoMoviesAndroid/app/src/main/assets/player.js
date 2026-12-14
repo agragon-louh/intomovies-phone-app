@@ -8,7 +8,7 @@
     'media-time-range, media-volume-range, .notflix-controlbar, .notflix-custom-time-range, ' +
     '.vjs-control-bar, .emb-bar, .emb-menu';
 
-  const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed'];
+  const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed', 'exit_fs'];
 
   function shouldFixCinesrcLift(hostname, isTv, vw, vh, hasCustomized) {
     if (hostname !== 'cinesrc.st' && !hostname.endsWith('.cinesrc.st')) return false;
@@ -28,11 +28,23 @@
   }
 
   function isSkipIntroLabel(text) {
-    return /^skip\s*(intro|opening|op|recap)$/i.test(String(text || '').trim());
+    return /^skip\s*(intro|opening|op|recap|outro|credits)$/i.test(
+      String(text || '').replace(/\s+/g, ' ').trim()
+    );
+  }
+
+  function isNextEpisodeLabel(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    return /^(play\s+|watch\s+)?next\s*(ep\.?|episode)(\b|$)/i.test(s)
+      || /^(play|watch)\s+next(\b|$)/i.test(s);
+  }
+
+  function isPromptButtonLabel(text) {
+    return isSkipIntroLabel(text) || isNextEpisodeLabel(text);
   }
 
   /** Pure state machine for the Netflix-style TV fullscreen player OSD. */
-  function tvOsdStep(state, key, trackCount, hasSkipIntro) {
+  function tvOsdStep(state, key, trackCount, hasPrompt) {
     const s = state || { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
     const tc = Math.max(0, Number(trackCount) || 0);
     const next = (patch) => Object.assign({}, s, patch);
@@ -44,26 +56,25 @@
       media_fwd: 'fwd15',
       media_back: 'back15'
     };
+
+    if (!s.visible) {
+      if (key === 'ok' && hasPrompt) {
+        return { state: s, action: 'activate_prompt' };
+      }
+      if (key === 'back') {
+        return { state: s, action: null };
+      }
+      if (mediaMap[key] || key === 'ok' || key === 'left' || key === 'right'
+          || key === 'up' || key === 'down' || key === 'wake') {
+        return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: null };
+      }
+      return { state: s, action: null };
+    }
+
     if (mediaMap[key]) {
       return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: mediaMap[key] };
     }
-
-    if (!s.visible) {
-      if (key === 'ok' && hasSkipIntro) {
-        return { state: s, action: 'skip_intro' };
-      }
-      if (key === 'ok' || key === 'down') {
-        return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: null };
-      }
-      if (key === 'up') {
-        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: null };
-      }
-      if (key === 'left') {
-        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: 'back15' };
-      }
-      if (key === 'right') {
-        return { state: next({ visible: true, row: 'scrub', index: 1, ccOpen: false }), action: 'fwd15' };
-      }
+    if (key === 'wake') {
       return { state: s, action: null };
     }
 
@@ -95,6 +106,7 @@
       if (s.index === 2) return { state: s, action: 'fwd15' };
       if (s.index === 3) return tc > 0 ? { state: next({ ccOpen: true }), action: null } : { state: s, action: null };
       if (s.index === 4) return { state: s, action: 'speed' };
+      if (s.index === 5) return { state: next({ visible: false, ccOpen: false }), action: 'exit_fs' };
     }
     return { state: s, action: null };
   }
@@ -105,6 +117,8 @@
       isInteractiveTarget,
       shouldRelayOuter,
       isSkipIntroLabel,
+      isNextEpisodeLabel,
+      isPromptButtonLabel,
       tvOsdStep,
       TV_OSD_BUTTONS
     };
@@ -123,7 +137,7 @@
   const TV = window.__imTv === true;
   const HOLD_RATE = TV ? 1.5 : 2;
   const REWIND_TICK_MS = 200;
-  const OSD_HIDE_MS = 4000;
+  const OSD_HIDE_MS = 5000;
   const SPEEDS = [1, 1.25, 1.5, 0.75];
 
   // Hide the player's own screen lock (Cinesrc/"Wave"): the app has its own lock.
@@ -428,29 +442,29 @@
     osdRoot.appendChild(scrubRow);
 
     const btnRow = document.createElement('div');
-    btnRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:1.6vw';
-    const labels = ['↺ 15s', '▶ Play', '15s ↻', 'CC: Off', '1×'];
+    btnRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:1.4vw';
+    const labels = ['↺ 15s', '▶ Play', '15s ↻', 'CC: Off', '1×', '⛶ Exit'];
     osdBtns = labels.map((lbl, idx) => {
       const b = document.createElement('div');
       b.textContent = lbl;
       b.style.cssText =
-        'padding:1.3vh 2.2vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
+        'padding:1.2vh 1.8vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
         'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap' +
-        (idx === 3 ? ';max-width:24vw;overflow:hidden;text-overflow:ellipsis' : '');
+        (idx === 3 ? ';max-width:20vw;overflow:hidden;text-overflow:ellipsis' : '');
       btnRow.appendChild(b);
       return b;
     });
     osdRoot.appendChild(btnRow);
   }
 
-  let highlightedSkip = null;
-  function findSkipIntroButton() {
+  let highlightedPrompt = null;
+  function findPromptButton() {
     if (!TV || host === 'intomovies.vercel.app') return null;
-    const btns = document.querySelectorAll('button, [role="button"]');
+    const btns = document.querySelectorAll('button, [role="button"], a');
     for (let i = 0; i < btns.length; i++) {
       const b = btns[i];
       if (b.disabled) continue;
-      if (!isSkipIntroLabel(b.getAttribute('aria-label')) && !isSkipIntroLabel(b.textContent)) continue;
+      if (!isPromptButtonLabel(b.getAttribute('aria-label')) && !isPromptButtonLabel(b.textContent)) continue;
       if (!b.getClientRects || !b.getClientRects().length) continue;
       const r = b.getBoundingClientRect();
       if (r.width > 10 && r.height > 10) return b;
@@ -458,33 +472,58 @@
     return null;
   }
 
-  function syncSkipHighlight() {
+  function syncPromptHighlight() {
     if (!TV || host === 'intomovies.vercel.app') return;
     const fs = inFullscreen || !!(document.fullscreenElement || document.webkitFullscreenElement);
-    const btn = (fs && !osdState.visible) ? findSkipIntroButton() : null;
-    if (highlightedSkip && highlightedSkip !== btn) {
-      highlightedSkip.classList.remove('im-skip-hl');
-      highlightedSkip = null;
+    const btn = (fs && !osdState.visible) ? findPromptButton() : null;
+    if (highlightedPrompt && highlightedPrompt !== btn) {
+      highlightedPrompt.classList.remove('im-skip-hl');
+      highlightedPrompt = null;
     }
-    if (btn && highlightedSkip !== btn) {
+    if (btn && highlightedPrompt !== btn) {
       btn.classList.add('im-skip-hl');
-      highlightedSkip = btn;
+      highlightedPrompt = btn;
     }
   }
 
   let lastSkipCheck = 0;
   if (TV && host !== 'intomovies.vercel.app') {
+    const checkPromptSoon = () => {
+      requestAnimationFrame(syncPromptHighlight);
+      setTimeout(syncPromptHighlight, 250);
+      setTimeout(syncPromptHighlight, 800);
+    };
     document.addEventListener('timeupdate', (e) => {
       if (!e.target || e.target.tagName !== 'VIDEO') return;
       const now = performance.now();
       if (now - lastSkipCheck < 400) return;
       lastSkipCheck = now;
-      requestAnimationFrame(syncSkipHighlight);
+      requestAnimationFrame(syncPromptHighlight);
     }, true);
     document.addEventListener('seeked', (e) => {
       if (!e.target || e.target.tagName !== 'VIDEO') return;
-      requestAnimationFrame(syncSkipHighlight);
+      requestAnimationFrame(syncPromptHighlight);
     }, true);
+    document.addEventListener('pause', (e) => {
+      if (e.target && e.target.tagName === 'VIDEO' && !e.target.seeking) checkPromptSoon();
+    }, true);
+    document.addEventListener('ended', (e) => {
+      if (e.target && e.target.tagName === 'VIDEO') checkPromptSoon();
+    }, true);
+  }
+
+  function requestExitFullscreen() {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+      else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } catch (e) {}
+    if (host === 'intomovies.vercel.app') {
+      const fsToggle = document.querySelector('[data-tv-fullscreen] .tv-fullscreen-toggle');
+      if (fsToggle) fsToggle.click();
+    }
+    if (window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ imExitFs: true }, '*'); } catch (e) {}
+    }
   }
 
   function renderOsd(v) {
@@ -499,11 +538,11 @@
       clearInterval(osdTickTimer);
       osdTickTimer = null;
       notifyOsdOpen(false);
-      syncSkipHighlight();
+      syncPromptHighlight();
       return;
     }
     notifyOsdOpen(true);
-    syncSkipHighlight();
+    syncPromptHighlight();
 
     const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
     if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
@@ -528,7 +567,7 @@
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
       : (tracks.length > 0 ? 'CC: Off' : 'CC: —');
     const rate = v.playbackRate || 1;
-    const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×'];
+    const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
 
     for (let i = 0; i < osdBtns.length; i++) {
       const sel = osdState.row === 'buttons' && !osdState.ccOpen && osdState.index === i;
@@ -589,16 +628,21 @@
     const v = biggestVideo();
     if (v && ((fs && (fs === v || fs.contains(v))) || (outer && !fs))) {
       const tracks = getTracks(v);
-      const skipBtn = findSkipIntroButton();
+      const promptBtn = findPromptButton();
       const prevCcOpen = osdState.ccOpen;
-      const step = tvOsdStep(osdState, key, tracks.length, !!skipBtn);
-      if (step.action === 'skip_intro' && skipBtn) {
-        skipBtn.click();
-        skipBtn.classList.remove('im-skip-hl');
-        highlightedSkip = null;
+      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn);
+      if (step.action === 'activate_prompt' && promptBtn) {
+        promptBtn.click();
+        promptBtn.classList.remove('im-skip-hl');
+        highlightedPrompt = null;
         return;
       }
       osdState = step.state;
+      if (step.action === 'exit_fs') {
+        renderOsd(null);
+        requestExitFullscreen();
+        return;
+      }
       if (!prevCcOpen && osdState.ccOpen) {
         osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks) });
       }
@@ -666,7 +710,7 @@
       document.documentElement.classList.toggle('im-fs', inFullscreen);
     }
     syncEmbedWaveUi();
-    syncSkipHighlight();
+    syncPromptHighlight();
     if (inFullscreen && document.activeElement && typeof document.activeElement.blur === 'function') {
       document.activeElement.blur();
     }
@@ -774,6 +818,9 @@
       if (typeof e.data.imOsdOpen === 'boolean') {
         childOsdOpen = e.data.imOsdOpen;
         notifyOsdOpen(osdState.visible || childOsdOpen);
+      }
+      if (e.data.imExitFs === true) {
+        requestExitFullscreen();
       }
     }
   });
