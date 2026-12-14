@@ -7,10 +7,12 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -117,12 +119,23 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                loadFailed = false;
                 view.evaluateJavascript(GUARD_JS, null);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 refresh.setRefreshing(false);
+                if (!loadFailed) hideError();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req,
+                                        android.webkit.WebResourceError err) {
+                if (!req.isForMainFrame()) return;   // a broken image or ad doesn't count
+                loadFailed = true;
+                failedUrl = req.getUrl().toString();
+                showError();
             }
         });
 
@@ -142,6 +155,8 @@ public class MainActivity extends Activity {
                 web.setVisibility(View.GONE);
                 lockShield.bringToFront();
                 lockButton.bringToFront();
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
                 setSystemBarsHidden(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             }
@@ -154,6 +169,9 @@ public class MainActivity extends Activity {
                 root.removeView(fullscreenView);
                 fullscreenView = null;
                 web.setVisibility(View.VISIBLE);
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+                endSwipe();
                 setSystemBarsHidden(false);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
@@ -177,6 +195,9 @@ public class MainActivity extends Activity {
         }
 
         buildLockUi();
+        buildErrorUi();
+        buildSwipeUi();
+        watchNetwork();
 
         // Back button (Android 13+ uses this; older versions call onBackPressed).
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -281,13 +302,264 @@ public class MainActivity extends Activity {
         ui.postDelayed(hideLock, 3000);
     }
 
-    /** Any tap on the fullscreen video shows the lock button (the touch still reaches the player). */
+    /**
+     * Fullscreen video, unlocked: a vertical swipe sets brightness (left half) or volume (right
+     * half); anything else goes to the player as before, and a tap also shows the lock button.
+     */
     @Override
-    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
-        if (fullscreenView != null && !locked && e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
-            ui.post(this::showLockButton);
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (swipe == SW_BRIGHT || swipe == SW_VOLUME) {          // mid-swipe: the player sees nothing
+            if (action == MotionEvent.ACTION_MOVE) moveSwipe(e);
+            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endSwipe();
+            return true;
+        }
+        if (fullscreenView != null && !locked) {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    swipe = inSwipeZone(e) ? SW_WAIT : SW_PASS;
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (swipe == SW_WAIT) swipe = SW_PASS;           // two fingers: leave it to the player
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (swipe == SW_WAIT) {
+                        float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                        if (dy > touchSlop && dy > 2 * dx) { beginSwipe(e); return true; }
+                        if (dx > touchSlop) swipe = SW_PASS;           // sideways: seek bar, etc.
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    swipe = SW_NONE;
+                    ui.post(this::showLockButton);
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    swipe = SW_NONE;
+                    break;
+            }
         }
         return super.dispatchTouchEvent(e);
+    }
+
+    // ---- Brightness / volume swipes (fullscreen video only) --------------------------------
+    // Swipe up or down on the left half for brightness, the right half for volume. The top strip
+    // (system-bar swipe) and the bottom strip (seek bar) are left alone. The brightness you pick
+    // is kept for the next video in this session; leaving fullscreen goes back to the phone's own.
+
+    private static final int SW_NONE = 0, SW_WAIT = 1, SW_BRIGHT = 2, SW_VOLUME = 3, SW_PASS = 4;
+    private int swipe = SW_NONE;
+    private float downX, downY, startLevel;
+    private float videoBrightness = -1;
+    private int touchSlop;
+    private android.media.AudioManager audio;
+    private android.widget.TextView levelBadge;
+    private final Runnable hideBadge = () -> levelBadge.animate().alpha(0f).setDuration(200)
+            .withEndAction(() -> levelBadge.setVisibility(View.GONE));
+
+    private void buildSwipeUi() {
+        float dp = getResources().getDisplayMetrics().density;
+        audio = getSystemService(android.media.AudioManager.class);
+        touchSlop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+
+        levelBadge = new android.widget.TextView(this);
+        levelBadge.setTextColor(Color.WHITE);
+        levelBadge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        levelBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0x8C000000);
+        bg.setCornerRadius(28 * dp);
+        levelBadge.setBackground(bg);
+        levelBadge.setPadding((int) (22 * dp), (int) (12 * dp), (int) (22 * dp), (int) (12 * dp));
+        levelBadge.setVisibility(View.GONE);
+        root.addView(levelBadge, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
+    }
+
+    private boolean inSwipeZone(MotionEvent e) {
+        int h = root.getHeight();
+        float y = e.getY();
+        if (y < h * 0.12f || y > h * 0.85f) return false;
+        if (lockButton.getVisibility() == View.VISIBLE) {
+            android.graphics.Rect r = new android.graphics.Rect();
+            lockButton.getHitRect(r);
+            int grow = (int) (16 * getResources().getDisplayMetrics().density);
+            r.inset(-grow, -grow);
+            if (r.contains((int) e.getX(), (int) y)) return false;
+        }
+        return true;
+    }
+
+    private void beginSwipe(MotionEvent e) {
+        boolean left = downX < root.getWidth() / 2f;
+        swipe = left ? SW_BRIGHT : SW_VOLUME;
+        if (left) {
+            float b = getWindow().getAttributes().screenBrightness;
+            startLevel = b >= 0 ? b : systemBrightness();
+        } else {
+            int max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            startLevel = max > 0
+                    ? audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) max : 0;
+        }
+        downY = e.getY();   // count from here, so passing the slop doesn't make the level jump
+        // The player already saw the start of this touch: cancel it there, so it isn't a tap or a hold.
+        MotionEvent cancel = MotionEvent.obtain(e);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        moveSwipe(e);
+    }
+
+    private void moveSwipe(MotionEvent e) {
+        // Three quarters of the screen height goes from 0 to 100 %.
+        float level = startLevel + (downY - e.getY()) / (root.getHeight() * 0.75f);
+        level = Math.max(0f, Math.min(1f, level));
+        if (swipe == SW_BRIGHT) {
+            level = Math.max(0.01f, level);               // 0 can switch some screens fully off
+            videoBrightness = level;
+            setWindowBrightness(level);
+            showBadge("☀  " + Math.round(level * 100) + "%");
+        } else {
+            int stream = android.media.AudioManager.STREAM_MUSIC;
+            int max = audio.getStreamMaxVolume(stream);
+            int v = Math.round(level * max);
+            try {
+                if (v != audio.getStreamVolume(stream)) audio.setStreamVolume(stream, v, 0);
+            } catch (SecurityException ignored) { }       // e.g. Do Not Disturb rules on some phones
+            int pct = max > 0 ? Math.round(100f * audio.getStreamVolume(stream) / max) : 0;
+            showBadge((pct == 0 ? "🔇  " : "🔊  ") + pct + "%");
+        }
+    }
+
+    private void endSwipe() {
+        swipe = SW_NONE;
+        if (levelBadge != null && levelBadge.getVisibility() == View.VISIBLE) {
+            ui.removeCallbacks(hideBadge);
+            ui.postDelayed(hideBadge, 600);
+        }
+    }
+
+    private void showBadge(String text) {
+        ui.removeCallbacks(hideBadge);
+        levelBadge.animate().cancel();
+        levelBadge.setText(text);
+        levelBadge.setAlpha(1f);
+        levelBadge.setVisibility(View.VISIBLE);
+        levelBadge.bringToFront();
+    }
+
+    private float systemBrightness() {
+        try {
+            int v = android.provider.Settings.System.getInt(getContentResolver(),
+                    android.provider.Settings.System.SCREEN_BRIGHTNESS);
+            return Math.max(0.01f, Math.min(1f, v / 255f));
+        } catch (Exception e) {
+            return 0.5f;
+        }
+    }
+
+    private void setWindowBrightness(float level) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = level;
+        getWindow().setAttributes(lp);
+    }
+
+    // ---- No connection screen ----------------------------------------------------------------
+    // If the site itself fails to load, cover the WebView's own error page with a plain message
+    // and a Try again button. When the phone gets a connection back, it retries by itself.
+
+    private boolean loadFailed;
+    private String failedUrl;
+    private View errorView;
+    private android.widget.TextView errorTitle, errorText;
+    private android.widget.Button retryButton;
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
+
+    private void buildErrorUi() {
+        float dp = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setGravity(android.view.Gravity.CENTER);
+        box.setBackgroundColor(Color.BLACK);
+        box.setClickable(true);                           // touches don't reach the page behind
+        int pad = (int) (32 * dp);
+        box.setPadding(pad, pad, pad, pad);
+
+        errorTitle = new android.widget.TextView(this);
+        errorTitle.setTextColor(Color.WHITE);
+        errorTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20);
+        errorTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        errorTitle.setGravity(android.view.Gravity.CENTER);
+        box.addView(errorTitle);
+
+        errorText = new android.widget.TextView(this);
+        errorText.setTextColor(0xB3FFFFFF);
+        errorText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        errorText.setGravity(android.view.Gravity.CENTER);
+        android.widget.LinearLayout.LayoutParams tp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.topMargin = (int) (8 * dp);
+        box.addView(errorText, tp);
+
+        retryButton = new android.widget.Button(this);
+        retryButton.setText("Try again");
+        retryButton.setOnClickListener(v -> retry());
+        android.widget.LinearLayout.LayoutParams bp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.topMargin = (int) (24 * dp);
+        box.addView(retryButton, bp);
+
+        box.setVisibility(View.GONE);
+        root.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        errorView = box;
+    }
+
+    private void showError() {
+        boolean offline = !isOnline();
+        errorTitle.setText(offline ? "No internet connection" : "Can't reach IntoMovies");
+        errorText.setText(offline
+                ? "Check your Wi-Fi or mobile data. The page reloads by itself when you're back online."
+                : "The site isn't answering right now. Try again in a moment.");
+        retryButton.setEnabled(true);
+        retryButton.setText("Try again");
+        errorView.setVisibility(View.VISIBLE);
+        errorView.bringToFront();
+    }
+
+    private void hideError() {
+        if (errorView != null) errorView.setVisibility(View.GONE);
+    }
+
+    /** Keeps the message up while loading, so the WebView's own error page never flashes. */
+    private void retry() {
+        retryButton.setEnabled(false);
+        retryButton.setText("Loading…");
+        web.loadUrl(failedUrl != null ? failedUrl : HOME_URL);
+    }
+
+    private boolean isOnline() {
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        if (cm == null) return true;
+        android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    private void watchNetwork() {
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        if (cm == null) return;
+        netCallback = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(android.net.Network network) {
+                // Give DNS a moment, then retry if the error screen is up.
+                ui.postDelayed(() -> {
+                    if (errorView.getVisibility() == View.VISIBLE && retryButton.isEnabled()) retry();
+                }, 1000);
+            }
+        };
+        try { cm.registerDefaultNetworkCallback(netCallback); }
+        catch (Exception e) { netCallback = null; }
     }
 
     private String readAsset(String name) {
@@ -391,5 +663,13 @@ public class MainActivity extends Activity {
     protected void onResume() { super.onResume(); web.onResume(); }
 
     @Override
-    protected void onDestroy() { web.destroy(); super.onDestroy(); }
+    protected void onDestroy() {
+        if (netCallback != null) {
+            try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(netCallback); }
+            catch (Exception ignored) { }
+        }
+        ui.removeCallbacksAndMessages(null);
+        web.destroy();
+        super.onDestroy();
+    }
 }
