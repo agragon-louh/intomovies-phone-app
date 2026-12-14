@@ -16,3 +16,12 @@ Left for later; both need a look on a real phone.
   are fine: the button is drawn above the hint).
 - **Fix idea:** use the app's own icons instead of emoji, and keep the left pill clear of the
   lock button's strip (28–80 dp from the left edge).
+
+## 3. Closing the picture-in-picture window may not stop the sound (check on the phone)
+- **Reproduce:** play a video fullscreen, press Home (it shrinks into the small window), then
+  close the small window with its X.
+- **What happens (suspected, not seen yet):** on some WebView versions the sound keeps playing.
+- **What should happen:** playback stops.
+- **Suspected cause:** `WebView.onPause()` in `onStop` doesn't always pause media, and the video
+  is in a cross-origin frame the app's own script can't reach. Fix idea: player.js pauses
+  videos on `visibilitychange` to hidden.

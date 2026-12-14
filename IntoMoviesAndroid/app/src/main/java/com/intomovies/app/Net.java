@@ -16,6 +16,32 @@ final class Net {
 
     private Net() { }
 
+    /** The server answered, but not with 200 OK (404 = file not there). */
+    static final class HttpStatusException extends IOException {
+        final int code;
+        HttpStatusException(int code) { super("Server answered " + code); this.code = code; }
+    }
+
+    /** Thrown when a download is over its size limit. */
+    static final class TooBigException extends IOException {
+        TooBigException() { super("File too big"); }
+    }
+
+    /** A short sentence a user understands, for any download failure. */
+    static String plainReason(Exception e) {
+        if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException
+                || e instanceof java.net.SocketTimeoutException || e instanceof javax.net.ssl.SSLException) {
+            return "no internet connection, or GitHub can't be reached";
+        }
+        if (e instanceof HttpStatusException) {
+            return ((HttpStatusException) e).code == 404
+                    ? "the update file isn't on GitHub (check the link in update.json)"
+                    : "GitHub didn't send the file";
+        }
+        if (e instanceof TooBigException) return "the file is too big";
+        return "something went wrong";
+    }
+
     static boolean allowedHost(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);
@@ -46,7 +72,7 @@ final class Net {
             }
             if (code != HttpURLConnection.HTTP_OK) {
                 c.disconnect();
-                throw new IOException("Server answered " + code);
+                throw new HttpStatusException(code);
             }
             return c;
         }
@@ -61,7 +87,7 @@ final class Net {
             byte[] buf = new byte[8192];
             for (int n; (n = in.read(buf)) > 0; ) {
                 out.write(buf, 0, n);
-                if (out.size() > maxBytes) throw new IOException("File too big");
+                if (out.size() > maxBytes) throw new TooBigException();
             }
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
         } finally {

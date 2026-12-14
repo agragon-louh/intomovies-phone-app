@@ -50,9 +50,14 @@ public class MainActivity extends Activity {
             "try{Object.defineProperty(window,'open',{value:function(){return null},writable:false})}"
             + "catch(e){window.open=function(){return null}}";
 
-    /** Read on WebView's network thread while the remote list is added in the background. */
-    private final Set<String> blocked = java.util.Collections.newSetFromMap(
-            new java.util.concurrent.ConcurrentHashMap<>());
+    /** Built-in list: filled once in onCreate, before the WebView exists, then only read. */
+    private final Set<String> blocked = new HashSet<>();
+    /** Downloaded list: swapped whole (never changed in place), read on WebView's network thread. */
+    private volatile Set<String> remoteBlocked = java.util.Collections.emptySet();
+
+    /** Renderer crash guard: a second crash soon after the first goes to the home page. */
+    private static long lastRendererCrash;
+    private static boolean startAtHome;
     private final java.util.concurrent.ExecutorService bg =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean docStartScripts;
@@ -70,7 +75,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         loadBlocklist();
-        RemoteBlocklist.load(this, blocked, bg);
+        RemoteBlocklist.load(this, bg, MainActivity::isNeverBlock, set -> remoteBlocked = set);
         android.app.UiModeManager uiMode = getSystemService(android.app.UiModeManager.class);
         isTv = uiMode != null && uiMode.getCurrentModeType()
                 == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
@@ -149,6 +154,10 @@ public class MainActivity extends Activity {
              *  instead of letting the whole app crash. */
             @Override
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                // Crashed again within 30 s: that page probably keeps crashing it, so don't reopen it.
+                startAtHome = lastRendererCrash != 0 && now - lastRendererCrash < 30_000;
+                lastRendererCrash = now;
                 recreate();
                 return true;
             }
@@ -233,7 +242,8 @@ public class MainActivity extends Activity {
         buildSwipeUi();
         watchNetwork();
 
-        tvCursor = new TvCursor(this, root, ui, () -> fullscreenView != null ? fullscreenView : web);
+        tvCursor = new TvCursor(this, root, ui, isTv,
+                () -> fullscreenView != null ? fullscreenView : web);
         if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
 
         updater = new Updater(this, bg, ui);
@@ -246,8 +256,9 @@ public class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
 
-        if (state != null) web.restoreState(state);
+        if (state != null && !startAtHome) web.restoreState(state);
         else web.loadUrl(HOME_URL);
+        startAtHome = false;
     }
 
     // ---- Screen lock (fullscreen video only) ---------------------------------------------
@@ -795,7 +806,7 @@ public class MainActivity extends Activity {
         String h = host.toLowerCase(Locale.ROOT);
         while (true) {
             if (NEVER_BLOCK.contains(h)) return false;
-            if (blocked.contains(h)) return true;
+            if (blocked.contains(h) || remoteBlocked.contains(h)) return true;
             int dot = h.indexOf('.');
             if (dot < 0) return false;
             h = h.substring(dot + 1);
@@ -914,6 +925,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updater != null) updater.onDestroy();
         bg.shutdownNow();
         if (netCallback != null) {
             try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(netCallback); }

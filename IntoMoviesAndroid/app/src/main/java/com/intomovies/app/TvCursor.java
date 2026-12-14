@@ -25,6 +25,7 @@ final class TvCursor {
     private final FrameLayout root;
     private final Handler ui;
     private final TargetProvider target;
+    private final boolean isTv;
     private final View dot;
     private final float dp;
     private final int size;
@@ -33,10 +34,15 @@ final class TvCursor {
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
 
-    TvCursor(Activity a, FrameLayout root, Handler ui, TargetProvider target) {
+    TvCursor(Activity a, FrameLayout root, Handler ui, boolean isTv, TargetProvider target) {
         this.root = root;
         this.ui = ui;
+        this.isTv = isTv;
         this.target = target;
+        // Root's padding changes going in and out of fullscreen: keep the dot where taps land.
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (isShown()) ui.post(this::clampAndPlace);
+        });
         dp = a.getResources().getDisplayMetrics().density;
         size = (int) (22 * dp);
         dot = new View(a);
@@ -74,6 +80,8 @@ final class TvCursor {
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
                 || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
         if (!arrow && !(ok && isShown())) return false;   // Enter while hidden: normal typing
+        // A full keyboard on a phone or tablet: arrows and Enter are for typing, not the pointer.
+        if (!isTv && isFullKeyboard(e)) return false;
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             if (!isShown()) { show(); return true; }
             if (arrow) move(k, e.getRepeatCount());
@@ -82,6 +90,11 @@ final class TvCursor {
             release();
         }
         return true;
+    }
+
+    private static boolean isFullKeyboard(KeyEvent e) {
+        InputDevice d = e.getDevice();
+        return d != null && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
     private void move(int k, int repeat) {
