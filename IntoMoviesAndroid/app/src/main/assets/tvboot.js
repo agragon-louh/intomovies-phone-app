@@ -76,9 +76,21 @@
     }
   }
   fixViewport();
-  new MutationObserver(fixViewport).observe(document, {
-    childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name']
-  });
+  // Watch only <head>, where viewport tags live. Until it exists, watch <html>'s own children.
+  var headWatch = null;
+  function watchHead() {
+    if (headWatch || !document.head) return !!headWatch;
+    fixViewport();
+    headWatch = new MutationObserver(fixViewport);
+    headWatch.observe(document.head, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name']
+    });
+    return true;
+  }
+  if (!watchHead()) {
+    var early = new MutationObserver(function () { if (watchHead()) early.disconnect(); });
+    early.observe(document, { childList: true, subtree: true });
+  }
 
   if (needsReload(window.__imBootLate, before, after)) location.reload();
 })(typeof globalThis !== 'undefined' ? globalThis : this);
