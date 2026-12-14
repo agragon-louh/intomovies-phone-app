@@ -37,6 +37,12 @@ public class MainActivity extends Activity {
     private static final String HOME_URL = "https://intomovies.vercel.app/";
     private static final String HOME_HOST = "intomovies.vercel.app";
 
+    /**
+     * TV only: how many CSS pixels wide the site's main page is laid out. The site's TV layout is
+     * drawn for 1920; a smaller number zooms everything in, a larger one makes it smaller.
+     */
+    static final int TV_PAGE_WIDTH = 1920;
+
     /** Hosts the site needs; never blocked even if the list says otherwise. */
     private static final Set<String> NEVER_BLOCK = new HashSet<>(Arrays.asList(
             "intomovies.vercel.app", "vidsrc.to", "vidnest.fun", "megaplay.buzz", "embedwave.cc",
@@ -157,6 +163,11 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (isTv) {
+            // Lay the page out at the width tvboot.js asks for, then fit it to the screen.
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
+        }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); // players need it
 
         // Apply the same blocklist to requests made by service workers.
@@ -310,6 +321,7 @@ public class MainActivity extends Activity {
         if (isTv) {
             tvNavJs = readAsset("tvnav.js");
             tvBootJs = readAsset("tvboot.js");
+            if (tvBootJs != null) tvBootJs = "window.__imTvWidth=" + TV_PAGE_WIDTH + ";\n" + tvBootJs;
             // The boot script goes first so the site reads its saved TV choice after we set it.
             if (tvBootJs != null && docStartScripts) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
