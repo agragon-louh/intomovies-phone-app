@@ -111,12 +111,16 @@
   function markNoKeyboard(el) {
     if (isTextField(el) && !el.hasAttribute('data-im-armed')) el.setAttribute('inputmode', 'none');
   }
+  var arming = false;
   function arm(el) {
+    arming = true;            // the blur below must not undo the arming
     el.removeAttribute('inputmode');
-    el.setAttribute('data-im-armed', '1');
     el.blur(); el.focus({ preventScroll: true });
+    el.setAttribute('data-im-armed', '1');
+    arming = false;
   }
   doc.addEventListener('focusout', function (e) {
+    if (arming) return;
     var el = e.target;
     if (el && el.removeAttribute) { el.removeAttribute('data-im-armed'); }
   }, true);
