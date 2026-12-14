@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean docStartScripts;
     private String tvNavJs;
+    private final NavMode nav = new NavMode();
     private boolean isTv;
     private Updater updater;
     private TvCursor tvCursor;
@@ -144,6 +145,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 loadFailed = false;
+                nav.pageStarted();
+                if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
                 if (!docStartScripts) view.evaluateJavascript(GUARD_JS, null);
             }
 
@@ -155,6 +158,7 @@ public class MainActivity extends Activity {
                 if (tvNavJs != null && !docStartScripts && isAllowedTop(Uri.parse(url))) {
                     view.evaluateJavascript(tvNavJs, null);
                 }
+                if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
             }
 
             /** The page's renderer crashed or was killed for memory (common on TVs): start over
@@ -203,6 +207,8 @@ public class MainActivity extends Activity {
                 hintPending = true;
                 ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
                 updater.setVideoMode(true);
+                nav.cancelHold();
+                ui.removeCallbacks(holdTick);
                 tvCursor.bringToFront();
                 tvCursor.setVideoMode(true);
                 updatePipParams();
@@ -224,7 +230,7 @@ public class MainActivity extends Activity {
                 hideSwipeHint();
                 updater.setVideoMode(false);
                 tvCursor.setVideoMode(false);
-                if (isTv) { tvCursor.hide(); web.requestFocus(); }   // back to the highlight
+                applyMode();   // back to whichever mode the viewer chose
                 setSystemBarsHidden(false);
                 updatePipParams();
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -899,9 +905,100 @@ public class MainActivity extends Activity {
         if (fullscreenView != null && !locked && handleMediaKey(e)) return true;
         // On a TV the pointer takes keys only in a fullscreen video; elsewhere arrows and OK go to
         // the page, where tvnav.js moves the highlight.
-        boolean pointerKeys = !isTv || fullscreenView != null;
+        if (isTv && fullscreenView == null && !locked && !isInPictureInPictureMode()
+                && isOkKey(e.getKeyCode()) && handleOkKey(e)) return true;
+        boolean pointerKeys = !isTv || fullscreenView != null || nav.mode() == NavMode.Mode.POINTER;
         if (pointerKeys && !locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
+    }
+
+    // ---- TV modes: highlight or pointer ---------------------------------------------------------
+    // Hold OK for 1 s (outside a fullscreen video) to switch. In highlight mode a short OK is held
+    // back until it is released, so a hold never also presses the highlighted item; then it is
+    // replayed to the page as a normal press. If the page has nothing to highlight, the pointer
+    // comes on by itself (checked by asking the page, no bridge).
+
+    private static final long POLL_MS = 1500;
+    private int okCode;
+
+    private static boolean isOkKey(int k) {
+        return k == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k == android.view.KeyEvent.KEYCODE_ENTER
+                || k == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER || k == android.view.KeyEvent.KEYCODE_BUTTON_A;
+    }
+
+    private final Runnable holdTick = () -> {
+        if (nav.tick(android.os.SystemClock.uptimeMillis())) {
+            applyMode();
+            toastMode(nav.mode() == NavMode.Mode.POINTER
+                    ? "Pointer on. Hold OK for 1 second to go back to the highlight."
+                    : "Highlight on. Hold OK for 1 second to use the pointer.");
+        }
+    };
+
+    /** True if this OK key was used here; false lets it carry on to the pointer or the page. */
+    private boolean handleOkKey(android.view.KeyEvent e) {
+        boolean highlight = nav.mode() == NavMode.Mode.HIGHLIGHT;
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            if (e.getRepeatCount() == 0) {
+                okCode = e.getKeyCode();
+                nav.okDown(android.os.SystemClock.uptimeMillis());
+                ui.removeCallbacks(holdTick);
+                ui.postDelayed(holdTick, NavMode.HOLD_MS);
+            }
+            return highlight;
+        }
+        if (e.getAction() != android.view.KeyEvent.ACTION_UP) return false;
+        ui.removeCallbacks(holdTick);
+        NavMode.OkUp up = nav.okUp();
+        if (up == NavMode.OkUp.HOLD_END) return true;
+        if (!highlight) return false;                  // the pointer handles its own tap
+        if (up == NavMode.OkUp.TAP) {                  // replay the held-back press to the page
+            long t = android.os.SystemClock.uptimeMillis();
+            super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, okCode, 0));
+            super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, okCode, 0));
+        }
+        return true;
+    }
+
+    /** Make the screen match the chosen mode (not used in a fullscreen video). */
+    private void applyMode() {
+        if (!isTv || tvCursor == null || fullscreenView != null) return;
+        if (nav.mode() == NavMode.Mode.POINTER) {
+            tvCursor.show();
+        } else {
+            tvCursor.hide();
+            if (errorView != null && errorView.getVisibility() == View.VISIBLE) retryButton.requestFocus();
+            else web.requestFocus();
+        }
+        pushNavActive(web);
+    }
+
+    private void pushNavActive(WebView v) {
+        v.evaluateJavascript("window.__imNav&&window.__imNav.setActive("
+                + (nav.mode() == NavMode.Mode.HIGHLIGHT) + ")", null);
+    }
+
+    private void toastMode(String text) {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private final Runnable pollNav = this::pollNavNow;
+
+    private void pollNavNow() {
+        ui.postDelayed(pollNav, POLL_MS);
+        boolean errorUp = errorView != null && errorView.getVisibility() == View.VISIBLE;
+        if (fullscreenView != null || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
+                || web.getProgress() < 100) return;
+        web.evaluateJavascript("(window.__imNav?window.__imNav.count():-1)", v -> {
+            int count;
+            try { count = Integer.parseInt(v.trim()); } catch (Exception ex) { count = -1; }
+            NavMode.Poll r = nav.onPoll(count);
+            if (r == NavMode.Poll.NONE || fullscreenView != null) return;
+            applyMode();
+            toastMode(r == NavMode.Poll.TO_POINTER
+                    ? "Nothing to highlight here, so the pointer is on. Hold OK for 1 second to switch."
+                    : "Highlight is back.");
+        });
     }
 
     // ---- Picture-in-picture -------------------------------------------------------------------
@@ -957,6 +1054,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        ui.removeCallbacks(holdTick);
+        ui.removeCallbacks(pollNav);
+        nav.cancelHold();
         if (!isInPictureInPictureMode()) web.onPause();
     }
 
@@ -971,6 +1071,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         web.onResume();
+        if (isTv) { ui.removeCallbacks(pollNav); ui.postDelayed(pollNav, POLL_MS); }
         if (updater != null) updater.onResume();
     }
 

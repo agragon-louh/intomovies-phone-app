@@ -1,0 +1,105 @@
+package com.intomovies.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class NavModeTest {
+    @Test public void startsInHighlight() {
+        assertEquals(NavMode.Mode.HIGHLIGHT, new NavMode().mode());
+    }
+
+    @Test public void shortOkIsATap() {
+        NavMode m = new NavMode();
+        m.okDown(0);
+        assertFalse(m.holdDue(999));
+        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+    }
+
+    @Test public void holdingOkForASecondSwitchesBothWays() {
+        NavMode m = new NavMode();
+        m.okDown(0);
+        assertTrue(m.holdDue(1000));
+        assertTrue(m.tick(1000));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+        assertEquals(NavMode.OkUp.HOLD_END, m.okUp());   // the release is not a tap
+        m.okDown(5000);
+        assertTrue(m.tick(6000));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+    }
+
+    @Test public void aHoldSwitchesOnlyOncePerPress() {
+        NavMode m = new NavMode();
+        m.okDown(0);
+        assertTrue(m.tick(1000));
+        assertFalse(m.tick(2500));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+    }
+
+    @Test public void keyRepeatsDoNotRestartTheClock() {
+        NavMode m = new NavMode();
+        m.okDown(0);
+        m.okDown(300);   // auto-repeat
+        assertTrue(m.holdDue(1000));
+    }
+
+    @Test public void upWithoutDownDoesNothing() {
+        assertEquals(NavMode.OkUp.NONE, new NavMode().okUp());
+    }
+
+    @Test public void cancelledHoldNeverFires() {
+        NavMode m = new NavMode();
+        m.okDown(0);
+        m.cancelHold();
+        assertFalse(m.tick(5000));
+        assertEquals(NavMode.OkUp.NONE, m.okUp());
+    }
+
+    @Test public void emptyPageFallsBackToPointerAfterThreePolls() {
+        NavMode m = new NavMode();
+        assertEquals(NavMode.Poll.NONE, m.onPoll(0));
+        assertEquals(NavMode.Poll.NONE, m.onPoll(0));
+        assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(0));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+    }
+
+    @Test public void aMissingScriptCountsAsEmpty() {
+        NavMode m = new NavMode();
+        m.onPoll(-1); m.onPoll(-1);
+        assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(-1));
+    }
+
+    @Test public void anItemInBetweenResetsTheCount() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0);
+        assertEquals(NavMode.Poll.NONE, m.onPoll(5));
+        assertEquals(NavMode.Poll.NONE, m.onPoll(0));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+    }
+
+    @Test public void automaticFallbackComesBackWhenItemsAppear() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0); m.onPoll(0);
+        assertTrue(m.wantsPolls());
+        assertEquals(NavMode.Poll.TO_HIGHLIGHT, m.onPoll(4));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+    }
+
+    @Test public void aModeChosenByHandIsNotOverriddenByPolls() {
+        NavMode m = new NavMode();
+        m.okDown(0); m.tick(1000); m.okUp();             // viewer chose the pointer
+        assertFalse(m.wantsPolls());
+        assertEquals(NavMode.Poll.NONE, m.onPoll(4));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+    }
+
+    @Test public void newPageRestartsTheEmptyCount() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0);
+        m.pageStarted();
+        assertEquals(NavMode.Poll.NONE, m.onPoll(0));
+    }
+}
