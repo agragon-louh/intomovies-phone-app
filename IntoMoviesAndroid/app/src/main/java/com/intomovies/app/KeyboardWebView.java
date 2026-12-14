@@ -11,7 +11,11 @@ import android.webkit.WebView;
  */
 public class KeyboardWebView extends WebView {
 
+    private Runnable onImeBack;
+
     public KeyboardWebView(Context context) { super(context); }
+
+    void setOnImeBack(Runnable r) { onImeBack = r; }
 
     /** The flags the keyboard is asked for: no fullscreen mode, no separate text box. */
     static int withNoFullscreen(int imeOptions) {
@@ -23,5 +27,14 @@ public class KeyboardWebView extends WebView {
         InputConnection ic = super.onCreateInputConnection(outAttrs);
         if (outAttrs != null) outAttrs.imeOptions = withNoFullscreen(outAttrs.imeOptions);
         return ic;
+    }
+
+    @Override
+    public boolean onKeyPreIme(int keyCode, android.view.KeyEvent event) {
+        if (onImeBack != null && keyCode == android.view.KeyEvent.KEYCODE_BACK
+                && event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) {
+            onImeBack.run();
+        }
+        return super.onKeyPreIme(keyCode, event);
     }
 }

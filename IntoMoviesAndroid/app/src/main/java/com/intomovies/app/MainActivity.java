@@ -378,6 +378,13 @@ public class MainActivity extends Activity {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         web, tvNavJs, java.util.Collections.singleton("https://" + HOME_HOST));
             }
+            if (android.os.Build.VERSION.SDK_INT < 30 && web instanceof KeyboardWebView) {
+                ((KeyboardWebView) web).setOnImeBack(() -> ui.postDelayed(() -> {
+                    if (fullscreenView == null && web != null) {
+                        web.evaluateJavascript("window.__imTvImeClosed&&window.__imTvImeClosed()", null);
+                    }
+                }, 80));
+            }
             web.requestFocus();
         } else {
             touchUi = new FullscreenTouchUi(this, root, ui);

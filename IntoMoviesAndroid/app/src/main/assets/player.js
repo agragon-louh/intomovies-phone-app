@@ -362,7 +362,7 @@
 
   let inFullscreen = false;
   let isPlaying = false;
-  let video = null, side = null, startX = 0, startY = 0;
+  let video = null, side = null, startX = 0, startY = 0, moved = false;
   let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1, rewound = 0;
   let lastTapTime = 0, lastSide = null, seekTotal = 0, wasPlaying = false;
 
@@ -383,6 +383,7 @@
     document.addEventListener('touchstart', e => {
       if (holding) stopHold();
       video = null;
+      moved = false;
       if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
       if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
       if (isInteractiveTarget(e.target)) return;
@@ -415,7 +416,10 @@
 
     document.addEventListener('touchmove', e => {
       const t = e.touches[0];
-      if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > 15) clearTimeout(holdTimer);
+      if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > 15) {
+        moved = true;
+        clearTimeout(holdTimer);
+      }
     }, { capture: true, passive: true });
 
     document.addEventListener('touchend', e => {
@@ -426,6 +430,11 @@
         return;
       }
       if (!video) return;
+      if (moved) {
+        seekTotal = 0;
+        lastTapTime = 0;
+        return;
+      }
       const now = performance.now();
       if (now - lastTapTime < DOUBLE_MS && side === lastSide) {
         seekTotal += SEEK;
@@ -452,7 +461,7 @@
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null;
   let osdHideTimer = null, osdTickTimer = null;
-  let childOsdOpen = false, osdChildSource = null, lastReportedOsdOpen = false;
+  let childOsdOpen = false, osdChildSource = null, playingChildSource = null, lastReportedOsdOpen = false;
 
   function notifyOsdOpen(open) {
     const flag = !!open;
@@ -910,7 +919,14 @@
 
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
-    const queryFs = () => { try { window.parent.postMessage({ imFsQuery: true }, '*'); } catch (e) {} };
+    const queryFs = () => {
+      const v = biggestVideo();
+      const playing = !!(isPlaying || (v && !v.paused && !v.ended));
+      const osdOpen = !!(osdState.visible || childOsdOpen);
+      try {
+        window.parent.postMessage({ imFsQuery: true, imPlaying: playing, imOsdOpen: osdOpen }, '*');
+      } catch (e) {}
+    };
     queryFs();
     window.addEventListener('load', queryFs);
     window.addEventListener('pagehide', () => { notifyOsdOpen(false); notifyPlaying(false); });
@@ -942,20 +958,17 @@
     }
     if (isFromChild(e.source)) {
       if (e.data.imFsQuery === true) {
-        childOsdOpen = false;
-        osdChildSource = null;
-        notifyOsdOpen(osdState.visible || childOsdOpen);
-        if (isPlaying) {
-          isPlaying = false;
-          if (document.documentElement) document.documentElement.classList.remove('im-playing');
-          syncEmbedWaveUi();
-          notifyPlaying(false);
-        }
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
       if (typeof e.data.imPlaying === 'boolean') {
-        isPlaying = e.data.imPlaying;
+        if (e.data.imPlaying) {
+          isPlaying = true;
+          playingChildSource = e.source;
+        } else if (!playingChildSource || playingChildSource === e.source || !isFromChild(playingChildSource)) {
+          isPlaying = false;
+          playingChildSource = null;
+        }
         if (document.documentElement) {
           document.documentElement.classList.toggle('im-playing', isPlaying);
         }
@@ -963,8 +976,13 @@
         notifyPlaying(isPlaying);
       }
       if (typeof e.data.imOsdOpen === 'boolean') {
-        childOsdOpen = e.data.imOsdOpen;
-        osdChildSource = childOsdOpen ? e.source : null;
+        if (e.data.imOsdOpen) {
+          childOsdOpen = true;
+          osdChildSource = e.source;
+        } else if (!osdChildSource || osdChildSource === e.source || !isFromChild(osdChildSource)) {
+          childOsdOpen = false;
+          osdChildSource = null;
+        }
         notifyOsdOpen(osdState.visible || childOsdOpen);
       }
       if (e.data.imExitFs === true) {
