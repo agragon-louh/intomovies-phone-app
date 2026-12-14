@@ -293,6 +293,7 @@ public class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
 
+        if (isTv && state == null) showPointerTip();
         if (state != null && !startAtHome) web.restoreState(state);
         else web.loadUrl(HOME_URL);
         startAtHome = false;
@@ -1031,6 +1032,18 @@ public class MainActivity extends Activity {
             }), 150);
         }
         return false;
+    }
+
+    private static final String PREF_TV_TIP = "tvPointerTip";
+    private static final int TV_TIP_TIMES = 3;
+
+    /** The first few times the app opens on a TV: how to get the pointer. */
+    private void showPointerTip() {
+        android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+        int shown = p.getInt(PREF_TV_TIP, 0);
+        if (shown >= TV_TIP_TIMES) return;
+        p.edit().putInt(PREF_TV_TIP, shown + 1).apply();
+        ui.postDelayed(() -> toastMode("Tip: hold OK for 1 second to bring up a pointer."), 2500);
     }
 
     private final Runnable pollNav = this::pollNavNow;
