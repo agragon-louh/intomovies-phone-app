@@ -25,28 +25,22 @@ WebView. The website is the owner's brother's; this repo never changes it.
     Back closes the site's search dialog or its fullscreen first (`BackKeys`).
   - V12-C: page laid out 1920 wide on a TV (`MainActivity.TV_PAGE_WIDTH`, one number to tune).
   - V12-D: Android's keyboard no longer covers the whole screen (`KeyboardWebView`).
-- **Reviewed 15 Dec (read-only): no security finding.** Two fixes done on the same branch
-  (`19833d7`, `8437b34`) and read by the architect: holding OK for the pointer no longer presses
-  the highlighted item; `tvboot.js` watches only `<head>`. Branch tip `8437b34`.
-- **Waiting on the owner:** a yes to merge into `bigger-features-pip-tv-updates` and build the
-  APK; then the owner tests on the TV.
-- **Known gap:** in the site's TV mode, Down at the end of the page doesn't reach the update
-  banner; it takes the highlight only when it first appears.
-- **Hand checks for that TV test:** opens in TV mode with no switch; each arrow press moves the
-  highlight once; search grid, server picker and fullscreen button work with arrows and OK; Back
-  closes search and fullscreen before leaving the page; 6 posters per row at a readable size;
-  the players' own buttons and subtitles aren't too small now that the page is 1920 wide;
-  keyboard stays at the bottom.
+- **Reviewed 15 Dec (read-only) + 5 review fixes added on the same branch (`3aef573`), ready for final review and merge.** Branch tip `3aef573`:
+  - Earlier fixes (`19833d7`, `8437b34`): holding OK for the pointer no longer presses the highlighted item; `tvboot.js` watches only `<head>`.
+  - Latest fixes (`3aef573`): fullscreen media-key relay works when the site fullscreens `<section class="player-shell">`; `.tv-player-controls` is hidden and blurred during native fullscreen; TV subtitles and seek badge scale with `vh`/`vw` for `1920` layout width; `tvnav.js` stops its 400 ms watcher inside `stepAside()`; TV update banner sits at the top (clear of the site's bottom `.tv-remote-hint`).
+- **Waiting on the owner:** a final review / yes to merge `claude/adoring-heisenberg-d21d01` into `bigger-features-pip-tv-updates` and build the test APK; then the owner tests on the TV.
+- **Known gap:** in the site's TV mode, pressing Up from the top of the page doesn't jump into the top update banner; it takes the highlight when it first appears.
+- **Hand checks for that TV test:** opens in TV mode with no switch; each arrow press moves the highlight once; search grid, server picker and fullscreen button work with arrows and OK; top player controls hide in fullscreen and OK / Left / Right / Back work; Back closes search and fullscreen before leaving the page; 6 posters per row at a readable size; player buttons and subtitles look well-sized at 1920 width; keyboard stays at the bottom.
 
 ## Next
-1. Session 2 (Builder, Opus, then a Security look): V12-E microphone in the site's search, and
-   K11-13 from `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`.
-2. Owner tries the Google TV phone app as a remote (V12-06, no code).
-3. Held for v1.3: own phone remote, native video player, the remaining K11 items.
+1. Review `claude/adoring-heisenberg-d21d01` (`3aef573`), merge into `bigger-features-pip-tv-updates` on the owner's OK, and build `app-release.apk`.
+2. Session 2 (Builder, Opus, then a Security look): V12-E microphone in the site's search, plus a verification test for K11-13 (the main-frame block itself landed in `f52881f`).
+3. Owner tries the Google TV phone app as a remote (V12-06, no code).
+4. Held for v1.3: own phone remote, native video player, the remaining K11 items.
 
 ## Tested and not tested
-- **Passing at `f52881f`:** `gradlew test assembleRelease` (23 unit tests, none skipped) and 15
-  Node tests (`node --test app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
+- **Passing at `3aef573` (`claude/adoring-heisenberg-d21d01`):** `gradlew testDebugUnitTest assembleRelease` (32 unit tests, none skipped) and 24 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
+- **Passing at `f52881f` (`bigger-features-pip-tv-updates`):** 23 unit tests + 15 Node tests + `assembleRelease`.
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
   - Highlight build of 14 Dec: **not good**. Two modes, search unusable in TV mode, zoomed in,
