@@ -25,11 +25,13 @@ WebView. The website is the owner's brother's; this repo never changes it.
     Back closes the site's search dialog or its fullscreen first (`BackKeys`).
   - V12-C: page laid out 1920 wide on a TV (`MainActivity.TV_PAGE_WIDTH`, one number to tune).
   - V12-D: Android's keyboard no longer covers the whole screen (`KeyboardWebView`).
-- **Reviewed 15 Dec (read-only): no security finding.** Two fixes sent back to that session,
-  in progress: (1) holding OK for the pointer must not also press the highlighted item;
-  (2) `tvboot.js` should watch only `<head>`, not the whole page.
-- **When it reports:** glance at the two fixes, ask the owner before merging into
-  `bigger-features-pip-tv-updates`, build the APK, and the owner tests on the TV.
+- **Reviewed 15 Dec (read-only): no security finding.** Two fixes done on the same branch
+  (`19833d7`, `8437b34`) and read by the architect: holding OK for the pointer no longer presses
+  the highlighted item; `tvboot.js` watches only `<head>`. Branch tip `8437b34`.
+- **Waiting on the owner:** a yes to merge into `bigger-features-pip-tv-updates` and build the
+  APK; then the owner tests on the TV.
+- **Known gap:** in the site's TV mode, Down at the end of the page doesn't reach the update
+  banner; it takes the highlight only when it first appears.
 - **Hand checks for that TV test:** opens in TV mode with no switch; each arrow press moves the
   highlight once; search grid, server picker and fullscreen button work with arrows and OK; Back
   closes search and fullscreen before leaving the page; 6 posters per row at a readable size;
