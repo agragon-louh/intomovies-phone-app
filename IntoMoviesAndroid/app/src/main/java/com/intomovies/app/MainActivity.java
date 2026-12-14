@@ -157,6 +157,7 @@ public class MainActivity extends Activity {
                 lockButton.bringToFront();
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
+                ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
                 setSystemBarsHidden(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             }
@@ -172,6 +173,7 @@ public class MainActivity extends Activity {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
                 endSwipe();
+                hideSwipeHint();
                 setSystemBarsHidden(false);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
@@ -289,6 +291,7 @@ public class MainActivity extends Activity {
         lockButton.setImageResource(on ? R.drawable.ic_lock : R.drawable.ic_lock_open);
         lockButton.setContentDescription(on ? "Screen locked. Hold to unlock" : "Lock screen");
         lockShield.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) hideSwipeHint();
         if (on) { lockShield.bringToFront(); lockButton.bringToFront(); }
     }
 
@@ -375,6 +378,70 @@ public class MainActivity extends Activity {
         levelBadge.setVisibility(View.GONE);
         root.addView(levelBadge, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
+
+        // Hint: "swipe here for brightness / volume", one pill centred on each half of the screen.
+        // Touches pass straight through it (nothing in it is clickable).
+        android.widget.LinearLayout hint = new android.widget.LinearLayout(this);
+        hint.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        hint.addView(hintHalf("☀\n↕\nSwipe up or down\nfor brightness", dp),
+                new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        hint.addView(hintHalf("🔊\n↕\nSwipe up or down\nfor volume", dp),
+                new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        hint.setVisibility(View.GONE);
+        root.addView(hint, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        swipeHint = hint;
+    }
+
+    private View hintHalf(String text, float dp) {
+        android.widget.TextView pill = new android.widget.TextView(this);
+        pill.setText(text);
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+        pill.setGravity(android.view.Gravity.CENTER);
+        pill.setLineSpacing(2 * dp, 1f);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0x99000000);
+        bg.setCornerRadius(20 * dp);
+        pill.setBackground(bg);
+        pill.setPadding((int) (20 * dp), (int) (14 * dp), (int) (20 * dp), (int) (14 * dp));
+        FrameLayout half = new FrameLayout(this);
+        half.addView(pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
+        return half;
+    }
+
+    // ---- Swipe hint: shown the first few times a video goes fullscreen -------------------------
+    // Stops for good once you've used a swipe; until then it shows HINT_TIMES times.
+
+    private static final String PREF_HINTS = "swipeHintShown";
+    private static final int HINT_TIMES = 3;
+    private View swipeHint;
+
+    private final Runnable hideHintSlowly = () -> swipeHint.animate().alpha(0f).setDuration(400)
+            .withEndAction(() -> swipeHint.setVisibility(View.GONE));
+
+    private final Runnable showSwipeHint = () -> {
+        if (fullscreenView == null || locked || swipe == SW_BRIGHT || swipe == SW_VOLUME) return;
+        android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+        int shown = p.getInt(PREF_HINTS, 0);
+        if (shown >= HINT_TIMES) return;
+        p.edit().putInt(PREF_HINTS, shown + 1).apply();
+        swipeHint.animate().cancel();
+        swipeHint.setAlpha(0f);
+        swipeHint.setVisibility(View.VISIBLE);
+        swipeHint.bringToFront();
+        lockButton.bringToFront();
+        swipeHint.animate().alpha(1f).setDuration(250);
+        ui.postDelayed(hideHintSlowly, 4000);
+    };
+
+    private void hideSwipeHint() {
+        ui.removeCallbacks(showSwipeHint);
+        ui.removeCallbacks(hideHintSlowly);
+        if (swipeHint == null) return;
+        swipeHint.animate().cancel();
+        swipeHint.setVisibility(View.GONE);
     }
 
     private boolean inSwipeZone(MotionEvent e) {
@@ -394,6 +461,10 @@ public class MainActivity extends Activity {
     private void beginSwipe(MotionEvent e) {
         boolean left = downX < root.getWidth() / 2f;
         swipe = left ? SW_BRIGHT : SW_VOLUME;
+        if (swipeHint != null && swipeHint.getVisibility() == View.VISIBLE) {
+            hideSwipeHint();
+            getPreferences(MODE_PRIVATE).edit().putInt(PREF_HINTS, HINT_TIMES).apply(); // they've got it
+        }
         if (left) {
             float b = getWindow().getAttributes().screenBrightness;
             startLevel = b >= 0 ? b : systemBrightness();
