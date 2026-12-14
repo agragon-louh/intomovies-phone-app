@@ -850,8 +850,33 @@ public class MainActivity extends Activity {
 
     // ---- Remote control (Android TV) --------------------------------------------------------
 
+    /**
+     * Play/Pause, Fast-forward and Rewind during a fullscreen video, and OK on a TV while the
+     * pointer is hidden (play/pause). The video lives in a cross-origin frame, so the app can't
+     * reach it: it runs window.__imMedia in the main frame, and player.js (which runs in every
+     * frame) relays the command to each child frame by postMessage; the frame whose fullscreen
+     * element holds the video acts on it.
+     */
+    private boolean handleMediaKey(android.view.KeyEvent e) {
+        int k = e.getKeyCode();
+        String cmd = MediaKeys.commandFor(k);
+        if (cmd == null && isTv && tvCursor != null && !tvCursor.isShown()
+                && (k == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    || k == android.view.KeyEvent.KEYCODE_ENTER
+                    || k == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                    || k == android.view.KeyEvent.KEYCODE_BUTTON_A)) {
+            cmd = MediaKeys.TOGGLE;
+        }
+        if (cmd == null) return false;
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+            web.evaluateJavascript(MediaKeys.script(cmd), null);
+        }
+        return true;   // swallow the repeats and the key-up too
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (fullscreenView != null && !locked && handleMediaKey(e)) return true;
         if (!locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
     }

@@ -162,5 +162,33 @@
     lastSide = side;
   }, { capture: true, passive: false });
 
+  // Remote-control media keys (Play/Pause, Fast-forward, Rewind). MainActivity calls
+  // window.__imMedia(cmd) in the main frame only; each frame passes it on to its child frames
+  // by postMessage (works across origins), and the frame whose fullscreen element holds the
+  // video acts on it.
+  function mediaCommand(cmd) {
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const v = biggestVideo();
+    if (fs && v && (fs === v || fs.contains(v))) {
+      if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
+      else if (cmd === 'play') v.play().catch(() => {});
+      else if (cmd === 'pause') v.pause();
+      else if (cmd === 'fwd' || cmd === 'back') {
+        const dur = isFinite(v.duration) ? v.duration : Infinity;
+        v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (cmd === 'fwd' ? SEEK : -SEEK)));
+        show(cmd === 'fwd' ? SEEK + 's  ▶▶' : '◀◀  ' + SEEK + 's', cmd === 'fwd' ? 'R' : 'L', false);
+      }
+    }
+    for (const f of document.querySelectorAll('iframe')) {
+      try { f.contentWindow.postMessage({ imMedia: cmd }, '*'); } catch (e) {}
+    }
+  }
+  window.__imMedia = mediaCommand;
+  window.addEventListener('message', e => {
+    if (e.source === window.parent && e.data && typeof e.data.imMedia === 'string') {
+      mediaCommand(e.data.imMedia);
+    }
+  });
+
   document.addEventListener('touchcancel', () => { clearTimeout(holdTimer); if (holding) stopHold(); }, true);
 })();
