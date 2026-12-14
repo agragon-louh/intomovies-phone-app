@@ -123,7 +123,9 @@ final class TvCursor {
                 break;
         }
         clampAndPlace();
-        dot.bringToFront();   // stay above anything shown since (update banner, overlays)
+        // A move only changes translation. bringToFront re-lays-out the whole screen, so it
+        // runs only when something was added above the dot since (banner, overlay), not per step.
+        if (root.getChildAt(root.getChildCount() - 1) != dot) dot.bringToFront();
         if (pressTarget != null) send(pressTarget, pressDownTime, MotionEvent.ACTION_MOVE, x, y);
     }
 
