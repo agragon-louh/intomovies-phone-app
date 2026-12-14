@@ -228,6 +228,7 @@ final class Updater {
         int bMargin = (int) (8 * dp);
         lp.setMargins(hMargin, tMargin, hMargin, bMargin);
         bar.setVisibility(View.GONE);
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> notifyInset());
         root.addView(bar, lp);
         banner = bar;
     }
@@ -263,15 +264,32 @@ final class Updater {
             bannerShown = show;
             if (bannerListener != null) bannerListener.onBannerShown(show);
         }
+        notifyInset();
     }
 
     // ---- Remote control: the banner's buttons can take the highlight ------------------------
 
     interface BannerListener { void onBannerShown(boolean shown); }
     private BannerListener bannerListener;
+    private java.util.function.IntConsumer insetListener;
     private boolean bannerShown;
 
     void setBannerListener(BannerListener l) { bannerListener = l; }
+
+    void setBannerInsetListener(java.util.function.IntConsumer l) {
+        insetListener = l;
+        notifyInset();
+    }
+
+    int bannerTopInset() {
+        if (!isTv || !bannerVisible() || banner.getHeight() <= 0) return 0;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) banner.getLayoutParams();
+        return banner.getHeight() + lp.topMargin;
+    }
+
+    private void notifyInset() {
+        if (insetListener != null) insetListener.accept(bannerTopInset());
+    }
 
     boolean bannerVisible() { return banner != null && banner.getVisibility() == View.VISIBLE; }
 

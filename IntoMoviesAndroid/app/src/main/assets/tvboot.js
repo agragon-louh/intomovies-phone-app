@@ -720,7 +720,12 @@
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        commitSearchAndClose();
+        if (input.value.trim()) {
+          commitSearchAndClose();
+        } else {
+          input.focus();
+          input.click();
+        }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopPropagation();

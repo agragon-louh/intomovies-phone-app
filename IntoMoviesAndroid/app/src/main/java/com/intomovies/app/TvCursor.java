@@ -99,6 +99,11 @@ final class TvCursor {
         else hide();
     }
 
+    void cancelActive() {
+        cancelScroll();
+        cancelPress();
+    }
+
     void hide() {
         ui.removeCallbacks(idleCheck);
         cancelScroll();

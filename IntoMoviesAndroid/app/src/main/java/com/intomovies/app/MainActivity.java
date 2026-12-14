@@ -395,6 +395,15 @@ public class MainActivity extends Activity {
             if (shown && nav.mode() == NavMode.Mode.HIGHLIGHT) updater.focusBanner();
             else if (!shown) web.requestFocus();
         });
+        updater.setBannerInsetListener(topPx -> {
+            if (!isTv || refresh == null) return;
+            int targetTop = fullscreenView != null ? 0 : topPx;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) refresh.getLayoutParams();
+            if (lp.topMargin != targetTop) {
+                lp.topMargin = targetTop;
+                refresh.setLayoutParams(lp);
+            }
+        });
 
         // The pointer taps through root, so it reaches whatever is on top at that spot: the
         // page, the fullscreen video, the update banner or the "Try again" button.
@@ -855,6 +864,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(holdTick);
         ui.removeCallbacks(pollNav);
         nav.cancelHold();
+        if (tvCursor != null) tvCursor.cancelActive();
         if (!isInPictureInPictureMode()) web.onPause();
     }
 

@@ -844,6 +844,8 @@
       document.activeElement.blur();
     }
     if (!inFullscreen) {
+      clearTimeout(holdTimer);
+      if (holding) stopHold();
       childOsdOpen = false;
       osdChildSource = null;
       notifyOsdOpen(false);
@@ -911,7 +913,7 @@
     const queryFs = () => { try { window.parent.postMessage({ imFsQuery: true }, '*'); } catch (e) {} };
     queryFs();
     window.addEventListener('load', queryFs);
-    window.addEventListener('pagehide', () => notifyOsdOpen(false));
+    window.addEventListener('pagehide', () => { notifyOsdOpen(false); notifyPlaying(false); });
     setTimeout(queryFs, 500);
     setTimeout(queryFs, 1500);
     setTimeout(queryFs, 3000);
@@ -943,6 +945,12 @@
         childOsdOpen = false;
         osdChildSource = null;
         notifyOsdOpen(osdState.visible || childOsdOpen);
+        if (isPlaying) {
+          isPlaying = false;
+          if (document.documentElement) document.documentElement.classList.remove('im-playing');
+          syncEmbedWaveUi();
+          notifyPlaying(false);
+        }
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
