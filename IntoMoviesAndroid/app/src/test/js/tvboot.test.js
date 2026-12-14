@@ -9,7 +9,8 @@ const {
   normalizeSuggestions,
   parseTmdbSuggestions,
   parseAnimeSuggestions,
-  filterLocalTitles
+  filterLocalTitles,
+  stripSearchSuffix
 } = require('../../main/assets/tvboot.js');
 
 test('at document start nothing needs a reload', () => {
@@ -96,4 +97,12 @@ test('predictive search helpers parse TMDB, AniList, and local fallback titles',
     [{ title: 'Batman Begins', meta: '' }, { title: 'The Batman', meta: '' }]
   );
   assert.strictEqual(normalizeSuggestions([{ title: 'A' }, { title: 'B' }, { title: 'C' }], 2).length, 2);
+});
+
+test('stripSearchSuffix removes permanent Search: query text while leaving plain label intact', () => {
+  assert.strictEqual(stripSearchSuffix(': batman'), '');
+  assert.strictEqual(stripSearchSuffix(' : dune part 2'), '');
+  assert.strictEqual(stripSearchSuffix('Search: batman'), 'Search');
+  assert.strictEqual(stripSearchSuffix('Search'), 'Search');
+  assert.strictEqual(stripSearchSuffix(''), '');
 });

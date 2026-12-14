@@ -19,6 +19,7 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <package android:name="com.google.android.tts" />
     </queries>
 
     <!-- Runs on Android TV too (remote control instead of touch). -->

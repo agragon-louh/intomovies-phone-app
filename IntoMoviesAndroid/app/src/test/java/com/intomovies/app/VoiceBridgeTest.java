@@ -30,4 +30,14 @@ public class VoiceBridgeTest {
                 "window.__imVoiceSearch&&window.__imVoiceSearch('O\\'Brien\\\\\\u003Cscript\\u003E\\\"test\\\"')",
                 s);
     }
+
+    @Test public void prefersGoogleSpeechServicesWhenInstalled() {
+        assertEquals(VoiceBridge.PREFERRED_PACKAGE,
+                VoiceBridge.preferredRecognizerPackage(java.util.Arrays.asList(
+                        "com.google.android.katniss", VoiceBridge.PREFERRED_PACKAGE)));
+        assertEquals(null,
+                VoiceBridge.preferredRecognizerPackage(java.util.Arrays.asList(
+                        "com.google.android.katniss")));
+        assertEquals(null, VoiceBridge.preferredRecognizerPackage(null));
+    }
 }

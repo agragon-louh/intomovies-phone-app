@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
     private android.widget.ProgressBar loadingView;
     private boolean loadFailed;
     private boolean backPending;
+    private boolean imeWasVisible;
     private String failedUrl;
     private WebView web;
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
@@ -107,6 +108,11 @@ public class MainActivity extends Activity {
         // Before Android 11 the window isn't edge-to-edge, so Android keeps it clear of the bars.
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean imeNow = insets.isVisible(WindowInsets.Type.ime());
+                if (isTv && fullscreenView == null && imeWasVisible && !imeNow && web != null) {
+                    web.evaluateJavascript("window.__imTvImeClosed&&window.__imTvImeClosed()", null);
+                }
+                imeWasVisible = imeNow;
                 if (fullscreenView == null) {
                     int types = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
                     if (!isTv) types |= WindowInsets.Type.ime();
@@ -626,21 +632,41 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(e);
     }
 
-    // ---- Voice search (Android RecognizerIntent, no RECORD_AUDIO permission) -------------------
+    // ---- Voice search (Speech Recognition & Synthesis from Google preferred) -------------------
 
-    private android.content.Intent voiceIntent() {
+    private android.content.Intent voiceBaseIntent() {
         return new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search IntoMovies");
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search IntoMovies")
+                .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+    }
+
+    private android.content.Intent voiceIntent() {
+        android.content.Intent i = voiceBaseIntent();
+        java.util.List<android.content.pm.ResolveInfo> handlers =
+                getPackageManager().queryIntentActivities(i, 0);
+        java.util.List<String> pkgs = new java.util.ArrayList<>(handlers.size());
+        for (android.content.pm.ResolveInfo ri : handlers) {
+            if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                pkgs.add(ri.activityInfo.packageName);
+            }
+        }
+        String preferred = VoiceBridge.preferredRecognizerPackage(pkgs);
+        if (preferred != null) i.setPackage(preferred);
+        return i;
     }
 
     @SuppressWarnings("deprecation")
     private void startVoiceSearch() {
         try {
             startActivityForResult(voiceIntent(), REQ_VOICE);
-        } catch (android.content.ActivityNotFoundException e) {
-            toastMode("Voice search isn't available on this device.");
+        } catch (android.content.ActivityNotFoundException | SecurityException primaryFail) {
+            try {
+                startActivityForResult(voiceBaseIntent(), REQ_VOICE);
+            } catch (android.content.ActivityNotFoundException | SecurityException fallbackFail) {
+                toastMode("Voice search isn't available on this device.");
+            }
         }
     }
 

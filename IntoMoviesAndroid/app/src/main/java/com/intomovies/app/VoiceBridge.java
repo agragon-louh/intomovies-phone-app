@@ -9,10 +9,19 @@ final class VoiceBridge {
 
     static final String JS_OBJECT = "imVoice";
     static final String CMD_MIC = "mic";
+    static final String PREFERRED_PACKAGE = "com.google.android.tts";
     private static final String ALLOWED_HOST = "intomovies.vercel.app";
     private static final int MAX_QUERY_LEN = 100;
 
     private VoiceBridge() { }
+
+    static String preferredRecognizerPackage(java.util.List<String> packages) {
+        if (packages == null) return null;
+        for (String pkg : packages) {
+            if (PREFERRED_PACKAGE.equals(pkg)) return PREFERRED_PACKAGE;
+        }
+        return null;
+    }
 
     static boolean isAllowed(String scheme, String host, boolean isMainFrame, String data) {
         return "https".equals(scheme)
