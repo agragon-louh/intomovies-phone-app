@@ -117,6 +117,7 @@ final class TvCursor {
                 break;
         }
         clampAndPlace();
+        dot.bringToFront();   // stay above anything shown since (update banner, overlays)
         if (pressTarget != null) send(pressTarget, pressDownTime, MotionEvent.ACTION_MOVE, x, y);
     }
 

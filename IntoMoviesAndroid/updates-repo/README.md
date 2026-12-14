@@ -22,7 +22,8 @@ If the repo has another owner or name, change `OWNER` / `REPO` in
 4. Edit `update.json` in this folder: the new `versionCode`, `versionName`, the release's APK link
    (`.../releases/download/v1.2/IntoMovies.apk`) and a short `notes` line. Commit.
 
-Phones see it the next time IntoMovies opens (within 6 hours) and offer **Update**.
+Phones see it the next time IntoMovies opens (within 6 hours): a banner at the bottom offers
+**Update**. Nothing downloads until the user taps it; x hides it until the next version.
 
 ## Block a new ad domain
 

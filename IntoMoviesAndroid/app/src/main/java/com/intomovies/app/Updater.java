@@ -4,17 +4,26 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -23,28 +32,32 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
-import java.security.SecureRandom;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Looks for a newer version in the update repo (update.json) at most every 6 hours. When the
- * user taps Update, the APK is downloaded straight into Android's installer, which shows its
- * normal "Do you want to update this app?" prompt. Android refuses any APK that isn't this app
- * signed with the same key, so a wrong or tampered file can't be installed.
+ * Updates, the user's way: the app only *looks* for a new version (a tiny update.json, at most
+ * every 6 hours). If there is one, a slim banner at the bottom says so: "Version 1.2 is
+ * available  [Update]  [x]". Nothing is downloaded until the user taps Update; x hides the
+ * banner for that version. The banner never shows during a fullscreen video.
  *
- * State that must survive the app being restarted (Android 11 restarts it when the user allows
- * installs; the installer's answer can arrive after a restart) is kept in SharedPreferences.
+ * After the tap, the APK is downloaded straight into Android's installer. On Android 12+ the
+ * app asks to install without a second prompt (the user already said yes); Android decides,
+ * and otherwise shows its normal "Do you want to update this app?" screen. Android refuses any
+ * APK that isn't this app signed with the same key.
  */
 final class Updater {
 
-    static final String ACTION_INSTALL_STATUS = "com.intomovies.app.INSTALL_STATUS";
-    private static final String EXTRA_TOKEN = "com.intomovies.app.INSTALL_TOKEN";
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
-    private static final long PENDING_MAX_AGE_MS = 60L * 60 * 1000;      // waiting for the setting
-    private static final long TOKEN_MAX_AGE_MS = 30L * 60 * 1000;        // waiting for the installer
+    private static final long PENDING_MAX_AGE_MS = 60L * 60 * 1000;
     private static final long MAX_APK_BYTES = 100L * 1024 * 1024;
+
+    private static final int HIDDEN = 0, AVAILABLE = 1, DOWNLOADING = 2, INSTALLING = 3;
+
+    /** The Updater of the live activity, so the install receiver can reset its banner. */
+    private static WeakReference<Updater> active = new WeakReference<>(null);
 
     private static final class Update {
         int code;
@@ -53,7 +66,8 @@ final class Updater {
         static Update from(JSONObject o) throws org.json.JSONException {
             Update u = new Update();
             u.code = o.getInt("versionCode");
-            u.name = o.optString("versionName", String.valueOf(u.code));
+            String n = o.optString("versionName", String.valueOf(u.code));
+            u.name = n.length() > 20 ? n.substring(0, 20) : n;   // from the repo: keep it short
             u.apk = o.getString("apk");
             u.notes = o.optString("notes", "");
             return u;
@@ -67,57 +81,191 @@ final class Updater {
                 return "{}";
             }
         }
+
+        boolean usable() {
+            return code > BuildConfig.VERSION_CODE && apk.startsWith(RemoteConfig.APK_PREFIX);
+        }
     }
 
     private final Activity act;
     private final Executor bg;
     private final Handler ui;
     private final SharedPreferences prefs;
-    /** Cancel switch of the download now running; each download has its own. */
-    private volatile AtomicBoolean cancelled = new AtomicBoolean();
-    private volatile HttpURLConnection download;   // so onDestroy can cut it off
+    private final FrameLayout root;
+    private View banner;
+    private TextView bannerText, closeButton;
+    private Button updateButton;
+    private int state = HIDDEN;
+    private boolean videoMode;
+    private Update available;
+    private AtomicBoolean stop = new AtomicBoolean();   // cancel switch of the running download
 
-    Updater(Activity act, Executor bg, Handler ui) {
+    Updater(Activity act, FrameLayout root, Executor bg, Handler ui) {
         this.act = act;
+        this.root = root;
         this.bg = bg;
         this.ui = ui;
         prefs = act.getSharedPreferences("updates", Activity.MODE_PRIVATE);
+        buildBanner();
+        active = new WeakReference<>(this);
     }
 
     private boolean gone() { return act.isFinishing() || act.isDestroyed(); }
 
-    void checkSoon() {
+    // ---- Lifecycle (called by MainActivity) ------------------------------------------------
+
+    void onCreate() {
+        // First start after an update: say so.
+        int last = prefs.getInt("lastVersion", 0);
+        if (last != 0 && BuildConfig.VERSION_CODE > last) {
+            toast("IntoMovies is updated to " + BuildConfig.VERSION_NAME + ".");
+        }
+        prefs.edit().putInt("lastVersion", BuildConfig.VERSION_CODE).apply();
+
+        // An update found earlier: show the banner straight away, no network needed.
+        String saved = prefs.getString("available", null);
+        if (saved != null) {
+            try {
+                Update u = Update.from(new JSONObject(saved));
+                if (u.usable()) offer(u); else prefs.edit().remove("available").apply();
+            } catch (org.json.JSONException e) {
+                prefs.edit().remove("available").apply();
+            }
+        }
+        checkSoon();
+    }
+
+    void onResume() {
+        active = new WeakReference<>(this);
+        continueAfterPermission();
+        checkSoon();
+    }
+
+    /** Fullscreen video on or off: the banner stays out of the way of videos. */
+    void setVideoMode(boolean on) {
+        videoMode = on;
+        refreshBanner();
+    }
+
+    void onDestroy() {
+        stop.set(true);
+    }
+
+    // ---- Looking for an update -------------------------------------------------------------
+
+    private void checkSoon() {
         long now = System.currentTimeMillis();
         long last = prefs.getLong("lastCheck", 0);
         if (now >= last && now - last < CHECK_EVERY_MS) return;
         bg.execute(() -> {
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
-                prefs.edit().putLong("lastCheck", now).apply();
-                if (u.code > BuildConfig.VERSION_CODE && u.apk.startsWith(RemoteConfig.APK_PREFIX)) {
-                    ui.post(() -> offer(u));
-                }
-            } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try next launch
+                SharedPreferences.Editor e = prefs.edit().putLong("lastCheck", now);
+                if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
+                e.apply();
+                if (u.usable()) ui.post(() -> { if (!gone()) offer(u); });
+            } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try later
         });
     }
 
     private void offer(Update u) {
-        if (gone()) return;
-        // Notes come from the repo: keep them short, and the name too, so a bad file can't
-        // fill the dialog with instructions.
-        String name = u.name.length() > 20 ? u.name.substring(0, 20) : u.name;
-        String notes = u.notes.length() > 300 ? u.notes.substring(0, 300) + "…" : u.notes;
-        String msg = "IntoMovies " + name + " is ready to install."
-                + (notes.isEmpty() ? "" : "\n\nWhat's new: " + notes);
-        new AlertDialog.Builder(act)
-                .setTitle("Update available")
-                .setMessage(msg)
-                .setPositiveButton("Update", (d, w) -> start(u))
-                .setNegativeButton("Later", null)
-                .show();
+        if (state == DOWNLOADING || state == INSTALLING) return;
+        if (prefs.getInt("dismissed", 0) >= u.code) return;   // user hid this version
+        available = u;
+        setState(AVAILABLE);
     }
 
-    private void start(Update u) {
+    // ---- The banner ------------------------------------------------------------------------
+
+    private void buildBanner() {
+        float dp = act.getResources().getDisplayMetrics().density;
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF2262626);
+        bg.setCornerRadius(12 * dp);
+        bar.setBackground(bg);
+        bar.setElevation(6 * dp);
+        bar.setPadding((int) (16 * dp), (int) (4 * dp), (int) (4 * dp), (int) (4 * dp));
+        bar.setClickable(true);   // taps on the bar don't fall through to the page
+
+        bannerText = new TextView(act);
+        bannerText.setTextColor(Color.WHITE);
+        bannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bar.addView(bannerText, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        updateButton = new Button(act, null, android.R.attr.borderlessButtonStyle);
+        updateButton.setText("Update");
+        updateButton.setTextColor(0xFF8AB4F8);
+        updateButton.setOnClickListener(v -> onUpdateTapped());
+        bar.addView(updateButton);
+
+        closeButton = new TextView(act);
+        closeButton.setText("✕");
+        closeButton.setTextColor(0xB3FFFFFF);
+        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        closeButton.setGravity(Gravity.CENTER);
+        int tap = (int) (44 * dp);
+        closeButton.setMinWidth(tap);
+        closeButton.setMinHeight(tap);
+        closeButton.setClickable(true);
+        closeButton.setOnClickListener(v -> onCloseTapped());
+        bar.addView(closeButton);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM);
+        int m = (int) (8 * dp);
+        lp.setMargins(m, m, m, m);
+        bar.setVisibility(View.GONE);
+        root.addView(bar, lp);
+        banner = bar;
+    }
+
+    private void setState(int s) {
+        state = s;
+        switch (s) {
+            case AVAILABLE:
+                bannerText.setText("Version " + available.name + " is available");
+                updateButton.setVisibility(View.VISIBLE);
+                closeButton.setVisibility(View.VISIBLE);
+                closeButton.setContentDescription("Hide until the next version");
+                break;
+            case DOWNLOADING:
+                bannerText.setText("Downloading update…");
+                updateButton.setVisibility(View.GONE);
+                closeButton.setVisibility(View.VISIBLE);
+                closeButton.setContentDescription("Cancel the download");
+                break;
+            case INSTALLING:
+                bannerText.setText("Installing. IntoMovies will close to update; open it again after.");
+                updateButton.setVisibility(View.GONE);
+                closeButton.setVisibility(View.GONE);
+                break;
+        }
+        refreshBanner();
+    }
+
+    private void refreshBanner() {
+        boolean show = state != HIDDEN && !videoMode;
+        banner.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) banner.bringToFront();
+    }
+
+    private void onCloseTapped() {
+        if (state == DOWNLOADING) {
+            stop.set(true);                  // the download thread puts the banner back
+            return;
+        }
+        if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
+        setState(HIDDEN);
+    }
+
+    private void onUpdateTapped() {
+        Update u = available;
+        if (u == null) return;
         if (act.getPackageManager().canRequestPackageInstalls()) {
             download(u);
             return;
@@ -145,64 +293,48 @@ final class Updater {
                 .show();
     }
 
-    /** Back from the "install unknown apps" setting, possibly in a restarted app. */
-    void onResume() {
+    /** Back from the "install unknown apps" setting (possibly in a restarted app). */
+    private void continueAfterPermission() {
         String json = prefs.getString("pending", null);
         if (json == null) return;
         long at = prefs.getLong("pendingAt", 0);
         prefs.edit().remove("pending").remove("pendingAt").apply();
         long age = System.currentTimeMillis() - at;
-        if (age < 0 || age > PENDING_MAX_AGE_MS) return;   // stale: the next check offers it again
+        if (age < 0 || age > PENDING_MAX_AGE_MS) return;
         try {
             Update u = Update.from(new JSONObject(json));
-            if (!u.apk.startsWith(RemoteConfig.APK_PREFIX)) return;
+            if (!u.usable()) return;
+            available = u;
             if (act.getPackageManager().canRequestPackageInstalls()) download(u);
             else toast("Update cancelled: IntoMovies isn't allowed to install updates.");
         } catch (org.json.JSONException ignored) { }
     }
 
-    /** The activity is going away: stop a running download (it can't finish into a dead window). */
-    void onDestroy() {
-        cancelled.set(true);
-        HttpURLConnection c = download;
-        if (c != null) new Thread(c::disconnect).start();   // disconnect may touch the network
-    }
+    // ---- Download and install (only after the user tapped Update) --------------------------
 
     private void download(Update u) {
-        AtomicBoolean stop = new AtomicBoolean();   // this download's own cancel switch
-        cancelled = stop;
-        float dp = act.getResources().getDisplayMetrics().density;
-        TextView text = new TextView(act);
-        text.setText("Downloading IntoMovies " + u.name + "…");
-        ProgressBar bar = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100);
-        bar.setIndeterminate(true);
-        LinearLayout box = new LinearLayout(act);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (24 * dp);
-        box.setPadding(pad, pad / 2, pad, 0);
-        box.addView(text);
-        box.addView(bar);
-        AlertDialog dlg = new AlertDialog.Builder(act)
-                .setTitle("Updating")
-                .setView(box)
-                .setCancelable(false)
-                .setNegativeButton("Cancel", (d, w) -> stop.set(true))
-                .show();
+        AtomicBoolean myStop = new AtomicBoolean();   // this download's own cancel switch
+        stop = myStop;
+        setState(DOWNLOADING);
+        Context app = act.getApplicationContext();
 
         bg.execute(() -> {
-            PackageInstaller installer = act.getPackageManager().getPackageInstaller();
+            PackageInstaller installer = app.getPackageManager().getPackageInstaller();
             PackageInstaller.Session session = null;
             int sessionId = -1;
             HttpURLConnection c = null;
             try {
                 c = Net.open(u.apk);
-                download = c;
                 long len = c.getContentLengthLong();
                 if (len > MAX_APK_BYTES) throw new Net.TooBigException();
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                         PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-                params.setAppPackageName(act.getPackageName());   // only this app can be installed
+                params.setAppPackageName(app.getPackageName());   // only this app can be installed
+                if (Build.VERSION.SDK_INT >= 31) {
+                    // The user tapped Update, so skip Android's second prompt where it allows
+                    // (it does once IntoMovies installed itself before); otherwise it still asks.
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                }
                 if (len > 0) params.setSize(len);
                 sessionId = installer.createSession(params);
                 session = installer.openSession(sessionId);
@@ -212,7 +344,7 @@ final class Updater {
                     long done = 0;
                     int lastPct = -1;
                     for (int n; (n = in.read(buf)) > 0; ) {
-                        if (stop.get()) throw new IOException("cancelled");
+                        if (myStop.get()) throw new IOException("cancelled");
                         done += n;
                         if (done > MAX_APK_BYTES) throw new Net.TooBigException();
                         out.write(buf, 0, n);
@@ -220,31 +352,27 @@ final class Updater {
                             int pct = (int) (done * 100 / len);
                             if (pct != lastPct) {
                                 lastPct = pct;
-                                ui.post(() -> { bar.setIndeterminate(false); bar.setProgress(pct); });
+                                ui.post(() -> {
+                                    if (state == DOWNLOADING) bannerText.setText("Downloading update… " + pct + "%");
+                                });
                             }
                         }
                     }
                     session.fsync(out);
                 }
-                if (stop.get()) throw new IOException("cancelled");
+                if (myStop.get()) throw new IOException("cancelled");
 
-                // The installer's answer comes back to the (exported) activity. Only an answer
-                // carrying this random token, which no other app can know, is acted on.
-                String token = newToken();
-                prefs.edit().putString("token", token)
-                        .putLong("tokenAt", System.currentTimeMillis()).commit();
-                Intent status = new Intent(act, MainActivity.class)
-                        .setAction(ACTION_INSTALL_STATUS)
-                        .putExtra(EXTRA_TOKEN, token)
-                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                // Android's answer goes to a receiver no other app can reach (not exported).
+                Intent status = new Intent(app, InstallReceiver.class);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT
                         | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-                PendingIntent pi = PendingIntent.getActivity(act, 0, status, flags);
+                PendingIntent pi = PendingIntent.getBroadcast(app, 0, status, flags);
+                ui.post(() -> { if (!gone()) setState(INSTALLING); });
+                prefs.edit().remove("available").apply();
                 session.commit(pi.getIntentSender());
                 session.close();
                 session = null;
                 sessionId = -1;
-                ui.post(() -> { if (!gone()) dlg.dismiss(); });
             } catch (Exception e) {
                 // Abandon by id too: openSession can fail after createSession made one.
                 if (session != null) {
@@ -252,81 +380,61 @@ final class Updater {
                 } else if (sessionId != -1) {
                     try { installer.abandonSession(sessionId); } catch (Exception ignored) { }
                 }
+                boolean cancelled = myStop.get();
                 String why = Net.plainReason(e);
                 ui.post(() -> {
                     if (gone()) return;
-                    dlg.dismiss();
-                    if (!stop.get()) toast("Update failed: " + why + ". Try again later.");
+                    setState(AVAILABLE);
+                    if (!cancelled) toast("Update failed: " + why + ". Try again later.");
                 });
             } finally {
-                download = null;
                 if (c != null) c.disconnect();
             }
         });
     }
 
-    private static String newToken() {
-        byte[] b = new byte[16];
-        new SecureRandom().nextBytes(b);
-        StringBuilder s = new StringBuilder();
-        for (byte x : b) s.append(String.format("%02x", x));
-        return s.toString();
-    }
-
-    /** True if the intent carries the token of the install we're waiting for. */
-    private boolean isOurAnswer(Intent i) {
-        String want = prefs.getString("token", null);
-        long age = System.currentTimeMillis() - prefs.getLong("tokenAt", 0);
-        String got = i.getStringExtra(EXTRA_TOKEN);
-        return want != null && want.equals(got) && age >= 0 && age < TOKEN_MAX_AGE_MS;
-    }
-
-    private void forgetToken() {
-        prefs.edit().remove("token").remove("tokenAt").apply();
-    }
-
-    /**
-     * Android's answer about an install this class started; returns true if the intent was one
-     * of those (handled or ignored). Any app can send an intent to the activity, so only an
-     * answer with our token is acted on, and only the system installer is ever opened.
-     */
-    boolean handleIntent(Intent i) {
-        if (i == null || !ACTION_INSTALL_STATUS.equals(i.getAction())) return false;
-        if (!isOurAnswer(i)) return true;
+    /** Android's answer about the install (from {@link InstallReceiver}). */
+    static void onInstallStatus(Context ctx, Intent i) {
         int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (status == PackageInstaller.STATUS_SUCCESS) return;   // the app is being replaced
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = Build.VERSION.SDK_INT >= 33
                     ? i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
                     : legacyIntentExtra(i);
-            if (confirm != null && isSystemActivity(confirm)) {
-                confirm.setFlags(confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (confirm != null && isSystemActivity(ctx, confirm)) {
+                confirm.setFlags((confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION))
+                        | Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
-                    act.startActivity(confirm);   // token kept: the final answer comes next
-                    return true;
+                    ctx.startActivity(confirm);
+                    return;
                 } catch (Exception ignored) { }
             }
-            forgetToken();
-            toast("Update failed: Android's installer didn't open.");
-            return true;
+            failed(ctx, "Update failed: Android's installer didn't open.");
+            return;
         }
-        forgetToken();
-        if (status == PackageInstaller.STATUS_SUCCESS
-                || status == PackageInstaller.STATUS_FAILURE_ABORTED) {   // done, or user tapped Cancel
-            return true;
-        }
-        if (status == PackageInstaller.STATUS_FAILURE_CONFLICT
+        if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {   // tapped Cancel on Android's screen
+            failed(ctx, null);
+        } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT
                 || status == PackageInstaller.STATUS_FAILURE_INVALID) {
             // Not this app signed with our key. Never suggest working around that check.
-            toast("This update couldn't be verified, so it wasn't installed.");
+            failed(ctx, "This update couldn't be verified, so it wasn't installed.");
         } else if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
-            toast("Update failed: not enough storage space on this device.");
+            failed(ctx, "Update failed: not enough storage space on this device.");
         } else {
-            toast("Update failed. Try again later.");
+            failed(ctx, "Update failed. Try again later.");
         }
-        return true;
+    }
+
+    /** The install didn't happen: show the message and put the Update banner back. */
+    private static void failed(Context ctx, String message) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (message != null) Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
+            Updater u = active.get();
+            if (u != null && !u.gone() && u.available != null) u.setState(AVAILABLE);
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -334,8 +442,8 @@ final class Updater {
         return i.getParcelableExtra(Intent.EXTRA_INTENT);
     }
 
-    private boolean isSystemActivity(Intent intent) {
-        PackageManager pm = act.getPackageManager();
+    private static boolean isSystemActivity(Context ctx, Intent intent) {
+        PackageManager pm = ctx.getPackageManager();
         ComponentName cn = intent.resolveActivity(pm);
         if (cn == null) return false;
         try {

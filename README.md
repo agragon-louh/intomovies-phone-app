@@ -10,7 +10,7 @@ WebView: pop-ups and ad hosts are blocked, and fullscreen video gets phone-playe
 - Picture-in-picture when you leave the app during a video.
 - Android TV: remote-control pointer (arrows move, OK taps, push past an edge to scroll).
 - "No internet connection" screen that reloads by itself.
-- In-app updates and a daily ad-domain list from this repo (see
+- Update banner (nothing downloads until you tap Update) and a daily ad-domain list from this repo (see
   [IntoMoviesAndroid/updates-repo](IntoMoviesAndroid/updates-repo/README.md)).
 
 ## Build

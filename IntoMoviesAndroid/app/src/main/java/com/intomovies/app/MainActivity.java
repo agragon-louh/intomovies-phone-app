@@ -195,6 +195,7 @@ public class MainActivity extends Activity {
                 if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
                 hintPending = true;
                 ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
+                updater.setVideoMode(true);
                 tvCursor.bringToFront();
                 updatePipParams();
                 setSystemBarsHidden(true);
@@ -213,6 +214,7 @@ public class MainActivity extends Activity {
                 setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
                 endSwipe();
                 hideSwipeHint();
+                updater.setVideoMode(false);
                 setSystemBarsHidden(false);
                 updatePipParams();
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -242,15 +244,13 @@ public class MainActivity extends Activity {
         buildSwipeUi();
         watchNetwork();
 
-        tvCursor = new TvCursor(this, root, ui, isTv,
-                () -> fullscreenView != null ? fullscreenView : web);
-        if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
+        updater = new Updater(this, root, bg, ui);
+        updater.onCreate();
 
-        updater = new Updater(this, bg, ui);
-        // Only on a fresh start: a recreate() keeps the old intent, and the installer's
-        // "Install update?" screen must not open again each time.
-        if (state == null) updater.handleIntent(getIntent());
-        updater.checkSoon();
+        // The pointer taps through root, so it reaches whatever is on top at that spot: the
+        // page, the fullscreen video, the update banner or the "Try again" button.
+        tvCursor = new TvCursor(this, root, ui, isTv, () -> root);
+        if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
 
         // Back button (Android 13+ uses this; older versions call onBackPressed).
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -898,11 +898,6 @@ public class MainActivity extends Activity {
 
     // ---- Lifecycle ------------------------------------------------------------------------------
 
-    @Override
-    protected void onNewIntent(android.content.Intent intent) {
-        super.onNewIntent(intent);
-        if (updater != null) updater.handleIntent(intent);
-    }
 
     /** In picture-in-picture the activity is paused but must keep playing. */
     @Override
