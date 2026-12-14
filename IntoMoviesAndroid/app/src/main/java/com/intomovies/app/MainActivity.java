@@ -102,7 +102,9 @@ public class MainActivity extends Activity {
         refresh = new androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this);
         refresh.addView(web, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        refresh.setOnChildScrollUpCallback((parent, child) -> web.getScrollY() > 0 || fullscreenView != null);
+        refresh.setOnChildScrollUpCallback((parent, child) -> web.getScrollY() > 0
+                || fullscreenView != null || (tvCursor != null && tvCursor.isInjecting()));
+        refresh.setEnabled(!isTv);   // a TV has no pull gesture; Up at the top edge must not reload
         refresh.setOnRefreshListener(web::reload);
         refresh.setColorSchemeColors(Color.WHITE);
         refresh.setProgressBackgroundColorSchemeColor(Color.rgb(40, 40, 40));

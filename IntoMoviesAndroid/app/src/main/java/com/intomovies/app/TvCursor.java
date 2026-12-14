@@ -55,6 +55,12 @@ final class TvCursor {
         root.addView(dot, new FrameLayout.LayoutParams(size, size));
     }
 
+    /**
+     * True while the pointer itself is injecting touches (an edge scroll or a held OK). Those
+     * must never start pull-to-refresh: the drag from Up at the top edge would reload the page.
+     */
+    boolean isInjecting() { return dragging || pressTarget != null; }
+
     boolean isShown() { return dot.getVisibility() == View.VISIBLE; }
 
     void show() {
