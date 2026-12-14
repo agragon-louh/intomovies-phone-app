@@ -16,7 +16,8 @@ import android.widget.FrameLayout;
  *   arrows      -> move the pointer (hold to speed up)
  *   OK / Enter  -> tap where it points; hold OK for a long press (2x speed in the player)
  *   push past an edge -> scroll the page or a row that way
- * The first arrow press only brings the pointer up. A real touch hides it.
+ * The first arrow press only brings the pointer up. A real touch hides it, and so does
+ * about 4 s without a key during a fullscreen video.
  */
 final class TvCursor {
 
@@ -33,6 +34,9 @@ final class TvCursor {
     private View pressTarget;               // OK is held down on this view
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
+    private boolean videoMode;              // a fullscreen video is up: hide when idle
+    private IdleHide idle;
+    private final Runnable idleCheck = this::idleCheck;
 
     TvCursor(Activity a, FrameLayout root, Handler ui, boolean isTv, TargetProvider target) {
         this.root = root;
@@ -68,9 +72,33 @@ final class TvCursor {
         clampAndPlace();
         dot.setVisibility(View.VISIBLE);
         dot.bringToFront();
+        armIdle();
+    }
+
+    /** During a fullscreen video the pointer hides after IdleHide.TIMEOUT_MS without a key. */
+    void setVideoMode(boolean on) {
+        videoMode = on;
+        ui.removeCallbacks(idleCheck);
+        if (on) armIdle();
+        else if (isTv && !isShown()) show();   // back on the page the remote needs its pointer
+    }
+
+    private void armIdle() {
+        if (!videoMode || !isShown()) return;
+        idle = new IdleHide(IdleHide.TIMEOUT_MS, SystemClock.uptimeMillis());
+        ui.removeCallbacks(idleCheck);
+        ui.postDelayed(idleCheck, IdleHide.TIMEOUT_MS);
+    }
+
+    private void idleCheck() {
+        if (!videoMode || !isShown() || idle == null) return;
+        long left = idle.remaining(SystemClock.uptimeMillis());
+        if (left > 0) ui.postDelayed(idleCheck, left);
+        else hide();
     }
 
     void hide() {
+        ui.removeCallbacks(idleCheck);
         cancelPress();
         dot.setVisibility(View.GONE);
     }
@@ -88,6 +116,7 @@ final class TvCursor {
         if (!arrow && !(ok && isShown())) return false;   // Enter while hidden: normal typing
         // A full keyboard on a phone or tablet: arrows and Enter are for typing, not the pointer.
         if (!isTv && isFullKeyboard(e)) return false;
+        if (idle != null) idle.activity(SystemClock.uptimeMillis());
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             if (!isShown()) { show(); return true; }
             if (arrow) move(k, e.getRepeatCount());

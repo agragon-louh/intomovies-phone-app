@@ -199,6 +199,7 @@ public class MainActivity extends Activity {
                 ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
                 updater.setVideoMode(true);
                 tvCursor.bringToFront();
+                tvCursor.setVideoMode(true);
                 updatePipParams();
                 setSystemBarsHidden(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -217,6 +218,7 @@ public class MainActivity extends Activity {
                 endSwipe();
                 hideSwipeHint();
                 updater.setVideoMode(false);
+                tvCursor.setVideoMode(false);
                 setSystemBarsHidden(false);
                 updatePipParams();
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
