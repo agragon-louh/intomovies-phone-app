@@ -222,10 +222,11 @@ final class Updater {
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM);
+                isTv ? Gravity.TOP : Gravity.BOTTOM);
         int hMargin = (int) ((isTv ? 48 : 8) * dp);
-        int bMargin = (int) ((isTv ? 27 : 8) * dp);
-        lp.setMargins(hMargin, (int) (8 * dp), hMargin, bMargin);
+        int tMargin = (int) ((isTv ? 27 : 8) * dp);
+        int bMargin = (int) (8 * dp);
+        lp.setMargins(hMargin, tMargin, hMargin, bMargin);
         bar.setVisibility(View.GONE);
         root.addView(bar, lp);
         banner = bar;

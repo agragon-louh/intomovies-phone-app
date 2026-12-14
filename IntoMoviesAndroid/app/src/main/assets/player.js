@@ -22,8 +22,12 @@
     return !!(el && typeof el.closest === 'function' && el.closest(INTERACTIVE_SELECTOR));
   }
 
+  function shouldRelayOuter(outer, fs) {
+    return !!(outer || fs);
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = { shouldFixCinesrcLift, isInteractiveTarget };
+    module.exports = { shouldFixCinesrcLift, isInteractiveTarget, shouldRelayOuter };
   }
 
   if (typeof window === 'undefined' || !window.document) return;
@@ -72,7 +76,9 @@
     } catch (e) {}
     if (!hasCustomized) {
       if (TV) {
-        hideCss.textContent += ':root{--subtitle-lift:28px!important;--subtitle-glass-font-size:1.5rem!important}';
+        hideCss.textContent +=
+          ':root{--subtitle-lift:5.5vh!important;--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
+          '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}';
       } else {
         hideCss.textContent +=
           '@media (min-width:641px) and (min-height:641px){:root{--subtitle-lift:20px!important}}' +
@@ -111,9 +117,11 @@
   function show(text, side, sticky) {
     if (!badge) {
       badge = document.createElement('div');
+      const pad = TV ? '1.8vh 2.8vh' : '14px 22px';
+      const font = TV ? '600 clamp(18px,3.3vh,36px) system-ui,sans-serif' : '600 18px system-ui,sans-serif';
       badge.style.cssText = 'position:fixed;top:50%;transform:translateY(-50%);z-index:2147483647;' +
-        'pointer-events:none;padding:14px 22px;border-radius:999px;background:rgba(0,0,0,.55);' +
-        'color:#fff;font:600 18px system-ui,sans-serif;transition:opacity .2s;opacity:0';
+        `pointer-events:none;padding:${pad};border-radius:999px;background:rgba(0,0,0,.55);` +
+        `color:#fff;font:${font};transition:opacity .2s;opacity:0`;
     }
     const container = document.fullscreenElement || document.webkitFullscreenElement || document.body;
     if (badge.parentNode !== container) container.appendChild(badge);
@@ -212,6 +220,9 @@
     if (document.documentElement) {
       document.documentElement.classList.toggle('im-fs', inFullscreen);
     }
+    if (inFullscreen && document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     for (const f of document.querySelectorAll('iframe')) {
       try { f.contentWindow.postMessage({ imFs: inFullscreen }, '*'); } catch (e) {}
     }
@@ -241,8 +252,8 @@
         show(cmd === 'fwd' ? SEEK + 's  ▶▶' : '◀◀  ' + SEEK + 's', cmd === 'fwd' ? 'R' : 'L', false);
       }
     }
-    // A frame element in fullscreen here (or an ancestor in fullscreen) puts the frames below in it too.
-    const below = outer || (fs && fs.tagName === 'IFRAME');
+    // Any fullscreen element here (section, video, or iframe) puts child frames in fullscreen too.
+    const below = shouldRelayOuter(outer, fs);
     for (const f of document.querySelectorAll('iframe')) {
       try { f.contentWindow.postMessage({ imMedia: cmd, imOuter: !!below }, '*'); } catch (e) {}
     }

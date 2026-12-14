@@ -37,6 +37,12 @@ public class MainActivity extends Activity {
     private static final String HOME_URL = "https://intomovies.vercel.app/";
     private static final String HOME_HOST = "intomovies.vercel.app";
 
+    /**
+     * TV only: how many CSS pixels wide the site's main page is laid out. The site's TV layout is
+     * drawn for 1920; a smaller number zooms everything in, a larger one makes it smaller.
+     */
+    static final int TV_PAGE_WIDTH = 1920;
+
     /** Hosts the site needs; never blocked even if the list says otherwise. */
     private static final Set<String> NEVER_BLOCK = new HashSet<>(Arrays.asList(
             "intomovies.vercel.app", "vidsrc.to", "vidnest.fun", "megaplay.buzz", "embedwave.cc",
@@ -63,6 +69,8 @@ public class MainActivity extends Activity {
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean docStartScripts;
     private String tvNavJs;
+    /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
+    private String tvBootJs;
     private final NavMode nav = new NavMode();
     private boolean isTv;
     private Updater updater;
@@ -87,6 +95,7 @@ public class MainActivity extends Activity {
         android.app.UiModeManager uiMode = getSystemService(android.app.UiModeManager.class);
         isTv = uiMode != null && uiMode.getCurrentModeType()
                 == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        nav.assumeSiteTv(isTv);   // tvboot.js turns the site's TV mode on; the first poll confirms it
         float dp = getResources().getDisplayMetrics().density;
 
         root = new FrameLayout(this);
@@ -120,7 +129,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        web = new WebView(this);
+        web = new KeyboardWebView(this);
         web.setBackgroundColor(Color.BLACK);
 
         // Pull down at the top of the page to reload, like Chrome.
@@ -155,6 +164,11 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (isTv) {
+            // Lay the page out at the width tvboot.js asks for, then fit it to the screen.
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
+        }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); // players need it
 
         // Apply the same blocklist to requests made by service workers.
@@ -201,8 +215,10 @@ public class MainActivity extends Activity {
                 if (loadingView != null) loadingView.setVisibility(View.GONE);
                 if (!loadFailed && offline != null) offline.hide();
                 // Old WebViews can't run a script at document start: load the TV script now.
-                if (tvNavJs != null && !docStartScripts && isAllowedTop(Uri.parse(url))) {
-                    view.evaluateJavascript(tvNavJs, null);
+                if (!docStartScripts && isAllowedTop(Uri.parse(url))) {
+                    // The boot script goes first: it reloads the page once if TV mode wasn't saved yet.
+                    if (tvBootJs != null) view.evaluateJavascript("window.__imBootLate=true;\n" + tvBootJs, null);
+                    if (tvNavJs != null) view.evaluateJavascript(tvNavJs, null);
                 }
                 if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
             }
@@ -254,7 +270,8 @@ public class MainActivity extends Activity {
                 web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
                 if (isTv) {
                     pushNavActive(web, false);
-                    startPlayerIfAsked();
+                    // The player box is a fallback of tvnav.js; the site has its own fullscreen button.
+                    if (!nav.siteTv()) startPlayerIfAsked();
                 } else {
                     if (touchUi != null) touchUi.onEnterFullscreen();
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -305,6 +322,13 @@ public class MainActivity extends Activity {
         // TV: the highlight script, only for the main frame of the site itself.
         if (isTv) {
             tvNavJs = readAsset("tvnav.js");
+            tvBootJs = readAsset("tvboot.js");
+            if (tvBootJs != null) tvBootJs = "window.__imTvWidth=" + TV_PAGE_WIDTH + ";\n" + tvBootJs;
+            // The boot script goes first so the site reads its saved TV choice after we set it.
+            if (tvBootJs != null && docStartScripts) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        web, tvBootJs, java.util.Collections.singleton("https://" + HOME_HOST));
+            }
             if (tvNavJs != null && docStartScripts) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         web, tvNavJs, java.util.Collections.singleton("https://" + HOME_HOST));
@@ -457,14 +481,36 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
-        if (isLocked()) { touchUi.showLockButton(); return; }   // back does nothing while locked
-        if (fullscreenView != null) {
-            web.getWebChromeClient().onHideCustomView();
-        } else if (web.canGoBack()) {
-            web.goBack();
+        // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
+        if (!isLocked() && fullscreenView == null && nav.siteTv()) {
+            web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE,
+                    v -> runBack("true".equals(v)));
         } else {
-            moveTaskToBack(true);
+            runBack(false);
         }
+    }
+
+    private void runBack(boolean siteOverlayOpen) {
+        switch (BackKeys.decide(isLocked(), fullscreenView != null, siteOverlayOpen, web.canGoBack())) {
+            case LOCKED: touchUi.showLockButton(); break;   // back does nothing while locked
+            case LEAVE_FULLSCREEN: web.getWebChromeClient().onHideCustomView(); break;
+            case CLOSE_SITE_OVERLAY: sendEscapeToPage(); break;
+            case PAGE_BACK: web.goBack(); break;
+            default: moveTaskToBack(true);
+        }
+    }
+
+    /**
+     * The site closes its search dialog and leaves its fullscreen on Escape (it also takes
+     * Backspace and GoBack). A real Escape key press is sent to the page, so the site handles it
+     * as it would on a keyboard.
+     */
+    private void sendEscapeToPage() {
+        long t = android.os.SystemClock.uptimeMillis();
+        web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN,
+                android.view.KeyEvent.KEYCODE_ESCAPE, 0));
+        web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP,
+                android.view.KeyEvent.KEYCODE_ESCAPE, 0));
     }
 
     /** Android 12 and older; 13+ uses the OnBackInvokedCallback registered in onCreate. */
@@ -517,10 +563,11 @@ public class MainActivity extends Activity {
     }
 
     // ---- TV modes: highlight or pointer ---------------------------------------------------------
-    // Hold OK for 1 s (outside a fullscreen video) to switch. In highlight mode a short OK is held
-    // back until it is released, so a hold never also presses the highlighted item; then it is
-    // replayed to the page as a normal press. If the page has nothing to highlight, the pointer
-    // comes on by itself (checked by asking the page, no bridge).
+    // Hold OK for 1 s (outside a fullscreen video) to switch. Arrows always go to the page
+    // untouched. In highlight mode a short OK is held back until it is released, then replayed to
+    // the page as a normal press (the site handles Enter as from a keyboard), so a hold never
+    // presses the item under it. If a page without the site's TV mode has nothing to highlight,
+    // the pointer comes on by itself (checked by asking the page, no bridge).
 
     private static final long POLL_MS = 1500;
     private int okCode;
@@ -542,6 +589,7 @@ public class MainActivity extends Activity {
     /** True if this OK key was used here; false lets it carry on to the pointer or the page. */
     private boolean handleOkKey(android.view.KeyEvent e) {
         boolean highlight = nav.mode() == NavMode.Mode.HIGHLIGHT;
+        boolean holdBack = highlight;   // kept until release, so a hold never presses the item
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) {
                 okCode = e.getKeyCode();
@@ -549,7 +597,7 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(holdTick);
                 ui.postDelayed(holdTick, NavMode.HOLD_MS);
             }
-            return highlight;
+            return holdBack;
         }
         if (e.getAction() != android.view.KeyEvent.ACTION_UP) return false;
         ui.removeCallbacks(holdTick);
@@ -606,16 +654,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * The banner is native, so the page can't highlight it. While it has the highlight: Up goes
-     * back to the page, Left/Right move between Update and x. From the page, Down at the very end
-     * of the page (tvnav.js stamps __imNavEdge) goes to the banner.
+     * The banner is native, so the page can't highlight it. While it has the highlight: Down goes
+     * back to the page (the banner sits at the top on TV), Left/Right move between Update and x.
+     * From the fallback highlight, Down at the very end of the page (tvnav.js stamps __imNavEdge)
+     * also goes to the banner.
      */
     private boolean handleBannerKey(android.view.KeyEvent e) {
         if (!updater.bannerVisible()) return false;
         int k = e.getKeyCode();
         if (updater.bannerHasFocus()) {
             if (k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
                     web.requestFocus();
                 }
                 return true;
@@ -650,7 +699,9 @@ public class MainActivity extends Activity {
         boolean errorUp = offline != null && offline.isVisible();
         if (fullscreenView != null || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
                 || web.getProgress() < 100) return;
-        web.evaluateJavascript("(window.__imNav?window.__imNav.count():-1)", v -> {
+        // -2: the site's TV mode is on (it drives the highlight); -1: no script; else item count.
+        web.evaluateJavascript("(document.documentElement.classList.contains('tv-mode')?"
+                + NavMode.SITE_TV + ":(window.__imNav?window.__imNav.count():-1))", v -> {
             int count;
             try { count = Integer.parseInt(v.trim()); } catch (Exception ex) { count = -1; }
             NavMode.Poll r = nav.onPoll(count);

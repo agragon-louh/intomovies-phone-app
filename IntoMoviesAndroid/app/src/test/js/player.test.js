@@ -1,7 +1,7 @@
 // Run with: node --test app/src/test/js/player.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { shouldFixCinesrcLift, isInteractiveTarget } = require('../../main/assets/player.js');
+const { shouldFixCinesrcLift, isInteractiveTarget, shouldRelayOuter } = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift applies on Android TV (960x540) unless customized', () => {
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, false), true);
@@ -23,4 +23,11 @@ test('isInteractiveTarget detects controls and ignores plain video/overlay', () 
   assert.strictEqual(isInteractiveTarget({ parentElement: mk('[role="slider"]') }), true);
   assert.strictEqual(isInteractiveTarget(mk(null)), false);
   assert.strictEqual(isInteractiveTarget(null), false);
+});
+
+test('shouldRelayOuter marks child frames as fullscreen for any fullscreen element (section or iframe)', () => {
+  assert.strictEqual(shouldRelayOuter(false, null), false);
+  assert.strictEqual(shouldRelayOuter(true, null), true);
+  assert.strictEqual(shouldRelayOuter(false, { tagName: 'SECTION' }), true);
+  assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
 });

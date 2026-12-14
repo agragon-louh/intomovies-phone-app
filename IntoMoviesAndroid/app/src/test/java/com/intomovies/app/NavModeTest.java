@@ -7,6 +7,39 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class NavModeTest {
+    @Test public void siteTvModeIsNeverAnEmptyPage() {
+        NavMode m = new NavMode();
+        for (int i = 0; i < 10; i++) assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+        assertTrue(m.siteTv());
+    }
+
+    @Test public void siteTvModeKeepsTheOkHoldAndTapLogic() {
+        NavMode m = new NavMode();
+        m.assumeSiteTv(true);
+        m.okDown(0);                       // a short press is still a tap, replayed on release
+        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        m.okDown(0);                       // a 1 s hold switches to the pointer and sends nothing
+        assertTrue(m.tick(1000));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+        assertEquals(NavMode.OkUp.HOLD_END, m.okUp());
+        assertTrue(m.siteTv());
+    }
+
+    @Test public void anAutoPointerHandsBackWhenTheSiteTvModeAppears() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0);
+        assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(0));
+        assertEquals(NavMode.Poll.TO_HIGHLIGHT, m.onPoll(NavMode.SITE_TV));
+    }
+
+    @Test public void aHandPickedPointerStaysWhenTheSiteTvModeAppears() {
+        NavMode m = new NavMode();
+        m.okDown(0); m.tick(1000); m.okUp();
+        assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+    }
+
     @Test public void startsInHighlight() {
         assertEquals(NavMode.Mode.HIGHLIGHT, new NavMode().mode());
     }
