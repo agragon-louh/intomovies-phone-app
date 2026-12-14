@@ -1,7 +1,7 @@
 // Run with: node --test app/src/test/js/tvnav.test.js   (from IntoMoviesAndroid/)
 const test = require('node:test');
 const assert = require('node:assert');
-const { pickNext } = require('../../main/assets/tvnav.js');
+const { pickNext, isPlayerFrame } = require('../../main/assets/tvnav.js');
 
 const box = (l, t, w, h) => ({ l, t, r: l + w, b: t + h });
 // Two rows of three posters, and a tab bar above.
@@ -47,4 +47,10 @@ test('a slightly offset neighbour is still reached sideways', () => {
 test('the closest of two rows below wins', () => {
   const a = box(0, 0, 100, 50), near = box(0, 80, 100, 50), far = box(0, 400, 100, 50);
   assert.strictEqual(pickNext(a, [a, far, near], 'down'), 2);
+});
+
+test('a big frame is the player; a small one (an ad, a tracker) is not', () => {
+  assert.strictEqual(isPlayerFrame({ l: 100, t: 100, r: 1100, b: 650 }, 1280, 720), true);
+  assert.strictEqual(isPlayerFrame({ l: 0, t: 0, r: 300, b: 250 }, 1280, 720), false);
+  assert.strictEqual(isPlayerFrame({ l: 0, t: 0, r: 1, b: 1 }, 1280, 720), false);
 });

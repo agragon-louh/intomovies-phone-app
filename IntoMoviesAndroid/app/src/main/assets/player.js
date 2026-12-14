@@ -166,10 +166,12 @@
   // window.__imMedia(cmd) in the main frame only; each frame passes it on to its child frames
   // by postMessage (works across origins), and the frame whose fullscreen element holds the
   // video acts on it.
-  function mediaCommand(cmd) {
+  // When the page above fullscreens this whole frame (the TV highlight does), there is no
+  // fullscreen element in here: `outer` says an ancestor is fullscreen, so any video here counts.
+  function mediaCommand(cmd, outer) {
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     const v = biggestVideo();
-    if (fs && v && (fs === v || fs.contains(v))) {
+    if (v && ((fs && (fs === v || fs.contains(v))) || (outer && !fs))) {
       if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
       else if (cmd === 'play') v.play().catch(() => {});
       else if (cmd === 'pause') v.pause();
@@ -179,14 +181,16 @@
         show(cmd === 'fwd' ? SEEK + 's  ▶▶' : '◀◀  ' + SEEK + 's', cmd === 'fwd' ? 'R' : 'L', false);
       }
     }
+    // A frame element in fullscreen here (or an ancestor in fullscreen) puts the frames below in it too.
+    const below = outer || (fs && fs.tagName === 'IFRAME');
     for (const f of document.querySelectorAll('iframe')) {
-      try { f.contentWindow.postMessage({ imMedia: cmd }, '*'); } catch (e) {}
+      try { f.contentWindow.postMessage({ imMedia: cmd, imOuter: !!below }, '*'); } catch (e) {}
     }
   }
   window.__imMedia = mediaCommand;
   window.addEventListener('message', e => {
     if (e.source === window.parent && e.data && typeof e.data.imMedia === 'string') {
-      mediaCommand(e.data.imMedia);
+      mediaCommand(e.data.imMedia, e.data.imOuter === true);
     }
   });
 

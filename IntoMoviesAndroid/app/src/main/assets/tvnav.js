@@ -43,7 +43,13 @@
     return best;
   }
 
-  if (typeof module === 'object' && module.exports) module.exports = { pickNext: pickNext };
+  // The film's player is a frame from another site; the highlight can't go inside it, so the
+  // box around it is the stop. Big frames only (not ad or tracker frames).
+  function isPlayerFrame(r, vw, vh) {
+    return (r.r - r.l) >= vw * 0.4 && (r.b - r.t) >= vh * 0.25;
+  }
+
+  if (typeof module === 'object' && module.exports) module.exports = { pickNext: pickNext, isPlayerFrame: isPlayerFrame };
 
   // ---- In the page --------------------------------------------------------------------------
   if (typeof window === 'undefined' || !window.document) return;
@@ -51,7 +57,7 @@
   if (window.__imNav) return;
 
   var SELECTOR = 'a[href], button, input:not([type=hidden]), select, textarea, ' +
-                 '[role=button], [tabindex]:not([tabindex="-1"])';
+                 '[role=button], [tabindex]:not([tabindex="-1"]), [data-im-player]';
   var active = true;
   var lastHref = location.href;
   var doc = document;
@@ -88,7 +94,23 @@
     return true;
   }
 
+  // Give each big player frame a focusable box (focusing the frame itself would send the
+  // keys into the other site's page, out of our reach).
+  function markPlayers() {
+    var frames = doc.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      var f = frames[i], r = f.getBoundingClientRect();
+      if (!isPlayerFrame({ l: r.left, t: r.top, r: r.right, b: r.bottom }, window.innerWidth, window.innerHeight)) continue;
+      var box = f.closest('.player-frame, .player') || f.parentElement;
+      if (!box || box.hasAttribute('data-im-player')) continue;
+      box.setAttribute('data-im-player', '1');
+      if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '0');
+      box.__imFrame = f;
+    }
+  }
+
   function candidates() {
+    markPlayers();
     var all = doc.querySelectorAll(SELECTOR), out = [];
     for (var i = 0; i < all.length; i++) if (isUsable(all[i])) out.push(all[i]);
     return out;
@@ -197,6 +219,17 @@
       e.preventDefault();      // so WebView's own focus movement doesn't also act
       rootEl().classList.add('im-keys');
       move(dir);
+      return;
+    }
+    if (e.key === 'Enter' && a && a.__imFrame && a.hasAttribute('data-im-player')) {
+      // OK on the player: the whole frame goes fullscreen from here (its own button is out of reach).
+      e.preventDefault();
+      var f = a.__imFrame, req = f.requestFullscreen || f.webkitRequestFullscreen;
+      if (req) {
+        window.__imTvFs = Date.now();    // the app reads this to start playback once fullscreen is up
+        try { var p = req.call(f); if (p && p.catch) p.catch(function () { window.__imTvFs = 0; }); }
+        catch (x) { window.__imTvFs = 0; }
+      }
       return;
     }
     if ((e.key === 'Enter') && isTextField(a) && !a.hasAttribute('data-im-armed')) {

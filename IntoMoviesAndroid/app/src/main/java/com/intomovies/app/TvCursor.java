@@ -195,6 +195,16 @@ final class TvCursor {
         }, steps * 25L + 80);
     }
 
+    /** One tap in the middle of the screen (starts a player the highlight just put fullscreen). */
+    void tapCenter() {
+        View t = target.get();
+        if (t == null) return;
+        float cx = root.getWidth() / 2f, cy = root.getHeight() / 2f;
+        long down = SystemClock.uptimeMillis();
+        send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
+        ui.postDelayed(() -> send(t, down, MotionEvent.ACTION_UP, cx, cy), 60);
+    }
+
     private void press() {
         View t = target.get();
         if (t == null || dragging) return;

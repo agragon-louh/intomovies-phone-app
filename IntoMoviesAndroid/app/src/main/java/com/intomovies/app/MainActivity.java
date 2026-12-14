@@ -209,6 +209,7 @@ public class MainActivity extends Activity {
                 updater.setVideoMode(true);
                 nav.cancelHold();
                 ui.removeCallbacks(holdTick);
+                if (isTv) startPlayerIfAsked();
                 tvCursor.bringToFront();
                 tvCursor.setVideoMode(true);
                 updatePipParams();
@@ -980,6 +981,22 @@ public class MainActivity extends Activity {
 
     private void toastMode(String text) {
         android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /**
+     * OK on the player box (tvnav.js) puts the player's frame fullscreen and leaves a time stamp in
+     * window.__imTvFs. If it is fresh, tap the middle once to start the player, and a bit later
+     * send Play (which does nothing if it already plays), since the tap may have paused one that
+     * started by itself.
+     */
+    private void startPlayerIfAsked() {
+        web.evaluateJavascript("(function(){var t=window.__imTvFs||0;window.__imTvFs=0;"
+                + "return t>0&&Date.now()-t<5000})()", v -> {
+            if (!"true".equals(v) || fullscreenView == null) return;
+            ui.postDelayed(() -> { if (fullscreenView != null) tvCursor.tapCenter(); }, 800);
+            ui.postDelayed(() -> { if (fullscreenView != null) web.evaluateJavascript(
+                    MediaKeys.script(MediaKeys.PLAY), null); }, 2200);
+        });
     }
 
     private final Runnable pollNav = this::pollNavNow;
