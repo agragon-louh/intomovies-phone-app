@@ -5,6 +5,7 @@ const {
   shouldFixCinesrcLift,
   isInteractiveTarget,
   shouldRelayOuter,
+  isSkipIntroLabel,
   tvOsdStep,
   TV_OSD_BUTTONS
 } = require('../../main/assets/player.js');
@@ -78,4 +79,26 @@ test('tvOsdStep navigates buttons, timeline scrubber, CC menu, and instant seeks
 
   const hide = tvOsdStep(pickCc.state, 'down', 2);
   assert.strictEqual(hide.state.visible, false);
+});
+
+test('isSkipIntroLabel matches skip intro buttons and ignores unrelated labels', () => {
+  assert.strictEqual(isSkipIntroLabel('Skip Intro'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip intro'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip Opening'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip 15s'), false);
+  assert.strictEqual(isSkipIntroLabel('Next Episode'), false);
+});
+
+test('tvOsdStep clicks Skip Intro on OK when OSD is hidden, without opening OSD', () => {
+  const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+  const skip = tvOsdStep(hidden, 'ok', 2, true);
+  assert.strictEqual(skip.action, 'skip_intro');
+  assert.strictEqual(skip.state.visible, false);
+
+  const wake = tvOsdStep(hidden, 'down', 2, true);
+  assert.strictEqual(wake.action, null);
+  assert.strictEqual(wake.state.visible, true);
+
+  const toggle = tvOsdStep(wake.state, 'ok', 2, true);
+  assert.strictEqual(toggle.action, 'toggle');
 });
