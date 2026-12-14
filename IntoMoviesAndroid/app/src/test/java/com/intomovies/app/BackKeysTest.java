@@ -22,4 +22,12 @@ public class BackKeysTest {
         assertEquals(BackKeys.Action.PAGE_BACK, BackKeys.decide(false, false, false, true));
         assertEquals(BackKeys.Action.MOVE_TO_BACK, BackKeys.decide(false, false, false, false));
     }
+
+    @Test public void exitRequiresTwoBackPressesWithinWindow() {
+        assertEquals(false, BackKeys.shouldExit(1000L, 0L));
+        assertEquals(true, BackKeys.shouldExit(2500L, 1000L));
+        assertEquals(true, BackKeys.shouldExit(1000L + BackKeys.EXIT_CONFIRM_MS, 1000L));
+        assertEquals(false, BackKeys.shouldExit(1001L + BackKeys.EXIT_CONFIRM_MS, 1000L));
+        assertEquals(false, BackKeys.shouldExit(900L, 1000L));
+    }
 }

@@ -742,6 +742,7 @@
         }, function () {});
       }, 180);
     }
+    input._imLoadSuggest = function () { scheduleTvSuggest(input.value); };
 
     input.addEventListener('input', function () {
       syncSearchValue(input.value, false);
@@ -840,27 +841,33 @@
     requestAnimationFrame(function () { if (!suppressSearchFocus) input.focus(); });
   }
 
+  function applyVoiceDraft(input, q) {
+    suppressSearchFocus = false;
+    input.value = q;
+    if (input._imLoadSuggest) input._imLoadSuggest();
+    requestAnimationFrame(function () {
+      input.focus();
+      try { input.setSelectionRange(q.length, q.length); } catch (e) {}
+    });
+  }
+
   window.__imVoiceSearch = function (query) {
     var q = String(query || '').slice(0, 100);
     clearTvSuggest();
     var openInput = document.querySelector('.im-search-input');
     if (openInput) {
-      suppressSearchFocus = true;
-      openInput.value = q;
-      syncSearchValue(q, true, q);
+      applyVoiceDraft(openInput, q);
       return;
     }
     var searchBtn = document.querySelector('.tv-search');
     if (!searchBtn) return;
-    suppressSearchFocus = true;
     searchBtn.click();
     var tries = 0;
     function waitDialog() {
       if (document.querySelector('.tv-search-value')) {
         enhanceSearchDialog();
         var input = document.querySelector('.im-search-input');
-        if (input) input.value = q;
-        syncSearchValue(q, true, q);
+        if (input) applyVoiceDraft(input, q);
         return;
       }
       if (++tries < 25) {

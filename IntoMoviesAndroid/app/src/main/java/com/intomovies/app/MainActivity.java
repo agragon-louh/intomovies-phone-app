@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     private android.widget.ProgressBar loadingView;
     private boolean loadFailed;
     private boolean backPending;
+    private long lastExitBackMs;
     private boolean imeWasVisible;
     private String failedUrl;
     private WebView web;
@@ -577,11 +578,21 @@ public class MainActivity extends Activity {
 
     private void runBack(boolean siteOverlayOpen) {
         switch (BackKeys.decide(isLocked(), fullscreenView != null, siteOverlayOpen, web.canGoBack())) {
-            case LOCKED: touchUi.showLockButton(); break;   // back does nothing while locked
-            case LEAVE_FULLSCREEN: web.getWebChromeClient().onHideCustomView(); break;
-            case CLOSE_SITE_OVERLAY: sendEscapeToPage(); break;
-            case PAGE_BACK: web.goBack(); break;
-            default: moveTaskToBack(true);
+            case LOCKED: lastExitBackMs = 0; touchUi.showLockButton(); break;   // back does nothing while locked
+            case LEAVE_FULLSCREEN: lastExitBackMs = 0; web.getWebChromeClient().onHideCustomView(); break;
+            case CLOSE_SITE_OVERLAY: lastExitBackMs = 0; sendEscapeToPage(); break;
+            case PAGE_BACK: lastExitBackMs = 0; web.goBack(); break;
+            default: {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (BackKeys.shouldExit(now, lastExitBackMs)) {
+                    lastExitBackMs = 0;
+                    moveTaskToBack(true);
+                } else {
+                    lastExitBackMs = now;
+                    android.widget.Toast.makeText(this, "Press Back again to exit",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }
         }
     }
 

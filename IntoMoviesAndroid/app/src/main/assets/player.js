@@ -1338,6 +1338,7 @@
         row.addEventListener('pointerdown', (e) => e.preventDefault());
         row.addEventListener('mousedown', (e) => e.preventDefault());
         row.addEventListener('click', () => {
+          delete input.dataset.imVoiceDraft;
           hidePhoneSuggest();
           setReactInputValue(input, it.title);
           if (typeof input.blur === 'function') input.blur();
@@ -1392,10 +1393,22 @@
             } catch (e) {}
           }, 180);
         };
-        input.addEventListener('input', schedule);
+        input._imLoadSuggest = schedule;
+        input.addEventListener('input', () => {
+          delete input.dataset.imVoiceDraft;
+          schedule();
+        });
         input.addEventListener('focus', () => { if (input.value.trim().length >= 2) schedule(); });
         input.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape' || e.key === 'Enter') hidePhoneSuggest();
+          if (e.key === 'Escape') {
+            hidePhoneSuggest();
+          } else if (e.key === 'Enter' || e.keyCode === 13) {
+            if (input.dataset.imVoiceDraft === '1') {
+              delete input.dataset.imVoiceDraft;
+              setReactInputValue(input, input.value);
+            }
+            hidePhoneSuggest();
+          }
         });
         input.addEventListener('blur', () => {
           setTimeout(() => {
@@ -1427,8 +1440,13 @@
       hidePhoneSuggest();
       const input = document.querySelector('.search-box input');
       if (!input) return;
-      setReactInputValue(input, query);
-      if (typeof input.blur === 'function') input.blur();
+      const val = String(query || '');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, val);
+      input.dataset.imVoiceDraft = '1';
+      input.focus();
+      try { input.setSelectionRange(val.length, val.length); } catch (e) {}
+      if (input._imLoadSuggest) input._imLoadSuggest();
     };
 
     const bootPhoneSearch = () => {

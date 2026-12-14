@@ -24,6 +24,12 @@ final class BackKeys {
         return canGoBack ? Action.PAGE_BACK : Action.MOVE_TO_BACK;
     }
 
+    static final long EXIT_CONFIRM_MS = 2000L;
+
+    static boolean shouldExit(long nowMs, long lastBackMs) {
+        return lastBackMs > 0 && nowMs >= lastBackMs && (nowMs - lastBackMs) <= EXIT_CONFIRM_MS;
+    }
+
     /** Asked of the page: is the site's TV mode on with a dialog or fullscreen open? */
     static final String SITE_OVERLAY_PROBE =
             "(function(){return document.documentElement.classList.contains('tv-mode')"
