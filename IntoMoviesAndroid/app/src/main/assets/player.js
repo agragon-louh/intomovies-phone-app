@@ -27,16 +27,23 @@
     return !!(outer || fs);
   }
 
+  function cleanPromptLabel(text) {
+    return String(text || '')
+      .replace(/\s+/g, ' ')
+      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9)]+$/g, '')
+      .trim();
+  }
+
   function isSkipIntroLabel(text) {
-    return /^skip\s*(intro|opening|op|recap|outro|credits)$/i.test(
-      String(text || '').replace(/\s+/g, ' ').trim()
-    );
+    const s = cleanPromptLabel(text);
+    return /^skip\s*(intro|opening|op|recap|outro|credits)(\s*(\(?\d+s?\)?|now))?$/i.test(s);
   }
 
   function isNextEpisodeLabel(text) {
-    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    const s = cleanPromptLabel(text);
     return /^(play\s+|watch\s+)?next\s*(ep\.?|episode)(\b|$)/i.test(s)
-      || /^(play|watch)\s+next(\b|$)/i.test(s);
+      || /^(play|watch)\s+next(\b|$)/i.test(s)
+      || /^up\s+next(\b|$)/i.test(s);
   }
 
   function isPromptButtonLabel(text) {
@@ -457,6 +464,22 @@
     osdRoot.appendChild(btnRow);
   }
 
+  function isPromptVisible(el) {
+    if (!el || el.disabled || !el.getClientRects || !el.getClientRects().length) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 10 || r.height <= 10) return false;
+    let cur = el;
+    for (let depth = 0; depth < 4 && cur && cur !== document.documentElement; depth++) {
+      if (typeof getComputedStyle === 'function') {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.2) return false;
+        if (depth === 0 && cs.pointerEvents === 'none') return false;
+      }
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
   let highlightedPrompt = null;
   function findPromptButton() {
     if (!TV || host === 'intomovies.vercel.app') return null;
@@ -465,9 +488,7 @@
       const b = btns[i];
       if (b.disabled) continue;
       if (!isPromptButtonLabel(b.getAttribute('aria-label')) && !isPromptButtonLabel(b.textContent)) continue;
-      if (!b.getClientRects || !b.getClientRects().length) continue;
-      const r = b.getBoundingClientRect();
-      if (r.width > 10 && r.height > 10) return b;
+      if (isPromptVisible(b)) return b;
     }
     return null;
   }
@@ -513,11 +534,17 @@
   }
 
   function requestExitFullscreen() {
+    let exitedNative = false;
     try {
-      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
-      else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+      if (document.fullscreenElement && document.exitFullscreen) {
+        exitedNative = true;
+        document.exitFullscreen().catch(() => {});
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        exitedNative = true;
+        document.webkitExitFullscreen();
+      }
     } catch (e) {}
-    if (host === 'intomovies.vercel.app') {
+    if (host === 'intomovies.vercel.app' && !exitedNative) {
       const fsToggle = document.querySelector('[data-tv-fullscreen] .tv-fullscreen-toggle');
       if (fsToggle) fsToggle.click();
     }
@@ -526,10 +553,12 @@
     }
   }
 
-  function renderOsd(v) {
+  function renderOsd(v, fromTick) {
     if (!TV) return;
     ensureOsd();
     if (!osdState.visible || !v) {
+      clearTimeout(osdHideTimer);
+      osdHideTimer = null;
       if (osdRoot) {
         osdRoot.style.opacity = '0';
         osdRoot.style.display = 'none';
@@ -608,9 +637,16 @@
     osdRoot.style.display = 'block';
     osdRoot.style.opacity = '1';
 
-    clearTimeout(osdHideTimer);
-    if (!v.paused && !osdState.ccOpen) {
+    if (!fromTick) {
+      clearTimeout(osdHideTimer);
+      osdHideTimer = null;
+    }
+    if (v.paused || osdState.ccOpen) {
+      clearTimeout(osdHideTimer);
+      osdHideTimer = null;
+    } else if (!osdHideTimer) {
       osdHideTimer = setTimeout(() => {
+        osdHideTimer = null;
         osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
         renderOsd(biggestVideo());
       }, OSD_HIDE_MS);
@@ -618,7 +654,7 @@
     if (!osdTickTimer) {
       osdTickTimer = setInterval(() => {
         const vid = biggestVideo();
-        if (osdState.visible && vid) renderOsd(vid);
+        if (osdState.visible && vid) renderOsd(vid, true);
       }, 500);
     }
   }

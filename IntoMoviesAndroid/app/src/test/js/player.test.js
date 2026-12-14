@@ -111,15 +111,20 @@ test('isPromptButtonLabel detects Skip Intro and Next Episode prompts and ignore
   assert.strictEqual(isSkipIntroLabel('Skip Opening'), true);
   assert.strictEqual(isSkipIntroLabel('Skip Outro'), true);
   assert.strictEqual(isSkipIntroLabel('Skip Credits'), true);
+  assert.strictEqual(isSkipIntroLabel('Skip Intro (5s)'), true);
+  assert.strictEqual(isSkipIntroLabel('⏩ Skip Intro ▸'), true);
   assert.strictEqual(isSkipIntroLabel('Skip 15s'), false);
   assert.strictEqual(isSkipIntroLabel('Next Episode'), false);
 
   assert.strictEqual(isNextEpisodeLabel('Next Episode'), true);
+  assert.strictEqual(isNextEpisodeLabel('▶ Next Episode'), true);
+  assert.strictEqual(isNextEpisodeLabel('Next Episode (5)'), true);
   assert.strictEqual(isNextEpisodeLabel('Play Next Episode'), true);
   assert.strictEqual(isNextEpisodeLabel('Next Episode\n5s'), true);
   assert.strictEqual(isNextEpisodeLabel('Next Ep.'), true);
   assert.strictEqual(isNextEpisodeLabel('Play Next'), true);
   assert.strictEqual(isNextEpisodeLabel('Watch Next'), true);
+  assert.strictEqual(isNextEpisodeLabel('Up Next: S1 E2'), true);
   assert.strictEqual(isNextEpisodeLabel('Next Page'), false);
   assert.strictEqual(isNextEpisodeLabel('Next'), false);
   assert.strictEqual(isNextEpisodeLabel('Play'), false);
