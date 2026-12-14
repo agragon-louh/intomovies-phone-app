@@ -279,6 +279,7 @@ final class FullscreenTouchUi {
         ui.removeCallbacks(hideBadge);
         lastTapUpTime = 0;
         setLocked(false);
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
         endSwipe();
         hideSwipeHint();
         lockButton.animate().cancel();
@@ -287,6 +288,10 @@ final class FullscreenTouchUi {
         lockButton.setVisibility(View.GONE);
         levelBadge.animate().cancel();
         levelBadge.setVisibility(View.GONE);
+    }
+
+    void onExitPip() {
+        if (fullscreen && videoBrightness >= 0) setWindowBrightness(videoBrightness);
     }
 
     void showLockButton() {

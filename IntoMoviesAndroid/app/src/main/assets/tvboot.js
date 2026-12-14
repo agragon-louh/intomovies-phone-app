@@ -433,9 +433,10 @@
 
   function focusFirstResult(preferredTitle) {
     var myGen = ++focusResultGen;
-    var delays = [120, 320, 650];
+    var prevFirst = document.querySelector('.movie-grid .poster-button');
+    var delays = [120, 320, 650, 1000];
     var want = preferredTitle ? ('view ' + String(preferredTitle).trim().toLowerCase()) : '';
-    function attempt() {
+    function attempt(isLast) {
       if (myGen !== focusResultGen) return;
       if (!document.documentElement.classList.contains('tv-mode')) return;
       if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
@@ -452,7 +453,12 @@
         }
       }
       if (!poster) {
-        poster = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+        var first = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+        if (first && (first !== prevFirst || isLast)) {
+          poster = first;
+        } else if (!isLast) {
+          return;
+        }
       }
       if (isShownEl(poster)) {
         focusResultGen++;
@@ -461,7 +467,9 @@
       }
     }
     for (var i = 0; i < delays.length; i++) {
-      setTimeout(attempt, delays[i]);
+      (function (last) {
+        setTimeout(function () { attempt(last); }, delays[i]);
+      })(i === delays.length - 1);
     }
   }
 

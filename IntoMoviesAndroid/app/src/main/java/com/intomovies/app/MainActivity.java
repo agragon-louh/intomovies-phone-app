@@ -840,6 +840,8 @@ public class MainActivity extends Activity {
             // Nothing but the video in the small window.
             if (touchUi != null) touchUi.onEnterPip();
             if (tvCursor != null) tvCursor.hide();
+        } else if (touchUi != null) {
+            touchUi.onExitPip();
         }
     }
 

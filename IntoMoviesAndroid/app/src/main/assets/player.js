@@ -452,7 +452,7 @@
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null;
   let osdHideTimer = null, osdTickTimer = null;
-  let childOsdOpen = false, lastReportedOsdOpen = false;
+  let childOsdOpen = false, osdChildSource = null, lastReportedOsdOpen = false;
 
   function notifyOsdOpen(open) {
     const flag = !!open;
@@ -845,6 +845,7 @@
     }
     if (!inFullscreen) {
       childOsdOpen = false;
+      osdChildSource = null;
       notifyOsdOpen(false);
       if (osdState.visible) {
         osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
@@ -940,6 +941,7 @@
     if (isFromChild(e.source)) {
       if (e.data.imFsQuery === true) {
         childOsdOpen = false;
+        osdChildSource = null;
         notifyOsdOpen(osdState.visible || childOsdOpen);
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
@@ -954,6 +956,7 @@
       }
       if (typeof e.data.imOsdOpen === 'boolean') {
         childOsdOpen = e.data.imOsdOpen;
+        osdChildSource = childOsdOpen ? e.source : null;
         notifyOsdOpen(osdState.visible || childOsdOpen);
       }
       if (e.data.imExitFs === true) {
@@ -963,8 +966,9 @@
   });
 
   window.__imTvOsdBack = () => {
-    if (childOsdOpen && !document.querySelector('iframe')) {
+    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource))) {
       childOsdOpen = false;
+      osdChildSource = null;
     }
     if (!osdState.visible && !childOsdOpen) return false;
     handleTvKey('back', true);
@@ -1067,7 +1071,7 @@
     }
 
     function positionPhoneSuggest(searchBox) {
-      if (!suggestDrop || !searchBox) return;
+      if (!suggestDrop || !searchBox) return false;
       const r = searchBox.getBoundingClientRect();
       const vv = window.visualViewport;
       const vw = (vv && vv.width) || window.innerWidth;
@@ -1075,11 +1079,17 @@
       const w = Math.min(Math.max(r.width, 260), vw - 24);
       const left = Math.max(12, Math.min(r.left, vw - w - 12));
       const top = Math.max(8, r.bottom + 6);
-      const maxH = Math.max(96, Math.min(vh * 0.45, vh - top - 12));
+      const avail = Math.floor(vh - top - 12);
+      if (avail < 48) {
+        suggestDrop.classList.remove('open');
+        return false;
+      }
+      const maxH = Math.min(Math.floor(vh * 0.45), avail);
       suggestDrop.style.width = w + 'px';
       suggestDrop.style.left = left + 'px';
       suggestDrop.style.top = top + 'px';
       suggestDrop.style.maxHeight = maxH + 'px';
+      return true;
     }
 
     function showPhoneSuggest(items, input, searchBox) {
@@ -1095,7 +1105,7 @@
         return;
       }
       activeSearchBox = searchBox;
-      positionPhoneSuggest(searchBox);
+      if (!positionPhoneSuggest(searchBox)) return;
       items.forEach((it) => {
         const row = document.createElement('button');
         row.type = 'button';
@@ -1189,15 +1199,14 @@
       if (t && (suggestDrop.contains(t) || (t.closest && t.closest('.search-box')))) return;
       hidePhoneSuggest();
     }, true);
+    const repositionOpenSuggest = () => {
+      if (!suggestDrop || !suggestDrop.classList.contains('open')) return;
+      if (activeSearchBox && activeSearchBox.isConnected) positionPhoneSuggest(activeSearchBox);
+      else hidePhoneSuggest();
+    };
     window.addEventListener('scroll', hidePhoneSuggest, { passive: true });
-    window.addEventListener('resize', hidePhoneSuggest);
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => {
-        if (suggestDrop && suggestDrop.classList.contains('open') && activeSearchBox && activeSearchBox.isConnected) {
-          positionPhoneSuggest(activeSearchBox);
-        }
-      });
-    }
+    window.addEventListener('resize', repositionOpenSuggest);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', repositionOpenSuggest);
 
     window.__imVoiceSearch = (query) => {
       hidePhoneSuggest();
