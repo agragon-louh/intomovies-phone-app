@@ -109,7 +109,10 @@
 
   // A text field gets the highlight without the on-screen keyboard; OK then opens the keyboard.
   function markNoKeyboard(el) {
-    if (isTextField(el) && !el.hasAttribute('data-im-armed')) el.setAttribute('inputmode', 'none');
+    if (isTextField(el) && !el.hasAttribute('data-im-armed') && !el.hasAttribute('inputmode')) {
+      el.setAttribute('inputmode', 'none');
+      el.setAttribute('data-im-nokb', '1');   // ours, so we can take it off again
+    }
   }
   var arming = false;
   function arm(el) {
@@ -122,7 +125,13 @@
   doc.addEventListener('focusout', function (e) {
     if (arming) return;
     var el = e.target;
-    if (el && el.removeAttribute) { el.removeAttribute('data-im-armed'); }
+    if (el && el.removeAttribute) {
+      el.removeAttribute('data-im-armed');
+      if (el.hasAttribute('data-im-nokb')) {   // a later mouse or pointer click may open the keyboard
+        el.removeAttribute('data-im-nokb');
+        el.removeAttribute('inputmode');
+      }
+    }
   }, true);
 
   function focusEl(el) {
