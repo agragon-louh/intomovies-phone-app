@@ -80,7 +80,6 @@ final class TvCursor {
         videoMode = on;
         ui.removeCallbacks(idleCheck);
         if (on) armIdle();
-        else if (isTv && !isShown()) show();   // back on the page the remote needs its pointer
     }
 
     private void armIdle() {

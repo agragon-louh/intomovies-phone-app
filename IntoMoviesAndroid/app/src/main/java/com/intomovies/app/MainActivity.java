@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private final java.util.concurrent.ExecutorService bg =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean docStartScripts;
+    private String tvNavJs;
     private boolean isTv;
     private Updater updater;
     private TvCursor tvCursor;
@@ -150,6 +151,10 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 refresh.setRefreshing(false);
                 if (!loadFailed) hideError();
+                // Old WebViews can't run a script at document start: load the TV script now.
+                if (tvNavJs != null && !docStartScripts && isAllowedTop(Uri.parse(url))) {
+                    view.evaluateJavascript(tvNavJs, null);
+                }
             }
 
             /** The page's renderer crashed or was killed for memory (common on TVs): start over
@@ -219,6 +224,7 @@ public class MainActivity extends Activity {
                 hideSwipeHint();
                 updater.setVideoMode(false);
                 tvCursor.setVideoMode(false);
+                if (isTv) { tvCursor.hide(); web.requestFocus(); }   // back to the highlight
                 setSystemBarsHidden(false);
                 updatePipParams();
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -245,6 +251,16 @@ public class MainActivity extends Activity {
             docStartScripts = true;
         }
 
+        // TV: the highlight script, only for the main frame of the site itself.
+        if (isTv) {
+            tvNavJs = readAsset("tvnav.js");
+            if (tvNavJs != null && docStartScripts) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        web, tvNavJs, java.util.Collections.singleton("https://" + HOME_HOST));
+            }
+            web.requestFocus();
+        }
+
         buildLockUi();
         buildErrorUi();
         buildSwipeUi();
@@ -256,7 +272,7 @@ public class MainActivity extends Activity {
         // The pointer taps through root, so it reaches whatever is on top at that spot: the
         // page, the fullscreen video, the update banner or the "Try again" button.
         tvCursor = new TvCursor(this, root, ui, isTv, () -> root);
-        if (isTv) root.post(tvCursor::show);   // on a TV the remote is the only way in
+        // On a TV the remote drives a highlight (tvnav.js); the pointer starts hidden.
 
         // Back button (Android 13+ uses this; older versions call onBackPressed).
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -685,10 +701,14 @@ public class MainActivity extends Activity {
         retryButton.setText("Try again");
         errorView.setVisibility(View.VISIBLE);
         errorView.bringToFront();
+        if (isTv) retryButton.requestFocus();   // OK on the remote presses Try again
     }
 
     private void hideError() {
-        if (errorView != null) errorView.setVisibility(View.GONE);
+        if (errorView != null && errorView.getVisibility() == View.VISIBLE) {
+            errorView.setVisibility(View.GONE);
+            if (isTv) web.requestFocus();
+        }
     }
 
     /** Keeps the message up while loading, so the WebView's own error page never flashes. */
@@ -877,7 +897,10 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         if (fullscreenView != null && !locked && handleMediaKey(e)) return true;
-        if (!locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
+        // On a TV the pointer takes keys only in a fullscreen video; elsewhere arrows and OK go to
+        // the page, where tvnav.js moves the highlight.
+        boolean pointerKeys = !isTv || fullscreenView != null;
+        if (pointerKeys && !locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
     }
 

@@ -1,0 +1,220 @@
+/*
+ * IntoMovies TV navigation: the remote's arrows move a highlight between the page's buttons,
+ * links and fields. The app loads this only on a TV, and it does nothing outside the main frame
+ * of intomovies.vercel.app. The app turns it on and off with __imNav.setActive(true|false) when
+ * the viewer switches to the pointer, and reads __imNav.count() to know whether the page has
+ * anything to highlight. No bridge: the app only calls evaluateJavascript.
+ */
+(function (root) {
+  'use strict';
+
+  // ---- Pure maths (unit tested with Node) --------------------------------------------------
+  // Rects are {l, t, r, b} in the same coordinate space. Returns the index in `rects` of the
+  // nearest item from `cur` in direction 'up' | 'down' | 'left' | 'right', or -1.
+  function pickNext(cur, rects, dir) {
+    var horizontal = dir === 'left' || dir === 'right';
+    var forward = dir === 'right' || dir === 'down';
+    var cx = (cur.l + cur.r) / 2, cy = (cur.t + cur.b) / 2;
+    var best = -1, bestScore = Infinity;
+    for (var i = 0; i < rects.length; i++) {
+      var c = rects[i];
+      if (c === cur) continue;
+      var ccx = (c.l + c.r) / 2, ccy = (c.t + c.b) / 2;
+      // Distance along the pressed direction, edge to edge, and the gap across it.
+      var along, perpGap, perpCenter, curPerp;
+      if (horizontal) {
+        if (forward ? !(ccx > cx && c.r > cur.r) : !(ccx < cx && c.l < cur.l)) continue;
+        along = forward ? c.l - cur.r : cur.l - c.r;
+        perpGap = Math.max(c.t - cur.b, cur.t - c.b, 0);
+        perpCenter = Math.abs(ccy - cy);
+        curPerp = cur.b - cur.t;
+      } else {
+        if (forward ? !(ccy > cy && c.b > cur.b) : !(ccy < cy && c.t < cur.t)) continue;
+        along = forward ? c.t - cur.b : cur.t - c.b;
+        perpGap = Math.max(c.l - cur.r, cur.l - c.r, 0);
+        perpCenter = Math.abs(ccx - cx);
+        curPerp = cur.r - cur.l;
+      }
+      // Sideways in a row: never jump to another row, so the end of a row is the end.
+      if (horizontal && perpGap > 0 && perpGap > Math.max(curPerp, 80)) continue;
+      var score = Math.max(along, 0) + (perpGap > 0 ? 10000 + perpGap * 3 : 0) + perpCenter * 2;
+      if (score < bestScore) { bestScore = score; best = i; }
+    }
+    return best;
+  }
+
+  if (typeof module === 'object' && module.exports) module.exports = { pickNext: pickNext };
+
+  // ---- In the page --------------------------------------------------------------------------
+  if (typeof window === 'undefined' || !window.document) return;
+  if (window !== window.top || location.hostname !== 'intomovies.vercel.app') return;
+  if (window.__imNav) return;
+
+  var SELECTOR = 'a[href], button, input:not([type=hidden]), select, textarea, ' +
+                 '[role=button], [tabindex]:not([tabindex="-1"])';
+  var active = true;
+  var lastHref = location.href;
+  var doc = document;
+
+  var style = doc.createElement('style');
+  style.textContent =
+    'html.im-keys :focus{outline:4px solid #fff !important;outline-offset:3px !important;' +
+    'box-shadow:0 0 0 8px rgba(0,0,0,.65) !important;z-index:2147483000;}' +
+    'html.im-keys :focus:not(:focus-visible){outline:4px solid #fff !important;}';
+  function addStyle() { (doc.head || doc.documentElement).appendChild(style); }
+  if (doc.head) addStyle(); else doc.addEventListener('DOMContentLoaded', addStyle);
+
+  function rootEl() { return doc.documentElement; }
+
+  function inHiddenRow(el) {
+    // Off to the side is fine only inside a row that scrolls sideways (a poster row).
+    for (var p = el.parentElement; p && p !== doc.body; p = p.parentElement) {
+      var cs = getComputedStyle(p);
+      if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && p.scrollWidth > p.clientWidth + 2) return false;
+    }
+    return true;
+  }
+
+  function isUsable(el) {
+    if (el.disabled || el.hidden) return false;
+    if (el.type === 'hidden') return false;
+    if (!el.getClientRects().length) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    var vw = window.innerWidth;
+    if ((r.right < 0 || r.left > vw) && inHiddenRow(el)) return false;
+    if (el.closest('[aria-hidden="true"], [inert]')) return false;
+    return true;
+  }
+
+  function candidates() {
+    var all = doc.querySelectorAll(SELECTOR), out = [];
+    for (var i = 0; i < all.length; i++) if (isUsable(all[i])) out.push(all[i]);
+    return out;
+  }
+
+  function rectOf(el) {
+    var r = el.getBoundingClientRect();
+    return { l: r.left, t: r.top, r: r.right, b: r.bottom };
+  }
+
+  function isTextField(el) {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    return !/^(button|submit|reset|checkbox|radio|range|file|color|image)$/.test(el.type);
+  }
+
+  // A text field gets the highlight without the on-screen keyboard; OK then opens the keyboard.
+  function markNoKeyboard(el) {
+    if (isTextField(el) && !el.hasAttribute('data-im-armed')) el.setAttribute('inputmode', 'none');
+  }
+  function arm(el) {
+    el.removeAttribute('inputmode');
+    el.setAttribute('data-im-armed', '1');
+    el.blur(); el.focus({ preventScroll: true });
+  }
+  doc.addEventListener('focusout', function (e) {
+    var el = e.target;
+    if (el && el.removeAttribute) { el.removeAttribute('data-im-armed'); }
+  }, true);
+
+  function focusEl(el) {
+    markNoKeyboard(el);
+    el.focus({ preventScroll: true });
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
+    catch (e) { el.scrollIntoView(true); }
+  }
+
+  function current() {
+    var a = doc.activeElement;
+    return a && a !== doc.body && a !== rootEl() && doc.contains(a) && isUsable(a) ? a : null;
+  }
+
+  function firstUseful() {
+    var list = candidates(), vh = window.innerHeight, pick = null, i;
+    function inView(el) { var r = el.getBoundingClientRect(); return r.top >= 0 && r.top < vh && r.left >= 0 && r.left < window.innerWidth; }
+    var pri = ['.poster-button', 'main button', 'main a[href]', '.nav-pills button'];
+    for (var p = 0; p < pri.length && !pick; p++) {
+      for (i = 0; i < list.length; i++) {
+        if (!isTextField(list[i]) && list[i].matches(pri[p]) && inView(list[i])) { pick = list[i]; break; }
+      }
+    }
+    for (i = 0; i < list.length && !pick; i++) if (!isTextField(list[i]) && inView(list[i])) pick = list[i];
+    for (i = 0; i < list.length && !pick; i++) if (!isTextField(list[i])) pick = list[i];
+    return pick || list[0] || null;
+  }
+
+  function move(dir) {
+    var cur = current();
+    if (!cur) { var f = firstUseful(); if (f) focusEl(f); return; }
+    var list = candidates();
+    var rects = list.map(rectOf);
+    var i = pickNext(rectOf(cur), rects, dir);
+    if (i >= 0) { focusEl(list[i]); return; }
+    // Nothing further that way: up and down scroll the page so plain content can be read.
+    if (dir === 'down' || dir === 'up') {
+      var before = window.scrollY;
+      window.scrollBy(0, (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6);
+      if (window.scrollY === before) return;
+    }
+  }
+
+  var DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+
+  window.addEventListener('keydown', function (e) {
+    if (!active || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    var a = doc.activeElement;
+    var dir = DIRS[e.key];
+    if (dir) {
+      // Inside a text field Left and Right move the caret, while the keyboard is open.
+      if (isTextField(a) && a.hasAttribute('data-im-armed') && (dir === 'left' || dir === 'right')) {
+        var atStart = a.selectionStart === 0 && a.selectionEnd === 0;
+        var atEnd = a.selectionStart === a.value.length;
+        if (!(dir === 'left' ? atStart : atEnd)) return;
+      }
+      e.preventDefault();      // so WebView's own focus movement doesn't also act
+      rootEl().classList.add('im-keys');
+      move(dir);
+      return;
+    }
+    if ((e.key === 'Enter') && isTextField(a) && !a.hasAttribute('data-im-armed')) {
+      e.preventDefault();
+      arm(a);                  // first OK opens the keyboard, the next one submits
+    }
+  }, true);
+
+  // A mouse or touch means the ring isn't needed.
+  ['mousedown', 'touchstart'].forEach(function (t) {
+    window.addEventListener(t, function () { rootEl().classList.remove('im-keys'); }, true);
+  });
+
+  // After a page or view change (or when the focused item goes away) land on the first useful item.
+  var settleAt = 0;
+  setInterval(function () {
+    if (!active) return;
+    var changed = location.href !== lastHref;
+    if (changed) { lastHref = location.href; settleAt = Date.now() + 500; if (doc.activeElement && doc.activeElement.blur) doc.activeElement.blur(); }
+    if (Date.now() < settleAt || doc.readyState === 'loading') return;
+    if (changed || !current()) {
+      var f = firstUseful();
+      if (f && !(current())) { rootEl().classList.add('im-keys'); focusEl(f); }
+    }
+  }, 400);
+
+  window.__imNav = {
+    count: function () { return candidates().length; },
+    setActive: function (on) {
+      active = !!on;
+      if (!active) {
+        rootEl().classList.remove('im-keys');
+      } else {
+        rootEl().classList.add('im-keys');
+        if (!current()) { var f = firstUseful(); if (f) focusEl(f); }
+      }
+    }
+  };
+  rootEl().classList.add('im-keys');
+})(typeof globalThis !== 'undefined' ? globalThis : this);
