@@ -1,8 +1,8 @@
 // Runs in every frame (including the nested video-player frames) before the page's own scripts.
 // Adds YouTube-style gestures to the biggest <video> in the frame:
 //   double-tap left/right  -> back/forward 15 s (more taps add more)
-//   hold right half        -> 2x speed while held
-//   hold left half         -> rewind while held
+//   hold right half        -> 2x speed while held (1.5x on a TV)
+//   hold left half         -> rewind while held (on a TV: counted up, one seek on release)
 (() => {
   if (window.__imGestures) return;
   window.__imGestures = true;
@@ -32,6 +32,11 @@
   })();
 
   const SEEK = 15, DOUBLE_MS = 300, HOLD_MS = 450;
+  // MainActivity prepends `window.__imTv=true;` to this script on a TV. 2x decoding and a seek
+  // five times a second are too heavy for a weak TV chip.
+  const TV = window.__imTv === true;
+  const HOLD_RATE = TV ? 1.5 : 2;
+  const REWIND_TICK_MS = 200;
 
   function biggestVideo() {
     let best = null, area = 0;
@@ -75,13 +80,17 @@
   function hide() { if (badge) badge.style.opacity = '0'; }
 
   let video = null, side = null, startX = 0, startY = 0;
-  let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1;
+  let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1, rewound = 0;
   let lastTapTime = 0, lastSide = null, seekTotal = 0, wasPlaying = false;
 
   function stopHold() {
     if (holding === 'R' && video) video.playbackRate = savedRate;
     clearInterval(rewindTimer);
     rewindTimer = null;
+    if (TV && holding === 'L' && video && rewound > 0) {   // the one seek, on release
+      video.currentTime = Math.max(0, video.currentTime - rewound);
+    }
+    rewound = 0;
     holding = null;
     hide();
   }
@@ -102,13 +111,23 @@
       holding = side;
       if (side === 'R') {
         savedRate = video.playbackRate || 1;
-        video.playbackRate = 2;
-        show('2×  ▶▶', 'R', true);
+        video.playbackRate = HOLD_RATE;
+        show(HOLD_RATE + '×  ▶▶', 'R', true);
       } else {
         show('◀◀  Rewinding', 'L', true);
-        rewindTimer = setInterval(() => {
-          video.currentTime = Math.max(0, video.currentTime - 1);
-        }, 200);
+        if (TV) {
+          // No seeking while held: add up the time (1 s per tick, as before), show it, and
+          // seek once in stopHold.
+          rewound = 0;
+          rewindTimer = setInterval(() => {
+            rewound = Math.min(video.currentTime, rewound + 1);
+            show('◀◀  −' + Math.round(rewound) + 's', 'L', true);
+          }, REWIND_TICK_MS);
+        } else {
+          rewindTimer = setInterval(() => {
+            video.currentTime = Math.max(0, video.currentTime - 1);
+          }, REWIND_TICK_MS);
+        }
       }
     }, HOLD_MS);
   }, { capture: true, passive: true });

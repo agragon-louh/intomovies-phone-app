@@ -236,6 +236,8 @@ public class MainActivity extends Activity {
 
         // Gestures + popup guard in every frame, including the nested player frames.
         String playerJs = readAsset("player.js");
+        // The page can't tell a TV from a phone; player.js reads this flag (1.5x hold, one-seek rewind).
+        if (playerJs != null && isTv) playerJs = "window.__imTv=true;\n" + playerJs;
         if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
