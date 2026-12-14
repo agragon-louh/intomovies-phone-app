@@ -275,6 +275,12 @@ public class MainActivity extends Activity {
 
         updater = new Updater(this, root, bg, ui);
         updater.onCreate();
+        // On a TV the banner takes the highlight when it shows, and gives it back when it goes.
+        updater.setBannerListener(shown -> {
+            if (!isTv || fullscreenView != null) return;
+            if (shown && nav.mode() == NavMode.Mode.HIGHLIGHT) updater.focusBanner();
+            else if (!shown) web.requestFocus();
+        });
 
         // The pointer taps through root, so it reaches whatever is on top at that spot: the
         // page, the fullscreen video, the update banner or the "Try again" button.
@@ -908,6 +914,8 @@ public class MainActivity extends Activity {
         // the page, where tvnav.js moves the highlight.
         if (isTv && fullscreenView == null && !locked && !isInPictureInPictureMode()
                 && isOkKey(e.getKeyCode()) && handleOkKey(e)) return true;
+        if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
+                && handleBannerKey(e)) return true;
         boolean pointerKeys = !isTv || fullscreenView != null || nav.mode() == NavMode.Mode.POINTER;
         if (pointerKeys && !locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
@@ -997,6 +1005,32 @@ public class MainActivity extends Activity {
             ui.postDelayed(() -> { if (fullscreenView != null) web.evaluateJavascript(
                     MediaKeys.script(MediaKeys.PLAY), null); }, 2200);
         });
+    }
+
+    /**
+     * The banner is native, so the page can't highlight it. While it has the highlight: Up goes
+     * back to the page, Left/Right move between Update and x. From the page, Down at the very end
+     * of the page (tvnav.js stamps __imNavEdge) goes to the banner.
+     */
+    private boolean handleBannerKey(android.view.KeyEvent e) {
+        if (!updater.bannerVisible()) return false;
+        int k = e.getKeyCode();
+        if (updater.bannerHasFocus()) {
+            if (k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_UP) {
+                    web.requestFocus();
+                }
+                return true;
+            }
+            return false;                                // Left/Right: Android moves between the buttons
+        }
+        if (k == android.view.KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            ui.postDelayed(() -> web.evaluateJavascript(
+                    "(Date.now()-(window.__imNavEdge||0))<600", v -> {
+                if ("true".equals(v) && fullscreenView == null && updater.bannerVisible()) updater.focusBanner();
+            }), 150);
+        }
+        return false;
     }
 
     private final Runnable pollNav = this::pollNavNow;

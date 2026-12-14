@@ -201,6 +201,7 @@ final class Updater {
         updateButton.setTextColor(0xFF8AB4F8);
         updateButton.setOnClickListener(v -> onUpdateTapped());
         bar.addView(updateButton);
+        frameOnFocus(updateButton, dp);
 
         closeButton = new TextView(act);
         closeButton.setText("✕");
@@ -213,6 +214,7 @@ final class Updater {
         closeButton.setClickable(true);
         closeButton.setOnClickListener(v -> onCloseTapped());
         bar.addView(closeButton);
+        frameOnFocus(closeButton, dp);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -252,6 +254,36 @@ final class Updater {
         boolean show = state != HIDDEN && !videoMode;
         banner.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) banner.bringToFront();
+        if (show != bannerShown) {
+            bannerShown = show;
+            if (bannerListener != null) bannerListener.onBannerShown(show);
+        }
+    }
+
+    // ---- Remote control: the banner's buttons can take the highlight ------------------------
+
+    interface BannerListener { void onBannerShown(boolean shown); }
+    private BannerListener bannerListener;
+    private boolean bannerShown;
+
+    void setBannerListener(BannerListener l) { bannerListener = l; }
+
+    boolean bannerVisible() { return banner != null && banner.getVisibility() == View.VISIBLE; }
+
+    boolean bannerHasFocus() { return bannerVisible() && banner.hasFocus(); }
+
+    /** Puts the highlight on Update (or on the x while downloading). */
+    void focusBanner() {
+        if (!bannerVisible()) return;
+        (updateButton.getVisibility() == View.VISIBLE ? updateButton : closeButton).requestFocus();
+    }
+
+    /** A clear white frame around the focused button, from across the room. */
+    private void frameOnFocus(View v, float dp) {
+        GradientDrawable frame = new GradientDrawable();
+        frame.setCornerRadius(8 * dp);
+        frame.setStroke((int) (4 * dp), Color.WHITE);
+        v.setOnFocusChangeListener((view, has) -> view.setBackground(has ? frame : null));
     }
 
     private void onCloseTapped() {

@@ -199,7 +199,8 @@
     if (dir === 'down' || dir === 'up') {
       var before = window.scrollY;
       window.scrollBy(0, (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6);
-      if (window.scrollY === before) return;
+      // Already at the end: the app reads this stamp to let Down reach its update banner.
+      if (window.scrollY === before && dir === 'down') window.__imNavEdge = Date.now();
     }
   }
 
