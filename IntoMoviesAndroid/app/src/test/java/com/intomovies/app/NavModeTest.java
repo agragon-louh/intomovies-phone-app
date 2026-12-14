@@ -14,15 +14,16 @@ public class NavModeTest {
         assertTrue(m.siteTv());
     }
 
-    @Test public void appHoldsBackOkOnlyWhenItDrivesTheHighlight() {
+    @Test public void siteTvModeKeepsTheOkHoldAndTapLogic() {
         NavMode m = new NavMode();
-        assertTrue(m.appDrivesHighlight());
         m.assumeSiteTv(true);
-        assertFalse(m.appDrivesHighlight());
-        m.onPoll(5);                       // a page without the site's TV mode
-        assertTrue(m.appDrivesHighlight());
-        m.onPoll(NavMode.SITE_TV);
-        assertFalse(m.appDrivesHighlight());
+        m.okDown(0);                       // a short press is still a tap, replayed on release
+        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        m.okDown(0);                       // a 1 s hold switches to the pointer and sends nothing
+        assertTrue(m.tick(1000));
+        assertEquals(NavMode.Mode.POINTER, m.mode());
+        assertEquals(NavMode.OkUp.HOLD_END, m.okUp());
+        assertTrue(m.siteTv());
     }
 
     @Test public void anAutoPointerHandsBackWhenTheSiteTvModeAppears() {

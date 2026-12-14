@@ -33,9 +33,6 @@ final class NavMode {
 
     boolean siteTv() { return siteTv; }
 
-    /** The app holds back and replays OK only when it, not the site, drives the highlight. */
-    boolean appDrivesHighlight() { return mode == Mode.HIGHLIGHT && !siteTv; }
-
     Mode mode() { return mode; }
 
     void okDown(long now) {

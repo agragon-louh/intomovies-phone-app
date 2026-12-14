@@ -563,12 +563,11 @@ public class MainActivity extends Activity {
     }
 
     // ---- TV modes: highlight or pointer ---------------------------------------------------------
-    // Hold OK for 1 s (outside a fullscreen video) to switch. When the site's own TV mode is on, the
-    // site drives the highlight: arrows and OK go to the page untouched (a hold also presses the
-    // item under it, then the pointer comes on). Only for a page without the site's TV mode (the
-    // fallback, tvnav.js) is a short OK held back until it is released and then replayed, so a
-    // hold never presses the item. If such a page has nothing to highlight, the pointer comes on
-    // by itself (checked by asking the page, no bridge).
+    // Hold OK for 1 s (outside a fullscreen video) to switch. Arrows always go to the page
+    // untouched. In highlight mode a short OK is held back until it is released, then replayed to
+    // the page as a normal press (the site handles Enter as from a keyboard), so a hold never
+    // presses the item under it. If a page without the site's TV mode has nothing to highlight,
+    // the pointer comes on by itself (checked by asking the page, no bridge).
 
     private static final long POLL_MS = 1500;
     private int okCode;
@@ -590,7 +589,7 @@ public class MainActivity extends Activity {
     /** True if this OK key was used here; false lets it carry on to the pointer or the page. */
     private boolean handleOkKey(android.view.KeyEvent e) {
         boolean highlight = nav.mode() == NavMode.Mode.HIGHLIGHT;
-        boolean holdBack = nav.appDrivesHighlight();   // else the site gets the key straight away
+        boolean holdBack = highlight;   // kept until release, so a hold never presses the item
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) {
                 okCode = e.getKeyCode();
@@ -605,7 +604,6 @@ public class MainActivity extends Activity {
         NavMode.OkUp up = nav.okUp();
         if (up == NavMode.OkUp.HOLD_END) return true;
         if (!highlight) return false;                  // the pointer handles its own tap
-        if (!holdBack) return false;                   // the site already has the press
         if (up == NavMode.OkUp.TAP) {                  // replay the held-back press to the page
             long t = android.os.SystemClock.uptimeMillis();
             super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, okCode, 0));
