@@ -245,8 +245,10 @@
   });
 
   // After a page or view change (or when the focused item goes away) land on the first useful item.
+  // Paused whenever active is false (e.g. during fullscreen video or pointer mode) to avoid DOM layout work.
   var settleAt = 0;
-  setInterval(function () {
+  var watchId = null;
+  function watchTick() {
     if (!active) return;
     var changed = location.href !== lastHref;
     if (changed) { lastHref = location.href; settleAt = Date.now() + 500; if (doc.activeElement && doc.activeElement.blur) doc.activeElement.blur(); }
@@ -257,15 +259,20 @@
     }
     var c = current();
     if (c && !c.hasAttribute('data-im-hl')) c.setAttribute('data-im-hl', '1');
-  }, 400);
+  }
+  function startWatch() { if (watchId === null) watchId = setInterval(watchTick, 400); }
+  function stopWatch() { if (watchId !== null) { clearInterval(watchId); watchId = null; } }
+  startWatch();
 
   window.__imNav = {
     count: function () { return candidates().length; },
     setActive: function (on) {
       active = !!on;
       if (!active) {
+        stopWatch();
         rootEl().classList.remove('im-keys');
       } else {
+        startWatch();
         rootEl().classList.add('im-keys');
         if (!current()) { var f = firstUseful(); if (f) focusEl(f); }
       }

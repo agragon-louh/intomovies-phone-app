@@ -92,6 +92,7 @@ final class Updater {
     private final Handler ui;
     private final SharedPreferences prefs;
     private final FrameLayout root;
+    private final boolean isTv;
     private View banner;
     private TextView bannerText, closeButton;
     private Button updateButton;
@@ -100,11 +101,12 @@ final class Updater {
     private Update available;
     private AtomicBoolean stop = new AtomicBoolean();   // cancel switch of the running download
 
-    Updater(Activity act, FrameLayout root, Executor bg, Handler ui) {
+    Updater(Activity act, FrameLayout root, Executor bg, Handler ui, boolean isTv) {
         this.act = act;
         this.root = root;
         this.bg = bg;
         this.ui = ui;
+        this.isTv = isTv;
         prefs = act.getSharedPreferences("updates", Activity.MODE_PRIVATE);
         buildBanner();
         active = new WeakReference<>(this);
@@ -186,18 +188,20 @@ final class Updater {
         bg.setColor(0xF2262626);
         bg.setCornerRadius(12 * dp);
         bar.setBackground(bg);
-        bar.setElevation(6 * dp);
-        bar.setPadding((int) (16 * dp), (int) (4 * dp), (int) (4 * dp), (int) (4 * dp));
+        bar.setZ(12 * dp);
+        int vPad = (int) ((isTv ? 10 : 4) * dp);
+        bar.setPadding((int) ((isTv ? 20 : 16) * dp), vPad, (int) ((isTv ? 8 : 4) * dp), vPad);
         bar.setClickable(true);   // taps on the bar don't fall through to the page
 
         bannerText = new TextView(act);
         bannerText.setTextColor(Color.WHITE);
-        bannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 18 : 14);
         bar.addView(bannerText, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         updateButton = new Button(act, null, android.R.attr.borderlessButtonStyle);
         updateButton.setText("Update");
+        updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 16 : 14);
         updateButton.setTextColor(0xFF8AB4F8);
         updateButton.setOnClickListener(v -> onUpdateTapped());
         bar.addView(updateButton);
@@ -206,7 +210,7 @@ final class Updater {
         closeButton = new TextView(act);
         closeButton.setText("✕");
         closeButton.setTextColor(0xB3FFFFFF);
-        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 20 : 18);
         closeButton.setGravity(Gravity.CENTER);
         int tap = (int) (44 * dp);
         closeButton.setMinWidth(tap);
@@ -219,8 +223,9 @@ final class Updater {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        int m = (int) (8 * dp);
-        lp.setMargins(m, m, m, m);
+        int hMargin = (int) ((isTv ? 48 : 8) * dp);
+        int bMargin = (int) ((isTv ? 27 : 8) * dp);
+        lp.setMargins(hMargin, (int) (8 * dp), hMargin, bMargin);
         bar.setVisibility(View.GONE);
         root.addView(bar, lp);
         banner = bar;
@@ -253,7 +258,6 @@ final class Updater {
     private void refreshBanner() {
         boolean show = state != HIDDEN && !videoMode;
         banner.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) banner.bringToFront();
         if (show != bannerShown) {
             bannerShown = show;
             if (bannerListener != null) bannerListener.onBannerShown(show);

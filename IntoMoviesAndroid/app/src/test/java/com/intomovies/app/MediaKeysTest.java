@@ -21,6 +21,17 @@ public class MediaKeysTest {
         assertNull(MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_NEXT));
     }
 
+    @Test public void mapsHiddenPointerKeys() {
+        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_CENTER));
+        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_ENTER));
+        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_NUMPAD_ENTER));
+        assertEquals("toggle", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_BUTTON_A));
+        assertEquals("back", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_LEFT));
+        assertEquals("fwd", MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_RIGHT));
+        assertNull(MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_UP));
+        assertNull(MediaKeys.hiddenPointerCommandFor(KeyEvent.KEYCODE_DPAD_DOWN));
+    }
+
     @Test public void scriptCallsTheBridgeSafely() {
         assertEquals("window.__imMedia&&window.__imMedia('toggle')", MediaKeys.script("toggle"));
     }

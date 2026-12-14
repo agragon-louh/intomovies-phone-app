@@ -1,0 +1,453 @@
+package com.intomovies.app;
+
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.function.Consumer;
+
+/**
+ * Phone/tablet fullscreen touch controls: screen lock, brightness swipe (left half), volume
+ * swipe (right half), and the first-time swipe hint. Not created on Android TV.
+ *
+ * Uses fixed Z-layers so overlays never bury each other:
+ *   lockShield (4 dp) < swipeHint (6 dp) < levelBadge (8 dp) < lockButton (10 dp)
+ */
+final class FullscreenTouchUi {
+
+    private static final int SW_NONE = 0, SW_WAIT = 1, SW_BRIGHT = 2, SW_VOLUME = 3, SW_PASS = 4;
+    /** Under player.js's 450 ms hold, so a hold is never also a swipe. */
+    private static final long HOLD_CUTOFF_MS = 400;
+    private static final long TAP_MAX_MS = 300;
+    private static final String PREF_HINTS = "swipeHintShown";
+    private static final int HINT_TIMES = 3;
+
+    private final Activity act;
+    private final FrameLayout root;
+    private final Handler ui;
+    private final float dp;
+    private final int touchSlop;
+    private final AudioManager audio;
+
+    private final View lockShield;
+    private final ImageView lockButton;
+    private final TextView levelBadge;
+    private final View swipeHint;
+    private final FrameLayout leftHintHalf;
+
+    private boolean fullscreen;
+    private boolean locked;
+    private boolean unlockedThisPress;
+    private int cutoutLeft, cutoutTop;
+
+    private int swipe = SW_NONE;
+    private float downX, downY, startLevel;
+    private boolean movedBeyondSlop;
+    private int swipePointer;
+    private float videoBrightness = -1;
+    private boolean hintPending;
+
+    private final Runnable hideLock;
+    private final Runnable unlockNow;
+    private final Runnable hideBadge;
+    private final Runnable hideHintSlowly;
+    private final Runnable showSwipeHint;
+
+    FullscreenTouchUi(Activity act, FrameLayout root, Handler ui) {
+        this.act = act;
+        this.root = root;
+        this.ui = ui;
+        this.dp = act.getResources().getDisplayMetrics().density;
+        this.touchSlop = ViewConfiguration.get(act).getScaledTouchSlop();
+        this.audio = act.getSystemService(AudioManager.class);
+
+        lockShield = new View(act);
+        lockShield.setVisibility(View.GONE);
+        lockShield.setClickable(true);
+        lockShield.setZ(4 * dp);
+        lockShield.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_UP) showLockButton();
+            return true;
+        });
+        root.addView(lockShield, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        lockButton = new ImageView(act);
+        lockButton.setImageResource(R.drawable.ic_lock_open);
+        lockButton.setBackgroundResource(R.drawable.lock_bg);
+        int pad = (int) (12 * dp);
+        lockButton.setPadding(pad, pad, pad, pad);
+        lockButton.setContentDescription("Lock screen");
+        lockButton.setVisibility(View.GONE);
+        lockButton.setZ(10 * dp);
+        FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(
+                (int) (52 * dp), (int) (52 * dp), Gravity.START | Gravity.CENTER_VERTICAL);
+        lockLp.leftMargin = (int) (20 * dp);
+        root.addView(lockButton, lockLp);
+
+        hideLock = () -> lockButton.animate().alpha(0f).setDuration(200)
+                .withEndAction(() -> lockButton.setVisibility(View.GONE));
+        unlockNow = () -> {
+            unlockedThisPress = true;
+            setLocked(false);
+            lockButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            showLockButton();
+        };
+
+        lockButton.setOnTouchListener((v, e) -> {
+            switch (e.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    unlockedThisPress = false;
+                    ui.removeCallbacks(hideLock);
+                    lockButton.animate().cancel();
+                    lockButton.setAlpha(1f);
+                    lockButton.setVisibility(View.VISIBLE);
+                    if (locked) {
+                        lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(1000);
+                        ui.postDelayed(unlockNow, 1000);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    lockButton.animate().cancel();
+                    lockButton.setScaleX(1f);
+                    lockButton.setScaleY(1f);
+                    if (locked) {
+                        ui.removeCallbacks(unlockNow);
+                        if (e.getAction() == MotionEvent.ACTION_UP) {
+                            Toast.makeText(act, "Hold the lock to unlock", Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (e.getAction() == MotionEvent.ACTION_UP && !unlockedThisPress) {
+                        setLocked(true);
+                    }
+                    unlockedThisPress = false;
+                    showLockButton();
+                    return true;
+            }
+            return true;
+        });
+
+        levelBadge = new TextView(act);
+        levelBadge.setTextColor(Color.WHITE);
+        levelBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        levelBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        levelBadge.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(0x99000000);
+        badgeBg.setCornerRadius(28 * dp);
+        levelBadge.setBackground(badgeBg);
+        levelBadge.setPadding((int) (20 * dp), (int) (10 * dp), (int) (20 * dp), (int) (10 * dp));
+        levelBadge.setVisibility(View.GONE);
+        levelBadge.setZ(8 * dp);
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        badgeLp.topMargin = (int) (40 * dp);
+        root.addView(levelBadge, badgeLp);
+
+        hideBadge = () -> levelBadge.animate().alpha(0f).setDuration(200)
+                .withEndAction(() -> levelBadge.setVisibility(View.GONE));
+
+        LinearLayout hint = new LinearLayout(act);
+        hint.setOrientation(LinearLayout.HORIZONTAL);
+        hint.setZ(6 * dp);
+        leftHintHalf = hintHalf(R.drawable.ic_brightness, "Swipe up or down\nfor brightness");
+        leftHintHalf.setPadding((int) (16 * dp), 0, (int) (8 * dp), 0);
+        FrameLayout rightHintHalf = hintHalf(R.drawable.ic_volume, "Swipe up or down\nfor volume");
+        rightHintHalf.setPadding((int) (8 * dp), 0, (int) (16 * dp), 0);
+        hint.addView(leftHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        hint.addView(rightHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        hint.setVisibility(View.GONE);
+        root.addView(hint, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        swipeHint = hint;
+
+        hideHintSlowly = () -> swipeHint.animate().alpha(0f).setDuration(400)
+                .withEndAction(() -> swipeHint.setVisibility(View.GONE));
+
+        showSwipeHint = () -> {
+            hintPending = false;
+            if (!fullscreen || locked || swipe == SW_BRIGHT || swipe == SW_VOLUME
+                    || act.isInPictureInPictureMode()) return;
+            SharedPreferences p = act.getPreferences(Activity.MODE_PRIVATE);
+            int shown = p.getInt(PREF_HINTS, 0);
+            if (shown >= HINT_TIMES) return;
+            p.edit().putInt(PREF_HINTS, shown + 1).apply();
+            ui.removeCallbacks(hideLock);
+            lockButton.animate().cancel();
+            lockButton.setVisibility(View.GONE);
+            swipeHint.animate().cancel();
+            swipeHint.setAlpha(0f);
+            swipeHint.setVisibility(View.VISIBLE);
+            swipeHint.animate().alpha(1f).setDuration(250);
+            ui.postDelayed(hideHintSlowly, 4000);
+        };
+    }
+
+    private FrameLayout hintHalf(int iconRes, String text) {
+        TextView pill = new TextView(act);
+        pill.setText(text);
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        pill.setGravity(Gravity.CENTER);
+        pill.setLineSpacing(2 * dp, 1f);
+        pill.setCompoundDrawablesRelativeWithIntrinsicBounds(0, iconRes, 0, 0);
+        pill.setCompoundDrawablePadding((int) (8 * dp));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0x99000000);
+        bg.setCornerRadius(20 * dp);
+        pill.setBackground(bg);
+        pill.setPadding((int) (18 * dp), (int) (14 * dp), (int) (18 * dp), (int) (14 * dp));
+        FrameLayout half = new FrameLayout(act);
+        half.addView(pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        return half;
+    }
+
+    boolean isLocked() { return locked; }
+
+    void setCutoutInsets(int left, int top) {
+        if (cutoutLeft == left && cutoutTop == top) return;
+        cutoutLeft = left;
+        cutoutTop = top;
+        FrameLayout.LayoutParams lockLp = (FrameLayout.LayoutParams) lockButton.getLayoutParams();
+        lockLp.leftMargin = Math.max((int) (20 * dp), cutoutLeft + (int) (12 * dp));
+        lockButton.setLayoutParams(lockLp);
+
+        FrameLayout.LayoutParams badgeLp = (FrameLayout.LayoutParams) levelBadge.getLayoutParams();
+        badgeLp.topMargin = Math.max((int) (40 * dp), cutoutTop + (int) (16 * dp));
+        levelBadge.setLayoutParams(badgeLp);
+
+        leftHintHalf.setPadding(Math.max((int) (16 * dp), cutoutLeft + (int) (16 * dp)), 0, (int) (8 * dp), 0);
+    }
+
+    void onEnterFullscreen() {
+        fullscreen = true;
+        if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
+        hintPending = true;
+        ui.postDelayed(showSwipeHint, 800);
+    }
+
+    void onExitFullscreen() {
+        fullscreen = false;
+        setLocked(false);
+        lockButton.setVisibility(View.GONE);
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        endSwipe();
+        hideSwipeHint();
+    }
+
+    void onEnterPip() {
+        setLocked(false);
+        endSwipe();
+        hideSwipeHint();
+        ui.removeCallbacks(hideLock);
+        lockButton.animate().cancel();
+        lockButton.setVisibility(View.GONE);
+        levelBadge.setVisibility(View.GONE);
+    }
+
+    void showLockButton() {
+        if (!fullscreen) return;
+        lockButton.animate().cancel();
+        lockButton.setAlpha(1f);
+        lockButton.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideLock);
+        ui.postDelayed(hideLock, 3000);
+    }
+
+    private void setLocked(boolean on) {
+        locked = on;
+        lockButton.setImageResource(on ? R.drawable.ic_lock : R.drawable.ic_lock_open);
+        lockButton.setContentDescription(on ? "Screen locked. Hold to unlock" : "Lock screen");
+        lockShield.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) hideSwipeHint();
+    }
+
+    private void hideSwipeHint() {
+        ui.removeCallbacks(showSwipeHint);
+        ui.removeCallbacks(hideHintSlowly);
+        hintPending = false;
+        swipeHint.animate().cancel();
+        swipeHint.setVisibility(View.GONE);
+    }
+
+    /** Returns true if the touch was consumed here (active brightness/volume swipe). */
+    boolean handleTouch(MotionEvent e, boolean inPip, Consumer<MotionEvent> passToSuper) {
+        if (inPip) return false;
+        int action = e.getActionMasked();
+        if (swipe == SW_BRIGHT || swipe == SW_VOLUME) {
+            boolean ownFingerUp = action == MotionEvent.ACTION_POINTER_UP
+                    && e.getPointerId(e.getActionIndex()) == swipePointer;
+            if (action == MotionEvent.ACTION_MOVE) moveSwipe(e);
+            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || ownFingerUp) endSwipe();
+            return true;
+        }
+        if (fullscreen && !locked) {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    movedBeyondSlop = false;
+                    swipePointer = e.getPointerId(0);
+                    swipe = inSwipeZone(e) ? SW_WAIT : SW_PASS;
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    movedBeyondSlop = true;
+                    if (swipe == SW_WAIT) swipe = SW_PASS;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                    if (dx > touchSlop || dy > touchSlop) movedBeyondSlop = true;
+                    if (swipe == SW_WAIT && e.getEventTime() - e.getDownTime() > HOLD_CUTOFF_MS) {
+                        swipe = SW_PASS;
+                    }
+                    if (swipe == SW_WAIT) {
+                        if (dy > touchSlop && dy > 2 * dx) { beginSwipe(e, passToSuper); return true; }
+                        if (dx > touchSlop) swipe = SW_PASS;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    swipe = SW_NONE;
+                    int h = root.getHeight();
+                    if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
+                            && downY >= h * 0.15f && downY <= h * 0.85f) {
+                        ui.post(this::showLockButton);
+                    }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    swipe = SW_NONE;
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private boolean inSwipeZone(MotionEvent e) {
+        int h = root.getHeight();
+        float y = e.getY();
+        if (y < h * 0.12f || y > h * 0.85f) return false;
+        if (lockButton.getVisibility() == View.VISIBLE) {
+            Rect r = new Rect();
+            lockButton.getHitRect(r);
+            int grow = (int) (16 * dp);
+            r.inset(-grow, -grow);
+            if (r.contains((int) e.getX(), (int) y)) return false;
+        }
+        return true;
+    }
+
+    private void beginSwipe(MotionEvent e, Consumer<MotionEvent> passToSuper) {
+        boolean left = downX < root.getWidth() / 2f;
+        swipe = left ? SW_BRIGHT : SW_VOLUME;
+        if (hintPending || swipeHint.getVisibility() == View.VISIBLE) {
+            act.getPreferences(Activity.MODE_PRIVATE).edit().putInt(PREF_HINTS, HINT_TIMES).apply();
+        }
+        hideSwipeHint();
+        if (left) {
+            float b = act.getWindow().getAttributes().screenBrightness;
+            startLevel = b >= 0 ? b : systemBrightness();
+        } else if (audio != null) {
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            startLevel = max > 0 ? audio.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max : 0;
+        } else {
+            startLevel = 0.5f;
+        }
+        downY = swipeY(e);
+        MotionEvent cancel = MotionEvent.obtain(e);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        passToSuper.accept(cancel);
+        cancel.recycle();
+        moveSwipe(e);
+    }
+
+    private float swipeY(MotionEvent e) {
+        int i = e.findPointerIndex(swipePointer);
+        return i >= 0 ? e.getY(i) : downY;
+    }
+
+    private void moveSwipe(MotionEvent e) {
+        float level = startLevel + (downY - swipeY(e)) / (root.getHeight() * 0.75f);
+        level = Math.max(0f, Math.min(1f, level));
+        if (swipe == SW_BRIGHT) {
+            level = Math.max(0.01f, level);
+            videoBrightness = level;
+            setWindowBrightness(level);
+            showBadge(R.drawable.ic_brightness, Math.round(level * 100) + "%");
+        } else if (audio != null) {
+            int stream = AudioManager.STREAM_MUSIC;
+            int max = audio.getStreamMaxVolume(stream);
+            int v = Math.round(level * max);
+            try {
+                if (v != audio.getStreamVolume(stream)) audio.setStreamVolume(stream, v, 0);
+            } catch (SecurityException ignored) { }
+            int pct = max > 0 ? Math.round(100f * audio.getStreamVolume(stream) / max) : 0;
+            showBadge(pct == 0 ? R.drawable.ic_volume_off : R.drawable.ic_volume, pct + "%");
+        }
+    }
+
+    private void endSwipe() {
+        swipe = SW_NONE;
+        if (levelBadge.getVisibility() == View.VISIBLE) {
+            ui.removeCallbacks(hideBadge);
+            ui.postDelayed(hideBadge, 600);
+        }
+    }
+
+    private void showBadge(int iconRes, String text) {
+        ui.removeCallbacks(hideBadge);
+        levelBadge.animate().cancel();
+        levelBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0);
+        levelBadge.setCompoundDrawablePadding((int) (8 * dp));
+        levelBadge.setText(text);
+        levelBadge.setAlpha(1f);
+        levelBadge.setVisibility(View.VISIBLE);
+    }
+
+    /** Normalizes system brightness settings across 0–255, 0–1023, and 0–4095 scales. */
+    static float normalizeBrightness(int raw, int maxSetting, boolean autoMode) {
+        int max = maxSetting > 0 ? maxSetting : (raw <= 255 ? 255 : raw <= 1023 ? 1023 : 4095);
+        if (raw <= 0 || (autoMode && raw > max)) return 0.5f;
+        return Math.max(0.01f, Math.min(1f, raw / (float) max));
+    }
+
+    private float systemBrightness() {
+        try {
+            int raw = Settings.System.getInt(act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+            int mode = Settings.System.getInt(act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            int max = 0;
+            int id = act.getResources().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
+            if (id != 0) max = act.getResources().getInteger(id);
+            return normalizeBrightness(raw, max, mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+        } catch (Exception e) {
+            return 0.5f;
+        }
+    }
+
+    private void setWindowBrightness(float level) {
+        WindowManager.LayoutParams lp = act.getWindow().getAttributes();
+        lp.screenBrightness = level;
+        act.getWindow().setAttributes(lp);
+    }
+}

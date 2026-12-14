@@ -34,6 +34,9 @@ final class TvCursor {
     private View pressTarget;               // OK is held down on this view
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
+    private int scrollGen;                  // bumped on hide/cancel to abort pending edgeScroll steps
+    private float dragLastX, dragLastY;
+    private long dragDownTime;
     private boolean videoMode;              // a fullscreen video is up: hide when idle
     private IdleHide idle;
     private final Runnable idleCheck = this::idleCheck;
@@ -56,6 +59,7 @@ final class TvCursor {
         g.setStroke((int) (2 * dp), 0xFF000000);
         dot.setBackground(g);
         dot.setVisibility(View.GONE);
+        dot.setZ(24 * dp);
         root.addView(dot, new FrameLayout.LayoutParams(size, size));
     }
 
@@ -71,7 +75,6 @@ final class TvCursor {
         if (x < 0) { x = root.getWidth() / 2f; y = root.getHeight() / 2f; }
         clampAndPlace();
         dot.setVisibility(View.VISIBLE);
-        dot.bringToFront();
         armIdle();
     }
 
@@ -98,12 +101,10 @@ final class TvCursor {
 
     void hide() {
         ui.removeCallbacks(idleCheck);
+        cancelScroll();
         cancelPress();
         dot.setVisibility(View.GONE);
     }
-
-    /** Keep the pointer above views added later (fullscreen video, overlays). */
-    void bringToFront() { if (isShown()) dot.bringToFront(); }
 
     /** Returns true if the key was used. */
     boolean onKey(KeyEvent e) {
@@ -151,9 +152,6 @@ final class TvCursor {
                 break;
         }
         clampAndPlace();
-        // A move only changes translation. bringToFront re-lays-out the whole screen, so it
-        // runs only when something was added above the dot since (banner, overlay), not per step.
-        if (root.getChildAt(root.getChildCount() - 1) != dot) dot.bringToFront();
         if (pressTarget != null) send(pressTarget, pressDownTime, MotionEvent.ACTION_MOVE, x, y);
     }
 
@@ -177,22 +175,40 @@ final class TvCursor {
         View t = target.get();
         if (t == null) return;
         dragging = true;
+        int myGen = ++scrollGen;
         float w = root.getWidth(), h = root.getHeight();
         float sx = fdx == 0 ? x : (fdx < 0 ? w * 0.75f : w * 0.25f);
         float sy = fdy == 0 ? y : (fdy < 0 ? h * 0.7f : h * 0.3f);
         float dist = (fdx != 0 ? w : h) * 0.35f;
         long down = SystemClock.uptimeMillis();
+        dragDownTime = down;
+        dragLastX = sx;
+        dragLastY = sy;
         send(t, down, MotionEvent.ACTION_DOWN, sx, sy);
         int steps = 8;
         for (int i = 1; i <= steps; i++) {
             float f = i / (float) steps;
-            ui.postDelayed(() -> send(t, down, MotionEvent.ACTION_MOVE,
-                    sx + fdx * dist * f, sy + fdy * dist * f), i * 25L);
+            ui.postDelayed(() -> {
+                if (myGen != scrollGen) return;
+                dragLastX = sx + fdx * dist * f;
+                dragLastY = sy + fdy * dist * f;
+                send(t, down, MotionEvent.ACTION_MOVE, dragLastX, dragLastY);
+            }, i * 25L);
         }
         ui.postDelayed(() -> {
+            if (myGen != scrollGen) return;
             send(t, down, MotionEvent.ACTION_UP, sx + fdx * dist, sy + fdy * dist);
             dragging = false;
         }, steps * 25L + 80);
+    }
+
+    private void cancelScroll() {
+        scrollGen++;
+        if (dragging) {
+            View t = target.get();
+            if (t != null) send(t, dragDownTime, MotionEvent.ACTION_CANCEL, dragLastX, dragLastY);
+            dragging = false;
+        }
     }
 
     /** One tap in the middle of the screen (starts a player the highlight just put fullscreen). */
@@ -210,17 +226,23 @@ final class TvCursor {
         if (t == null || dragging) return;
         pressTarget = t;
         pressDownTime = SystemClock.uptimeMillis();
+        dot.setScaleX(0.75f);
+        dot.setScaleY(0.75f);
         send(t, pressDownTime, MotionEvent.ACTION_DOWN, x, y);
     }
 
     private void release() {
         if (pressTarget == null) return;
+        dot.setScaleX(1f);
+        dot.setScaleY(1f);
         send(pressTarget, pressDownTime, MotionEvent.ACTION_UP, x, y);
         pressTarget = null;
     }
 
     private void cancelPress() {
         if (pressTarget == null) return;
+        dot.setScaleX(1f);
+        dot.setScaleY(1f);
         send(pressTarget, pressDownTime, MotionEvent.ACTION_CANCEL, x, y);
         pressTarget = null;
     }
