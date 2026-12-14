@@ -1,5 +1,6 @@
 package com.intomovies.app;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -103,8 +104,9 @@ final class FullscreenTouchUi {
         lockButton.setContentDescription("Lock screen");
         lockButton.setVisibility(View.GONE);
         lockButton.setZ(10 * dp);
+        @SuppressLint("RtlHardcoded")
         FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(
-                (int) (52 * dp), (int) (52 * dp), Gravity.START | Gravity.CENTER_VERTICAL);
+                (int) (52 * dp), (int) (52 * dp), Gravity.LEFT | Gravity.CENTER_VERTICAL);
         lockLp.leftMargin = (int) (20 * dp);
         root.addView(lockButton, lockLp);
 
@@ -173,6 +175,7 @@ final class FullscreenTouchUi {
 
         LinearLayout hint = new LinearLayout(act);
         hint.setOrientation(LinearLayout.HORIZONTAL);
+        hint.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         hint.setZ(6 * dp);
         leftHintHalf = hintHalf(R.drawable.ic_brightness, "Swipe up or down\nfor brightness");
         leftHintHalf.setPadding((int) (16 * dp), 0, (int) (8 * dp), 0);
