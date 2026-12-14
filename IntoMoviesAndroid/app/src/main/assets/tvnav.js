@@ -58,9 +58,8 @@
 
   var style = doc.createElement('style');
   style.textContent =
-    'html.im-keys :focus{outline:4px solid #fff !important;outline-offset:3px !important;' +
-    'box-shadow:0 0 0 8px rgba(0,0,0,.65) !important;z-index:2147483000;}' +
-    'html.im-keys :focus:not(:focus-visible){outline:4px solid #fff !important;}';
+    'html.im-keys [data-im-hl]:focus{outline:4px solid #fff !important;outline-offset:3px !important;' +
+    'box-shadow:0 0 0 8px rgba(0,0,0,.65) !important;z-index:2147483000;}';
   function addStyle() { (doc.head || doc.documentElement).appendChild(style); }
   if (doc.head) addStyle(); else doc.addEventListener('DOMContentLoaded', addStyle);
 
@@ -127,6 +126,7 @@
     var el = e.target;
     if (el && el.removeAttribute) {
       el.removeAttribute('data-im-armed');
+      el.removeAttribute('data-im-hl');
       if (el.hasAttribute('data-im-nokb')) {   // a later mouse or pointer click may open the keyboard
         el.removeAttribute('data-im-nokb');
         el.removeAttribute('inputmode');
@@ -134,8 +134,13 @@
     }
   }, true);
 
+  // The frame shows only on items the highlight can stop on (data-im-hl), never on something
+  // the site focused by itself, such as a film's title.
+  function isStop(el) { return el.matches(SELECTOR); }
+
   function focusEl(el) {
     markNoKeyboard(el);
+    el.setAttribute('data-im-hl', '1');
     el.focus({ preventScroll: true });
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
     catch (e) { el.scrollIntoView(true); }
@@ -143,7 +148,7 @@
 
   function current() {
     var a = doc.activeElement;
-    return a && a !== doc.body && a !== rootEl() && doc.contains(a) && isUsable(a) ? a : null;
+    return a && a !== doc.body && a !== rootEl() && doc.contains(a) && isStop(a) && isUsable(a) ? a : null;
   }
 
   function firstUseful() {
@@ -163,6 +168,7 @@
   function move(dir) {
     var cur = current();
     if (!cur) { var f = firstUseful(); if (f) focusEl(f); return; }
+    cur.setAttribute('data-im-hl', '1');   // it was focused by the site: show the frame now
     var list = candidates();
     var rects = list.map(rectOf);
     var i = pickNext(rectOf(cur), rects, dir);
@@ -215,6 +221,8 @@
       var f = firstUseful();
       if (f && !(current())) { rootEl().classList.add('im-keys'); focusEl(f); }
     }
+    var c = current();
+    if (c && !c.hasAttribute('data-im-hl')) c.setAttribute('data-im-hl', '1');
   }, 400);
 
   window.__imNav = {
