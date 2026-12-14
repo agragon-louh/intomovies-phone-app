@@ -133,6 +133,9 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest req,
                                         android.webkit.WebResourceError err) {
                 if (!req.isForMainFrame()) return;   // a broken image or ad doesn't count
+                // A load cancelled by a newer one (a quick second tap, a refresh) isn't a failure.
+                CharSequence why = err.getDescription();
+                if (why != null && why.toString().contains("ERR_ABORTED")) return;
                 loadFailed = true;
                 failedUrl = req.getUrl().toString();
                 showError();
@@ -157,6 +160,7 @@ public class MainActivity extends Activity {
                 lockButton.bringToFront();
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (videoBrightness >= 0) setWindowBrightness(videoBrightness);
+                hintPending = true;
                 ui.postDelayed(showSwipeHint, 800);   // after the turn to landscape
                 setSystemBarsHidden(true);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -259,7 +263,9 @@ public class MainActivity extends Activity {
                 case android.view.MotionEvent.ACTION_DOWN:
                     unlockedThisPress = false;
                     ui.removeCallbacks(hideLock);
+                    lockButton.animate().cancel();      // stop a fade-out that would hide it mid-press
                     lockButton.setAlpha(1f);
+                    lockButton.setVisibility(View.VISIBLE);
                     if (locked) {
                         lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(1000);
                         ui.postDelayed(unlockNow, 1000);
@@ -313,8 +319,11 @@ public class MainActivity extends Activity {
     public boolean dispatchTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
         if (swipe == SW_BRIGHT || swipe == SW_VOLUME) {          // mid-swipe: the player sees nothing
+            boolean ownFingerUp = action == MotionEvent.ACTION_POINTER_UP
+                    && e.getPointerId(e.getActionIndex()) == swipePointer;
             if (action == MotionEvent.ACTION_MOVE) moveSwipe(e);
-            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endSwipe();
+            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || ownFingerUp) endSwipe();
             return true;
         }
         if (fullscreenView != null && !locked) {
@@ -322,12 +331,18 @@ public class MainActivity extends Activity {
                 case MotionEvent.ACTION_DOWN:
                     downX = e.getX();
                     downY = e.getY();
+                    swipePointer = e.getPointerId(0);
                     swipe = inSwipeZone(e) ? SW_WAIT : SW_PASS;
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     if (swipe == SW_WAIT) swipe = SW_PASS;           // two fingers: leave it to the player
                     break;
                 case MotionEvent.ACTION_MOVE:
+                    // A finger that stayed put this long is a hold (2x / rewind in player.js),
+                    // even if it drifts afterwards: leave it to the player.
+                    if (swipe == SW_WAIT && e.getEventTime() - e.getDownTime() > HOLD_CUTOFF_MS) {
+                        swipe = SW_PASS;
+                    }
                     if (swipe == SW_WAIT) {
                         float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
                         if (dy > touchSlop && dy > 2 * dx) { beginSwipe(e); return true; }
@@ -353,7 +368,10 @@ public class MainActivity extends Activity {
 
     private static final int SW_NONE = 0, SW_WAIT = 1, SW_BRIGHT = 2, SW_VOLUME = 3, SW_PASS = 4;
     private int swipe = SW_NONE;
+    /** Under player.js's 450 ms hold, so a hold is never also a swipe. */
+    private static final long HOLD_CUTOFF_MS = 400;
     private float downX, downY, startLevel;
+    private int swipePointer;               // the finger that started the swipe
     private float videoBrightness = -1;
     private int touchSlop;
     private android.media.AudioManager audio;
@@ -421,7 +439,10 @@ public class MainActivity extends Activity {
     private final Runnable hideHintSlowly = () -> swipeHint.animate().alpha(0f).setDuration(400)
             .withEndAction(() -> swipeHint.setVisibility(View.GONE));
 
+    private boolean hintPending;            // showSwipeHint is posted but hasn't run yet
+
     private final Runnable showSwipeHint = () -> {
+        hintPending = false;
         if (fullscreenView == null || locked || swipe == SW_BRIGHT || swipe == SW_VOLUME) return;
         android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
         int shown = p.getInt(PREF_HINTS, 0);
@@ -439,6 +460,7 @@ public class MainActivity extends Activity {
     private void hideSwipeHint() {
         ui.removeCallbacks(showSwipeHint);
         ui.removeCallbacks(hideHintSlowly);
+        hintPending = false;
         if (swipeHint == null) return;
         swipeHint.animate().cancel();
         swipeHint.setVisibility(View.GONE);
@@ -461,10 +483,11 @@ public class MainActivity extends Activity {
     private void beginSwipe(MotionEvent e) {
         boolean left = downX < root.getWidth() / 2f;
         swipe = left ? SW_BRIGHT : SW_VOLUME;
-        if (swipeHint != null && swipeHint.getVisibility() == View.VISIBLE) {
-            hideSwipeHint();
-            getPreferences(MODE_PRIVATE).edit().putInt(PREF_HINTS, HINT_TIMES).apply(); // they've got it
+        // Swiped while the hint was up or about to come up: they've found it, so no more hints.
+        if (hintPending || (swipeHint != null && swipeHint.getVisibility() == View.VISIBLE)) {
+            getPreferences(MODE_PRIVATE).edit().putInt(PREF_HINTS, HINT_TIMES).apply();
         }
+        hideSwipeHint();
         if (left) {
             float b = getWindow().getAttributes().screenBrightness;
             startLevel = b >= 0 ? b : systemBrightness();
@@ -473,7 +496,7 @@ public class MainActivity extends Activity {
             startLevel = max > 0
                     ? audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) max : 0;
         }
-        downY = e.getY();   // count from here, so passing the slop doesn't make the level jump
+        downY = swipeY(e);  // count from here, so passing the slop doesn't make the level jump
         // The player already saw the start of this touch: cancel it there, so it isn't a tap or a hold.
         MotionEvent cancel = MotionEvent.obtain(e);
         cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -482,9 +505,15 @@ public class MainActivity extends Activity {
         moveSwipe(e);
     }
 
+    /** Y of the finger that started the swipe, even if other fingers came and went. */
+    private float swipeY(MotionEvent e) {
+        int i = e.findPointerIndex(swipePointer);
+        return i >= 0 ? e.getY(i) : downY;
+    }
+
     private void moveSwipe(MotionEvent e) {
         // Three quarters of the screen height goes from 0 to 100 %.
-        float level = startLevel + (downY - e.getY()) / (root.getHeight() * 0.75f);
+        float level = startLevel + (downY - swipeY(e)) / (root.getHeight() * 0.75f);
         level = Math.max(0f, Math.min(1f, level));
         if (swipe == SW_BRIGHT) {
             level = Math.max(0.01f, level);               // 0 can switch some screens fully off
@@ -614,19 +643,42 @@ public class MainActivity extends Activity {
         android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
         if (cm == null) return true;
         android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
-        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        // VALIDATED: Android has checked the internet really works (not a captive portal or dead Wi-Fi).
+        return caps != null
+                && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
     }
+
+    /** True once the current network has been confirmed working; main thread only. */
+    private boolean netValidated;
+
+    private final Runnable autoRetry = () -> {
+        if (errorView.getVisibility() == View.VISIBLE && retryButton.isEnabled()) retry();
+    };
 
     private void watchNetwork() {
         android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
         if (cm == null) return;
+        netValidated = isOnline();
+        // Retry only when the connection *becomes* working, so a site that's down isn't retried
+        // over and over each time the signal strength changes.
         netCallback = new android.net.ConnectivityManager.NetworkCallback() {
             @Override
-            public void onAvailable(android.net.Network network) {
-                // Give DNS a moment, then retry if the error screen is up.
-                ui.postDelayed(() -> {
-                    if (errorView.getVisibility() == View.VISIBLE && retryButton.isEnabled()) retry();
-                }, 1000);
+            public void onCapabilitiesChanged(android.net.Network network,
+                                              android.net.NetworkCapabilities caps) {
+                boolean ok = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                ui.post(() -> {
+                    if (ok && !netValidated) {
+                        ui.removeCallbacks(autoRetry);
+                        ui.postDelayed(autoRetry, 500);
+                    }
+                    netValidated = ok;
+                });
+            }
+
+            @Override
+            public void onLost(android.net.Network network) {
+                ui.post(() -> netValidated = false);
             }
         };
         try { cm.registerDefaultNetworkCallback(netCallback); }
