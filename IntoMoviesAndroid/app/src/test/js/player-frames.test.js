@@ -23,7 +23,7 @@ function el(tag, extra = {}) {
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false) {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example') {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -72,7 +72,7 @@ function make(tv = true, parent, phoneSearch = false) {
     t = end;
   }
   vm.runInNewContext(src, {
-    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : 'player.example'},
+    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
@@ -295,6 +295,30 @@ test('TV clock, captions and transport stay with the same front video between pr
   m.advance(500);
   assert.ok(labels(box).includes('1:15'));
   assert.equal(behind.currentTime,600);
+});
+
+test('a hidden server cannot keep the picker hidden while the visible film is paused', () => {
+  const m = make(true, null, false, 'embedwave.cc');
+  let visible = 0;
+  const servers = [0,1].map(i => el('iframe', {contentWindow:{},checkVisibility:()=>visible===i}));
+  m.nodes.push(...servers);
+  const playing = (i,value) => m.window.emit('message',{source:servers[i].contentWindow,data:{imPlaying:value}});
+  const hidden = () => m.document.documentElement.classList.contains('im-playing');
+  playing(0,true);
+  assert.equal(hidden(),true);
+  playing(1,true);
+  playing(0,false);
+  assert.equal(hidden(),false);
+  playing(1,true);
+  assert.equal(hidden(),false);
+  visible = 1;
+  m.window.__imTvKey('wake');
+  assert.equal(hidden(),true);
+  playing(0,false);
+  assert.equal(hidden(),true);
+  visible = 0;
+  m.window.__imTvKey('wake');
+  assert.equal(hidden(),false);
 });
 
 test('Back follows the visible child even if its open controls were temporarily hidden', () => {

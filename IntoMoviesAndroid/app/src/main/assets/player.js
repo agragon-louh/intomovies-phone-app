@@ -388,7 +388,7 @@
       sr.appendChild(sh);
     }
     sr.addEventListener('play', onMediaPlayEvent, true);
-    sr.addEventListener('playing', onMediaPlayingEvent, true);
+    sr.addEventListener('playing', onMediaPlayEvent, true);
     sr.addEventListener('pause', onMediaPauseEvent, true);
     sr.addEventListener('ended', onMediaEndedEvent, true);
     if (TV && host !== 'intomovies.vercel.app') {
@@ -631,7 +631,8 @@
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
-  let childOsdOpen = false, playingChildSource = null, lastReportedOsdOpen = false;
+  let childOsdOpen = false, lastReportedOsdOpen = false;
+  const playingChildren = new WeakSet();
   let openChildren = new WeakSet();
 
   // A player hidden during a server change does not resend its open state on return.
@@ -1029,7 +1030,7 @@
 
   function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
     // Validate child windows against the same snapshot used for video selection and relay.
-    pruneChildSources(media);
+    syncPlaying(active);
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     syncChildOsd(active);
     const v = active && active.tagName === 'VIDEO' ? active : null;
@@ -1126,20 +1127,22 @@
       embUiScheduled = true;
       requestAnimationFrame(() => {
         embUiScheduled = false;
-        pruneChildSources();
+        syncPlaying();
         syncEmbedWaveUi();
-        if (!isPlaying) activeVideo();
       });
     };
     const startEmbWatch = () => {
       syncEmbedWaveUi();
       if (document.body) {
-        new MutationObserver(scheduleEmbUi).observe(document.body, { childList: true, subtree: true });
+        new MutationObserver(scheduleEmbUi).observe(document.body, {
+          childList: true, subtree: true, attributeFilter: ['style', 'class', 'hidden']
+        });
       }
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startEmbWatch);
     else startEmbWatch();
     window.addEventListener('load', syncEmbedWaveUi);
+    window.addEventListener('resize', scheduleEmbUi);
   }
 
   function setFullscreen(on) {
@@ -1207,10 +1210,18 @@
   window.__imMedia = mediaCommand;
 
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
+  function activePlaying(active = largestPlayerMedia(queryAllDeep('video, iframe'), true)) {
+    if (!active) return false;
+    return active.tagName === 'IFRAME' ? playingChildren.has(active.contentWindow)
+      : !active.paused && !active.ended;
+  }
+  function syncPlaying(active) {
+    const playing = activePlaying(active);
+    if (playing !== isPlaying) notifyPlaying(playing);
+  }
   function notifyPlaying(playing) {
+    isPlaying = !!playing;
     if (host === 'embedwave.cc') {
-      isPlaying = !!playing;
-      if (document.documentElement) document.documentElement.classList.toggle('im-playing', isPlaying);
       syncEmbedWaveUi();
     }
     if (window.parent && window.parent !== window) {
@@ -1218,25 +1229,22 @@
     }
   }
   function onMediaPlayEvent(e) {
-    if (e.target && e.target.tagName === 'VIDEO') notifyPlaying(true);
-  }
-  function onMediaPlayingEvent(e) {
-    if (e.target && e.target.tagName === 'VIDEO') notifyPlaying(true);
+    if (e.target && e.target.tagName === 'VIDEO') syncPlaying();
   }
   function onMediaPauseEvent(e) {
     if (e.target && e.target.tagName === 'VIDEO' && !e.target.seeking) {
-      notifyPlaying(false);
+      syncPlaying();
       checkPromptSoon();
     }
   }
   function onMediaEndedEvent(e) {
     if (e.target && e.target.tagName === 'VIDEO') {
-      notifyPlaying(false);
+      syncPlaying();
       checkPromptSoon();
     }
   }
   document.addEventListener('play', onMediaPlayEvent, true);
-  document.addEventListener('playing', onMediaPlayingEvent, true);
+  document.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
   document.addEventListener('ended', onMediaEndedEvent, true);
   document.addEventListener('fullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
@@ -1246,16 +1254,17 @@
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
     const queryFs = () => {
-      pruneChildSources();
-      const v = activeVideo();
-      const playing = !!(isPlaying || (v && !v.paused && !v.ended));
+      isPlaying = activePlaying();
+      syncEmbedWaveUi();
       const osdOpen = !!(osdState.visible || childOsdOpen);
       try {
-        window.parent.postMessage({ imFsQuery: true, imPlaying: playing, imOsdOpen: osdOpen }, '*');
+        window.parent.postMessage({ imFsQuery: true, imPlaying: isPlaying, imOsdOpen: osdOpen }, '*');
       } catch (e) {}
     };
     queryFs();
     window.addEventListener('load', queryFs);
+    // A retained player can become visible again without another play event.
+    if (host !== 'embedwave.cc') window.addEventListener('resize', () => syncPlaying());
     window.addEventListener('pagehide', () => { notifyOsdOpen(false); notifyPlaying(false); });
     setTimeout(queryFs, 500);
     setTimeout(queryFs, 1500);
@@ -1264,16 +1273,6 @@
 
   function isFromChild(source, frames = queryAllDeep('iframe'), controlsOnly = false) {
     return !!childFrame(source, frames, controlsOnly, document.fullscreenElement || document.webkitFullscreenElement);
-  }
-
-  function pruneChildSources(frames) {
-    if (isPlaying && playingChildSource && !isFromChild(playingChildSource, frames)) {
-      isPlaying = false;
-      playingChildSource = null;
-      if (document.documentElement) document.documentElement.classList.remove('im-playing');
-      syncEmbedWaveUi();
-      notifyPlaying(false);
-    }
   }
 
   window.addEventListener('message', e => {
@@ -1290,31 +1289,24 @@
       }
       return;
     }
-    const media = typeof e.data.imOsdOpen === 'boolean' ? queryAllDeep('video, iframe') : undefined;
+    const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean';
+    const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
+      const active = reportsState ? largestPlayerMedia(media, true) : null;
       if (e.data.imFsQuery === true) {
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
       if (typeof e.data.imPlaying === 'boolean') {
-        if (e.data.imPlaying) {
-          isPlaying = true;
-          playingChildSource = e.source;
-        } else if (!playingChildSource || playingChildSource === e.source || !isFromChild(playingChildSource)) {
-          isPlaying = false;
-          playingChildSource = null;
-        }
-        if (document.documentElement) {
-          document.documentElement.classList.toggle('im-playing', isPlaying);
-        }
-        syncEmbedWaveUi();
-        notifyPlaying(isPlaying);
+        if (e.data.imPlaying) playingChildren.add(e.source);
+        else playingChildren.delete(e.source);
+        syncPlaying(active);
         if (!isPlaying) checkPromptSoon();
       }
       if (typeof e.data.imOsdOpen === 'boolean') {
         if (e.data.imOsdOpen) openChildren.add(e.source);
         else openChildren.delete(e.source);
-        syncChildOsd(largestPlayerMedia(media, true));
+        syncChildOsd(active);
       }
       if (e.data.imExitFs === true) {
         requestExitFullscreen();
