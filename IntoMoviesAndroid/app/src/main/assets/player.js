@@ -446,8 +446,9 @@
     return best;
   }
 
-  function biggestVideo(vids = queryAllDeep('video')) {
-    return largestPlayerMedia(vids, false);
+  function activeVideo() {
+    const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+    return active && active.tagName === 'VIDEO' ? active : null;
   }
 
   // Stop long-press text selection / "Copy" menus inside player frames.
@@ -549,7 +550,7 @@
       if (isInteractiveTarget(e)) { cancelGesture(); return; }
       const path = e.composedPath ? e.composedPath() : [e.target];
       const touched = path.find(el => el && el.tagName === 'VIDEO');
-      video = touched ? biggestVideo([touched]) : biggestVideo();
+      video = touched ? largestPlayerMedia([touched], false) : activeVideo();
       if (!video) return;
       const t = e.touches[0], r = video.getBoundingClientRect();
       if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) {
@@ -1012,13 +1013,13 @@
       osdHideTimer = setTimeout(() => {
         osdHideTimer = null;
         osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
-        renderOsd(biggestVideo());
+        renderOsd(null);
       }, OSD_HIDE_MS);
     }
     if (!osdTickTimer) {
       osdTickTimer = setInterval(() => {
-        const vid = biggestVideo();
         if (osdState.visible) {
+          const vid = activeVideo();
           if (!vid) osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
           renderOsd(vid, true);
         }
@@ -1127,7 +1128,7 @@
         embUiScheduled = false;
         pruneChildSources();
         syncEmbedWaveUi();
-        if (!isPlaying) biggestVideo();
+        if (!isPlaying) activeVideo();
       });
     };
     const startEmbWatch = () => {
@@ -1239,13 +1240,13 @@
   document.addEventListener('ended', onMediaEndedEvent, true);
   document.addEventListener('fullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
   document.addEventListener('webkitfullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
-  window.addEventListener('load', () => { biggestVideo(); syncPromptObserver(); syncPromptHighlight(); });
+  window.addEventListener('load', () => { activeVideo(); syncPromptObserver(); syncPromptHighlight(); });
 
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
     const queryFs = () => {
       pruneChildSources();
-      const v = biggestVideo();
+      const v = activeVideo();
       const playing = !!(isPlaying || (v && !v.paused && !v.ended));
       const osdOpen = !!(osdState.visible || childOsdOpen);
       try {

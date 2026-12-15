@@ -239,6 +239,28 @@ test('TV keys follow one visible frame through translations, clipping and stacki
   assert.deepEqual(sent, [['b','ok'],['b','media_play'],['b','media_fwd'],['a','media_pause']]);
 });
 
+test('TV clock, captions and transport stay with the same front video between presses', () => {
+  const m = make(), box = el('section');
+  const behind = box.appendChild(m.video()), film = box.appendChild(m.video());
+  m.document.fullscreenElement = box;
+  m.nodes.push(behind,film);
+  behind.currentTime = 600;
+  behind.textTracks = [{label:'French',mode:'showing'}];
+  film.textTracks = [{label:'English',mode:'showing'}];
+  film.getBoundingClientRect = () => ({left:100,top:30,right:1820,bottom:1050});
+  m.document.elementsFromPoint = () => [film,behind,box];
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)];
+  m.window.__imTvKey('ok');
+  assert.ok(labels(box).includes('1:00'));
+  m.advance(1000);
+  assert.ok(labels(box).includes('1:00'));
+  assert.ok(labels(box).includes('CC: English'));
+  m.window.__imTvKey('media_fwd');
+  m.advance(500);
+  assert.ok(labels(box).includes('1:15'));
+  assert.equal(behind.currentTime,600);
+});
+
 test('Back follows the visible child even if its open controls were temporarily hidden', () => {
   const m = make(), box = el('section'), sent = [];
   const source = {postMessage(data){ if (data.imTvKey) sent.push(data.imTvKey); }};
