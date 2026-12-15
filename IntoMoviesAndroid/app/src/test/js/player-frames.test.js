@@ -248,6 +248,23 @@ test('TV subtitle selection, Back, Off and transport keys', () => {
   assert.deepEqual([v.paused,v.currentTime],[false,75]);
 });
 
+test('TV controls stay above a fullscreen video without popovers and release the dialog on Back', () => {
+  const m = make(), v = m.video();
+  const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+  m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+  m.document.fullscreenElement = v;
+  m.document.elementsFromPoint = () => dialog.open ? [dialog] : [v];
+  m.nodes.push(v);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  m.advance(1100);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.children[0].style.display, 'block');
+  assert.equal(m.window.__imTvOsdBack(), true);
+  assert.equal(dialog.open, false);
+  assert.equal(m.window.__imTvOsdBack(), false);
+});
+
 test('TV OK rechecks a highlighted shortcut and still clicks a visible replacement', () => {
   const m = make(), box = el('section'), v = m.video();
   m.document.fullscreenElement = box;
@@ -379,6 +396,34 @@ test('double tap preserves playback when the provider toggles it on the first ta
     assert.equal(v.currentTime,75);
     assert.equal(v.paused,paused);
   }
+});
+
+test('a replacement stream on the same element never inherits taps or the old hold speed', () => {
+  const m = make(false), v = m.video();
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  const down = () => m.document.emit('touchstart',{touches:[{clientX:1500,clientY:300}],composedPath:()=>[v]});
+  const up = () => m.document.emit('touchend',{preventDefault(){},stopPropagation(){}});
+  v.currentSrc = 'film-one';
+  v.paused = false;
+  down(); up(); m.advance(120);
+  v.currentSrc = 'film-two';
+  v.currentTime = 0;
+  v.paused = true;
+  down(); up();
+  assert.deepEqual([v.currentTime,v.paused],[0,true]);
+  v.playbackRate = 1.5;
+  down(); m.advance(500);
+  assert.equal(v.playbackRate,2);
+  v.currentSrc = 'film-three';
+  v.playbackRate = 1;
+  up();
+  assert.equal(v.playbackRate,1);
+  down();
+  m.document.emit('emptied',{target:v});
+  m.document.emit('loadstart',{target:v});
+  m.advance(500);
+  assert.equal(v.playbackRate,1);
 });
 
 test('cancel discards rewind, restores speed and separates taps without breaking normal holds', () => {

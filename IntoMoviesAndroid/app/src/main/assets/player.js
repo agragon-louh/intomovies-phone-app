@@ -275,6 +275,7 @@
   // Hide the player's own screen lock (Cinesrc/"Wave"): the app has its own lock.
   const hideCss = document.createElement('style');
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
+  if (TV) hideCss.textContent += 'dialog.im-tv-overlay::backdrop{background:transparent}';
   const host = location.hostname;
   if (host === 'intomovies.vercel.app') {
     hideCss.textContent +=
@@ -391,6 +392,7 @@
     sr.addEventListener('playing', onMediaPlayEvent, true);
     sr.addEventListener('pause', onMediaPauseEvent, true);
     sr.addEventListener('ended', onMediaEndedEvent, true);
+    if (!TV) watchStreamChanges(sr);
     if (TV && host !== 'intomovies.vercel.app') {
       sr.addEventListener('timeupdate', onPromptTimeUpdate, true);
       sr.addEventListener('seeked', onPromptSeeked, true);
@@ -431,7 +433,7 @@
       if (w <= 0 || h <= 0) continue;
       // A translated or clipped iframe can have a full-size layout box. Compare
       // the painted media at its visible center, ignoring the player's controls.
-      if (includeFrames) {
+      if (includeFrames && v !== fs) {
         const root = v.getRootNode ? v.getRootNode() : document;
         if (root.elementsFromPoint) {
           const stack = root.elementsFromPoint(Math.max(0,r.left) + w/2, Math.max(0,r.top) + h/2);
@@ -515,14 +517,31 @@
   let inFullscreen = false;
   let isPlaying = false;
   let video = null, side = null, startX = 0, startY = 0, moved = false;
+  let gestureSrc, gestureCurrentSrc, gestureObject;
   let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1, rewound = 0;
   let lastTapTime = -Infinity, lastSide = null, seekTotal = 0, wasPlaying = false;
 
+  function sameStream() {
+    return video && video.src === gestureSrc && video.currentSrc === gestureCurrentSrc &&
+      video.srcObject === gestureObject;
+  }
+
+  function watchStreamChanges(root) {
+    // A provider can reuse both the element and URL for another episode.
+    const reset = e => {
+      if (e.target !== video) return;
+      video = null;
+      cancelGesture();
+    };
+    root.addEventListener('emptied', reset, true);
+    root.addEventListener('loadstart', reset, true);
+  }
+
   function stopHold(commit) {
-    if (holding === 'R' && video) video.playbackRate = savedRate;
+    if (holding === 'R' && sameStream()) video.playbackRate = savedRate;
     clearInterval(rewindTimer);
     rewindTimer = null;
-    if (commit && holding === 'L' && video && rewound > 0) {
+    if (commit && holding === 'L' && sameStream() && rewound > 0) {
       video.currentTime = Math.max(0, video.currentTime - rewound);
     }
     rewound = 0;
@@ -534,6 +553,7 @@
     clearTimeout(holdTimer);
     if (holding) stopHold(false);
     video = null;
+    gestureObject = null;
     lastTapTime = -Infinity;
     lastSide = null;
     seekTotal = 0;
@@ -541,9 +561,10 @@
 
   // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
   if (!TV) {
+    watchStreamChanges(document);
     document.addEventListener('touchstart', e => {
       if (holding || e.touches.length !== 1) { cancelGesture(); return; }
-      const previous = video;
+      const previous = sameStream() ? video : null;
       video = null;
       moved = false;
       if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
@@ -552,6 +573,9 @@
       const touched = path.find(el => el && el.tagName === 'VIDEO');
       video = touched ? largestPlayerMedia([touched], false) : activeVideo();
       if (!video) return;
+      gestureSrc = video.src;
+      gestureCurrentSrc = video.currentSrc;
+      gestureObject = video.srcObject;
       const t = e.touches[0], r = video.getBoundingClientRect();
       if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) {
         video = null;
@@ -567,6 +591,7 @@
 
       clearTimeout(holdTimer);
       holdTimer = setTimeout(() => {
+        if (!sameStream()) { cancelGesture(); return; }
         holding = side;
         if (side === 'R') {
           savedRate = video.playbackRate || 1;
@@ -593,6 +618,7 @@
 
     document.addEventListener('touchend', e => {
       clearTimeout(holdTimer);
+      if (!sameStream()) { cancelGesture(); return; }
       if (holding) {
         stopHold(true);
         e.preventDefault(); e.stopPropagation();
@@ -932,6 +958,28 @@
     return next;
   }
 
+  // A fullscreen VIDEO covers all normal document siblings. Older WebViews
+  // can put a transparent dialog in the top layer even without popovers.
+  let osdDialog = null;
+  function mountOsd() {
+    let container = overlayContainer();
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && fs.tagName === 'VIDEO' && typeof osdRoot.showPopover !== 'function') {
+      if (!osdDialog) {
+        osdDialog = document.createElement('dialog');
+        osdDialog.className = 'im-tv-overlay';
+        osdDialog.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;background:transparent;' +
+          'overflow:visible;outline:none;pointer-events:none';
+      }
+      if (typeof osdDialog.showModal === 'function') {
+        if (osdDialog.parentNode !== container) container.appendChild(osdDialog);
+        if (!osdDialog.open) osdDialog.showModal();
+        container = osdDialog;
+      }
+    } else if (osdDialog && osdDialog.open) osdDialog.close();
+    if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
+  }
+
   function renderOsd(v, fromTick) {
     if (!TV) return;
     ensureOsd();
@@ -941,6 +989,7 @@
       osdHideTimer = null;
       if (osdRoot) {
         promoteTopLayer(osdRoot, false);
+        if (osdDialog && osdDialog.open) osdDialog.close();
         osdRoot.style.opacity = '0';
         osdRoot.style.display = 'none';
       }
@@ -954,8 +1003,7 @@
     notifyOsdOpen(true);
     syncPromptHighlight();
 
-    const container = overlayContainer();
-    if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
+    mountOsd();
     if (document.documentElement) document.documentElement.classList.add('im-osd-open');
 
     const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
