@@ -6,6 +6,7 @@ const {
   isInteractiveTarget,
   shouldRelayOuter,
   isPlayerMedia,
+  childFrame,
   isSkipIntroLabel,
   isNextEpisodeLabel,
   isPromptButtonLabel,
@@ -59,6 +60,23 @@ test('only visible media in the fullscreen player receives TV controls', () => {
   assert.equal(isPlayerMedia(frame, {}), false);
   assert.equal(isPlayerMedia(preview, section), false);
   assert.equal(isPlayerMedia(preview, null), false);
+});
+
+test('hidden player controls cannot hold Back after a server switch', () => {
+  const fs = {};
+  const frames = [true,false].map(visible => ({
+    tagName:'IFRAME', parentNode:fs, contentWindow:{}, visible,
+    checkVisibility() { return this.visible; }
+  }));
+  const [a,b] = frames;
+  const owner = source => childFrame(source, frames, true, fs);
+  assert.equal(owner(a.contentWindow), a);
+  a.visible = false;
+  b.visible = true;
+  assert.equal(owner(a.contentWindow), null);
+  assert.equal(owner(b.contentWindow), b);
+  assert.equal(childFrame(a.contentWindow, frames, false, fs), a);
+  assert.equal(childFrame(b.contentWindow, frames, true, {}), null);
 });
 
 test('tvOsdStep wakes OSD first on navigation buttons without registering a command', () => {

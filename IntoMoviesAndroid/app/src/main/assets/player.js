@@ -69,6 +69,18 @@
     return true;
   }
 
+  function childFrame(source, frames, controlsOnly, fs) {
+    for (const frame of frames) {
+      if (frame.tagName !== 'IFRAME') continue;
+      try {
+        if (frame.contentWindow === source) {
+          return !controlsOnly || isPlayerMedia(frame, fs) ? frame : null;
+        }
+      } catch (e) {}
+    }
+    return null;
+  }
+
   function cleanPromptLabel(text) {
     return String(text || '')
       .replace(/\s+/g, ' ')
@@ -229,6 +241,7 @@
       isInteractiveTarget,
       shouldRelayOuter,
       isPlayerMedia,
+      childFrame,
       isSkipIntroLabel,
       isNextEpisodeLabel,
       isPromptButtonLabel,
@@ -1182,17 +1195,15 @@
     setTimeout(queryFs, 3000);
   }
 
-  function isFromChild(source, frames = queryAllDeep('iframe')) {
-    for (let i = 0; i < frames.length; i++) {
-      if (frames[i].tagName !== 'IFRAME') continue;
-      try { if (frames[i].contentWindow === source) return true; } catch (e) {}
-    }
-    return false;
+  function isFromChild(source, frames = queryAllDeep('iframe'), controlsOnly = false) {
+    return !!childFrame(source, frames, controlsOnly, document.fullscreenElement || document.webkitFullscreenElement);
   }
 
   function pruneChildSources(frames) {
     if (!frames && (childOsdOpen || playingChildSource)) frames = queryAllDeep('iframe');
-    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource, frames))) {
+    // An iframe can stay mounted after a server switch. Only the visible
+    // player receives Back, so hidden controls must not intercept it.
+    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource, frames, true))) {
       childOsdOpen = false;
       osdChildSource = null;
       notifyOsdOpen(osdState.visible);
@@ -1221,7 +1232,7 @@
       }
       return;
     }
-    if (isFromChild(e.source)) {
+    if (isFromChild(e.source, undefined, e.data.imOsdOpen === true)) {
       if (e.data.imFsQuery === true) {
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
@@ -1245,7 +1256,7 @@
         if (e.data.imOsdOpen) {
           childOsdOpen = true;
           osdChildSource = e.source;
-        } else if (!osdChildSource || osdChildSource === e.source || !isFromChild(osdChildSource)) {
+        } else if (!osdChildSource || osdChildSource === e.source || !isFromChild(osdChildSource, undefined, true)) {
           childOsdOpen = false;
           osdChildSource = null;
         }
@@ -1497,6 +1508,9 @@
           'width:40px;height:40px;margin-block:-6px;order:1;' +
           'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
           'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
+        // A cancelled retry produces no voice callback. Keep the current draft
+        // focused until Android actually returns a replacement transcript.
+        btn.addEventListener('pointerdown', e => e.preventDefault());
         btn.addEventListener('click', () => {
           hidePhoneSuggest();
           try { window.imVoice.postMessage('mic'); } catch (e) {}
@@ -1517,7 +1531,8 @@
     // when reduced motion makes the destination appear immediately.
     document.addEventListener('click', e => {
       const t = e.target;
-      if (!t.closest || !t.closest('a,button,[role="button"]') || (suggestDrop && suggestDrop.contains(t))) return;
+      if (!t.closest || t.closest('.im-phone-voice') || (suggestDrop && suggestDrop.contains(t))) return;
+      if (!t.closest('a,button,[role="button"]')) return;
       const draft = document.querySelector('.search-box .im-phone-draft');
       if (draft) {
         endDraft(draft);

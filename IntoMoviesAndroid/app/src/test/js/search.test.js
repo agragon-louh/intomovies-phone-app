@@ -339,6 +339,21 @@ test('Done focuses an already-loaded partial title on the first attempt', () => 
   assert.equal(page.focused, poster);
 });
 
+test('a late grid replacement recovers focus from a removed partial match', () => {
+  const {page, follow} = searchPage();
+  const stale = {...card('movie-1',2021), isConnected:true, getClientRects:() => [{}],
+    focus() { page.focused = 'old'; }};
+  page.cards = [stale];
+  follow({title:'dun'}, true);
+  page.advance(650);
+  assert.equal(page.focused, 'old');
+  stale.isConnected = false;
+  page.cards = [{...card('movie-841',1984), getClientRects:() => [{}],
+    focus() { page.focused = 'new'; }}];
+  page.advance(100);
+  assert.equal(page.focused, 'new');
+});
+
 test('poster focus waits for watch exit and search debounce, and stops on new input', () => {
   const {page, follow, listeners} = searchPage();
   const selection = {title:'Dune', focusKey:'movie-841'};

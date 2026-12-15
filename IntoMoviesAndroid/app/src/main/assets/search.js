@@ -387,6 +387,13 @@
       if (poster && poster.getClientRects().length) {
         poster.focus({preventScroll:true});
         try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
+        // The previous grid can contain a partial match while the new grid
+        // loads. Recover focus only if that card is actually removed.
+        if (posters[0] === previous && delays.length) {
+          posterTimer = setTimeout(() => {
+            if (!poster.isConnected) attempt();
+          }, delays.shift());
+        }
       } else if (delays.length) {
         posterTimer = setTimeout(attempt, delays.shift());
       }
