@@ -8,8 +8,8 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- **Version:** 1.2 (versionCode 3).
-- **Current branch:** `main` (pushed to `origin` with GitHub release `v1.2` / `IntoMovies.apk` and live `updates-repo/update.json`). `origin` is a **public** GitHub repo.
+- **Version:** 1.2.1 (versionCode 4).
+- **Current branch:** `main` (pushed to `origin` with GitHub release `v1.2.1` / `IntoMovies.apk` and live `updates-repo/update.json`). `origin` is a **public** GitHub repo.
 - **Plan:** `IntoMoviesAndroid/ROADMAP-v1.2.md`. Read the section "Revised after the TV test"
   first; it replaces the older items below it.
 - **Rule for v1.2:** the site has its own TV mode now. The site drives the TV experience; the
@@ -23,7 +23,7 @@ WebView. The website is the owner's brother's; this repo never changes it.
   - Bottom-keyboard & predictive search (`tvboot.js`, `player.js`, `MainActivity`, `KeyboardWebView`, `Updater`): observes `document.body` so the TV portal search dialog becomes a slim top search bar + bottom Android keyboard (`KeyboardWebView`), strips permanent `"Search: <keyword>"` suffix text from the `.tv-search` header button (keeping the typed text inside `.im-search-input`), lets the user exit the soft keyboard to predictive recommendations via Up/Down/Enter or IME dismissal (`WindowInsets.Type.ime()` on API 30+ and `KeyboardWebView.onKeyPreIme` fallback on API 26–29), lets Right on recommendations move to `Done` and Up from index 0 re-open the keyboard, and pushes `refresh` below any visible TV update banner (`Updater.setBannerInsetListener`); typing 2+ chars on **both TV and phone** fetches predictive title matches from `/api/tmdb` and AniList with local fallback; phone adds `ime()` insets + `visualViewport` repositioning and dynamic landscape height clamping; picking a suggestion or closing Search waits for the updated grid before focusing that title on TV.
   - Voice search / microphone (`VoiceBridge.java`, `MainActivity`, `tvboot.js`, `player.js`, `AndroidManifest.xml`): defaults to **Speech Recognition and Synthesis from Google** (`com.google.android.tts`, via `<queries>` + `queryIntentActivities` with default recognizer fallback) via locked-down `WebMessageListener` (`imVoice`, top frame of `https://intomovies.vercel.app` only, command `"mic"` only), adds a `Voice` button on TV (with zero keyboard-flash polling) and places an inline mic button inside `.search-box` on phone so narrow headers don't crowd; places the recognized text in the search field with predictive suggestions shown without auto-searching so you can edit mistakes before confirming.
   - Phone fullscreen & pointer polish (`player.js`, `FullscreenTouchUi.java`, `MainActivity`, `TvCursor`): fixes multi-touch hold cleanup, `setFullscreen(false)` `stopHold()` cleanup, and quick-drag (`moved`) false double-tap seeks; portrait `embedwave.cc` top gap while playing; `onExitFullscreen()` / `onEnterPip()` `unlockNow` + `levelBadge` + scale cleanup; PiP brightness reset & restore on return; multi-tap seek lock suppression; physical LTR `Gravity.LEFT` lock button + hint layout across RTL locales and right-edge cutout padding in reverse landscape; `TvCursor.cancelActive()` on `onPause()`; `WeakReference`-backed `BlockSwClient` preventing `ServiceWorkerControllerCompat` activity leaks; and registering `Updater` banner listeners before `onCreate()` so cached updates always receive focus on TV.
-- **Waiting on the owner:** uninstall the old debug-signed build once on your TCL TV and phone, install the release-signed `v1.2` (`IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` or via GitHub release), and test before sharing with friends.
+- **Waiting on the owner:** test the `v1.2.1` over-the-air update on your TCL TV and phone before sharing with friends.
 - **Known gap:** in the site's TV mode, pressing Up from the top of the page doesn't jump into the top update banner; it takes the highlight when it first appears.
 
 ## Next
@@ -37,7 +37,7 @@ WebView. The website is the owner's brother's; this repo never changes it.
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
   - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
-- **Ready for device testing (built on `main` & published as `v1.2`):** `app-release.apk` (`402,157` bytes).
+- **Ready for device testing (built on `main` & published as `v1.2.1`):** `app-release.apk` (`402,153` bytes).
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,

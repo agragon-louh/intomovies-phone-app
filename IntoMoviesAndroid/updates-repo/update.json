@@ -1,6 +1,6 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2/IntoMovies.apk",
-  "notes": "Android TV Netflix-style player controls, full subtitle picker, voice search with editable text, predictive search, and double-Back to exit."
+  "versionCode": 4,
+  "versionName": "1.2.1",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.1/IntoMovies.apk",
+  "notes": "Restores adaptive launcher icon and fixes in-app updater session install."
 }
