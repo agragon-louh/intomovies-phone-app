@@ -167,6 +167,7 @@
   function activeTab(doc) {
     const btn = doc.querySelector('.nav-pills [aria-current="page"], .nav-pills button.active, .nav-links button.active');
     const txt = btn ? btn.textContent || '' : '';
+    if (/my list/i.test(txt)) return 'list';
     if (/anime/i.test(txt)) return 'anime';
     if (/tv/i.test(txt)) return 'tv';
     if (/movie/i.test(txt)) return 'movie';
@@ -202,7 +203,25 @@
     return null;
   }
 
-  function posterTitles() {
+  function savedTitles(items) {
+    if (!Array.isArray(items)) return [];
+    return items.filter(it => it && (it.title || it.name)).map(it => {
+      const kind = it.media_type || 'movie';
+      const label = kind === 'tv' ? 'TV' : kind === 'anime' ? 'Anime' : 'Movie';
+      const year = String(it.release_date || it.first_air_date || '').slice(0, 4);
+      return {title:it.title || it.name, focusKey:kind + '-' + it.id,
+        meta:label + (/^\d{4}$/.test(year) ? ' · ' + year : '')};
+    });
+  }
+
+  function posterTitles(tab) {
+    if (tab === 'list') {
+      // The site filters My List locally. Include saved cards it already filtered out.
+      try {
+        const saved = localStorage.getItem('intomovies-list');
+        if (saved) return savedTitles(JSON.parse(saved));
+      } catch (e) {}
+    }
     const els = document.querySelectorAll('.poster-button[aria-label]');
     const titles = [];
     for (let i = 0; i < Math.min(els.length, 120); i++) {
@@ -264,6 +283,11 @@
     return async function search(query, alternatives, tab, signal, render) {
       const cancelled = () => signal && signal.aborted;
       if (cancelled()) return;
+      if (tab === 'list') {
+        const saved = rankSuggestions(query, alternatives, [], getPosters(tab));
+        render(saved.filter(it => it.meta !== 'Also heard'));
+        return;
+      }
       // Keep a small set of recent titles even after the site replaces its grid.
       const local = [];
       for (const [key, items] of cache) {
@@ -294,9 +318,11 @@
       // Keep direct results and filter the extra titles against the full query.
       const missed = !items.length && (best >= 20 || early[0].meta === 'Also heard');
       const exact = it => titleKey(it.title) === key || (it.alias && titleKey(it.alias) === key);
-      if (items.some(exact) || early.some(exact)) return;
+      // A typo can itself name a different film. Retry a sparse speech result
+      // with competing spellings, but skip a lone match or a family of sequels.
+      if (!items.length && early.some(exact)) return;
       const singleGuess = alternatives && !alternatives.length && items.length > 0 && items.length < 6
-        && !items.every(it => titleKey(it.title).startsWith(key + ' '));
+        && !items.every(it => exact(it) || titleKey(it.title).startsWith(key + ' '));
       if (!missed && !singleGuess) return;
       const term = retryTerm(query);
       if (!term) return;
@@ -309,7 +335,7 @@
 
   if (typeof module === 'object' && module.exports) {
     module.exports = {normalizeSuggestions, parseTmdbSuggestions, parseAnimeSuggestions,
-      rankSuggestions, createSearch, activeTab, findPoster};
+      rankSuggestions, createSearch, activeTab, findPoster, savedTitles};
   }
   if (typeof window === 'undefined' || window !== window.top ||
       location.hostname !== 'intomovies.vercel.app' || window.__imSearch) return;
@@ -345,15 +371,18 @@
     cancelPoster();
     const tab = activeTab(document);
     const previous = document.querySelector('.movie-grid .poster-button');
-    const delays = [450, 250, 400, 700, 1000, 1500, 2000];
+    const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
+    const delays = [250, 400, 700, 1000, 1500, 2000];
+    const allowFallbackAt = Date.now() + 1800;
     function attempt() {
       if (activeTab(document) !== tab || document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
       const active = document.activeElement;
       if (active && active !== document.body &&
           !active.matches('.nav-pills [aria-current="page"], .tv-search, .im-voice-btn')) return;
       const posters = Array.from(document.querySelectorAll('.movie-grid .poster-button'));
-      const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
-      const fallback = !identified && tv && (posters[0] !== previous || !delays.length);
+      // Done may close a search whose matching grid is already on screen.
+      const fallback = !identified && tv && posters[0] && (posters[0] !== previous ||
+        titleKey(posterItem(posters[0]).title).includes(titleKey(choice.title)) || Date.now() >= allowFallbackAt);
       const poster = findPoster(posters, choice) || (fallback && posters[0]);
       if (poster && poster.getClientRects().length) {
         poster.focus({preventScroll:true});
@@ -362,7 +391,14 @@
         posterTimer = setTimeout(attempt, delays.shift());
       }
     }
-    posterTimer = setTimeout(attempt, delays.shift());
+    // The site's 350 ms search debounce starts after the watch page unmounts.
+    // Wait for that transition before looking for the new result grid.
+    const watch = document.querySelector('.watch-page');
+    function waitForExit() {
+      if (!watch || !watch.isConnected) posterTimer = setTimeout(attempt, 450);
+      else if (Date.now() < allowFallbackAt) posterTimer = setTimeout(waitForExit, 50);
+    }
+    waitForExit();
   }
   window.__imSearch = {schedule, cancel, followSelection, cancelPoster};
 })();

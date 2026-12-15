@@ -302,6 +302,7 @@
 
   var searchGen = 0;
   var searchTimer = null;
+  var leavingWatch = null;
 
   function readSiteSearch() {
     var out = document.querySelector('.tv-search-value');
@@ -369,6 +370,35 @@
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     var myGen = searchGen;
 
+    // On a watch page the first change starts an animated exit. Until that
+    // completes, each new key replaces the previous change in the site's state.
+    var watch = document.querySelector('.watch-page');
+    if (watch && (target !== cur || leavingWatch === watch || (choice && target))) {
+      if (leavingWatch !== watch) {
+        leavingWatch = watch;
+        if (cur) {
+          var reset = findActionButton('Clear');
+          if (reset) reset.click();
+        } else {
+          dispatchSiteKey(target.charAt(0));
+        }
+      }
+      var deadline = Date.now() + 1500;
+      function resume() {
+        if (myGen !== searchGen) return;
+        if (!watch.isConnected) {
+          leavingWatch = null;
+          syncSearchValue(target, closeAfter, choice);
+        } else if (Date.now() < deadline) {
+          searchTimer = setTimeout(resume, 25);
+        } else {
+          leavingWatch = null;
+          suppressSearchFocus = false;
+        }
+      }
+      searchTimer = setTimeout(resume, 25);
+      return;
+    }
     if (target === cur) {
       if (closeAfter) closeSearchBar(choice);
       return;
@@ -388,11 +418,11 @@
       return;
     }
 
-    if (cur !== '') {
+    var pos = target.indexOf(cur) === 0 ? cur.length : 0;
+    if (cur !== '' && pos === 0) {
       var clearBtn = findActionButton('Clear');
       if (clearBtn) clearBtn.click();
     }
-    var pos = 0;
     function step() {
       if (myGen !== searchGen) return;
       if (pos < target.length) {
@@ -730,6 +760,7 @@
   function tickUi() {
     var dialogOpen = !!document.querySelector('.tv-dialog-backdrop.im-search-bar');
     if (searchDialogWasOpen && !dialogOpen) {
+      leavingWatch = null;
       suppressSearchFocus = false;
       searchGen++;
       if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }

@@ -5,6 +5,7 @@ const {
   shouldFixCinesrcLift,
   isInteractiveTarget,
   shouldRelayOuter,
+  isPlayerMedia,
   isSkipIntroLabel,
   isNextEpisodeLabel,
   isPromptButtonLabel,
@@ -12,6 +13,7 @@ const {
   TV_OSD_BUTTONS,
   preferredTrackMode,
   activeTrackIndex,
+  trackFocus,
   reconcileTrackFocus,
   resetCinesrcSubPrefs,
   containsDeep
@@ -45,6 +47,18 @@ test('shouldRelayOuter marks child frames as fullscreen for any fullscreen eleme
   assert.strictEqual(shouldRelayOuter(true, null), true);
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'SECTION' }), true);
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
+});
+
+test('only visible media in the fullscreen player receives TV controls', () => {
+  const section = {};
+  const frame = {parentNode:{host:section}, checkVisibility:() => true};
+  const preview = {parentNode:section, checkVisibility:options => !options.checkOpacity};
+  assert.equal(isPlayerMedia(frame, section), true);
+  assert.equal(isPlayerMedia(frame, frame), true);
+  assert.equal(isPlayerMedia(frame, null), true);
+  assert.equal(isPlayerMedia(frame, {}), false);
+  assert.equal(isPlayerMedia(preview, section), false);
+  assert.equal(isPlayerMedia(preview, null), false);
 });
 
 test('tvOsdStep wakes OSD first on navigation buttons without registering a command', () => {
@@ -188,7 +202,7 @@ test('tvOsdStep back closes CC menu first, then hides OSD, then no-ops', () => {
 });
 
 test('preferredTrackMode preserves hidden mode so custom subtitle renderers do not duplicate captions', () => {
-  assert.strictEqual(preferredTrackMode([{ mode: 'hidden' }, { mode: 'disabled' }], undefined), 'hidden');
+  assert.strictEqual(preferredTrackMode([{ mode: 'hidden' }, { mode: 'disabled' }], undefined, true), 'hidden');
   assert.strictEqual(preferredTrackMode([{ mode: 'disabled' }], 'hidden'), 'hidden');
   assert.strictEqual(preferredTrackMode([{ mode: 'showing' }], undefined), 'showing');
   assert.strictEqual(preferredTrackMode([], undefined), 'showing');
@@ -291,15 +305,33 @@ test('the visible native track takes precedence over a hidden track or remembere
   const mixed = [{mode:'hidden'}, {mode:'showing'}];
   assert.strictEqual(activeTrackIndex(mixed), 2);
   assert.strictEqual(preferredTrackMode(mixed, 'hidden'), 'showing');
-  assert.strictEqual(activeTrackIndex([{mode:'disabled'}, {mode:'hidden'}]), 2);
+  assert.strictEqual(activeTrackIndex([{mode:'disabled'}, {mode:'hidden'}], true), 2);
   assert.strictEqual(activeTrackIndex([{mode:'disabled'}]), 0);
 });
 
 test('CC tracks follow their object through insertions and removals and reject a missing choice', () => {
   const a = {label:'English',mode:'showing'}, b = {label:'English'}, c = {label:'French'};
-  assert.deepStrictEqual(reconcileTrackFocus([b,c], b), {index:1, lost:false});
-  assert.deepStrictEqual(reconcileTrackFocus([a,c,b], b), {index:3, lost:false});
-  assert.deepStrictEqual(reconcileTrackFocus([a,c], b), {index:1, lost:true});
-  assert.deepStrictEqual(reconcileTrackFocus([], b), {index:0, lost:true});
+  const focus = trackFocus(b);
+  assert.deepStrictEqual(reconcileTrackFocus([b,c], focus), {index:1, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c,b], focus), {index:3, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c], focus), {index:1, lost:true});
+  assert.deepStrictEqual(reconcileTrackFocus([], focus), {index:0, lost:true});
   assert.deepStrictEqual(reconcileTrackFocus([a,b], null), {index:0, lost:false});
+});
+
+test('a native track loaded in the background is not an active subtitle', () => {
+  const tracks = [{mode:'hidden'}, {mode:'disabled'}];
+  assert.equal(activeTrackIndex(tracks, false), 0);
+  assert.equal(preferredTrackMode(tracks, undefined, false), 'showing');
+  assert.equal(preferredTrackMode(tracks, undefined, true), 'hidden');
+});
+
+test('changing a track language in place invalidates the displayed choice', () => {
+  const track = {label:'French', language:'fr', mode:'disabled'};
+  const focus = trackFocus(track);
+  track.language = 'de';
+  assert.deepStrictEqual(reconcileTrackFocus([track], focus), {index:0, lost:true});
+  track.language = 'fr';
+  track.label = 'English';
+  assert.deepStrictEqual(reconcileTrackFocus([track], focus), {index:0, lost:true});
 });

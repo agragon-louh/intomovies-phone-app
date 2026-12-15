@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   normalizeSuggestions, parseTmdbSuggestions, parseAnimeSuggestions,
-  rankSuggestions, createSearch, activeTab, findPoster
+  rankSuggestions, createSearch, activeTab, findPoster, savedTitles
 } = require('../../main/assets/search.js');
 
 function local(titles, query, alternatives) {
@@ -108,6 +108,21 @@ test('uses the active site navigation tab on both devices', () => {
   }
 });
 
+test('My List matches only saved titles, including TV and anime, without a catalogue lookup', async () => {
+  const tab = activeTab({querySelector:() => ({textContent:'My List'})});
+  const saved = savedTitles([{title:'Alien',id:1,media_type:'movie',release_date:'1979-05-25'},
+    {name:'Aliens',id:2,media_type:'tv'}, {title:'One Piece',id:3,media_type:'anime'}]);
+  assert.deepEqual(saved.map(it => it.focusKey), ['movie-1','tv-2','anime-3']);
+  let calls = 0, result;
+  const search = createSearch(async () => { calls++; return []; }, () => saved);
+  await search('Batman', ['Jaws'], tab, null, rows => result = rows);
+  assert.deepEqual(result, []);
+  await search('Alein', ['Alien','Jaws'], tab, null, rows => result = rows);
+  assert.equal(result[0].title, 'Alien');
+  assert.ok(result.every(it => it.focusKey));
+  assert.equal(calls, 0);
+});
+
 test('shorter retry only returns close matches, is cached, and never sends alternate transcripts', async () => {
   const requests = [];
   const search = createSearch(async (q, tab) => {
@@ -209,6 +224,28 @@ test('an exact single voice result never triggers a second lookup', async () => 
   assert.deepEqual(calls, ['Batman']);
 });
 
+test('a spoken typo that is also a film title keeps a competing close match', async () => {
+  const calls = [], results = [];
+  const search = createSearch(async q => {
+    calls.push(q);
+    return q === 'interst' ? [{title:'Interstellar',focusKey:'movie-157336'}] :
+      [{title:'Interstelar',focusKey:'movie-1768657'}, {title:'Interstellar Wars',focusKey:'movie-398188'}];
+  }, () => []);
+  await search('Interstelar', [], 'multi', undefined, rows => results.push(rows));
+  assert.deepEqual(calls, ['Interstelar', 'interst']);
+  assert.deepEqual(results.at(-1).map(r => r.title), ['Interstelar', 'Interstellar', 'Interstellar Wars']);
+});
+
+test('exact titles with matching sequels do not need a broader provider query', async () => {
+  const calls = [];
+  const search = createSearch(async q => {
+    calls.push(q);
+    return [{title:'Batman'}, {title:'Batman Begins'}];
+  }, () => []);
+  await search('Batman', [], 'multi', undefined, () => {});
+  assert.deepEqual(calls, ['Batman']);
+});
+
 test('six cached prefixes do not suppress an exact film from the provider', async () => {
   const names = ['Begins','Returns','Forever','& Robin','Beyond','The Dark Knight Returns'];
   const search = createSearch(async () => [{title:'Batman',meta:'Movie · 1989'}], () => names.map(n=>'Batman '+n));
@@ -255,4 +292,71 @@ test('same-title posters are resolved by type and catalogue ID, with safe metada
   assert.equal(findPoster([a,other,missingKey], rows[1]), missingKey);
   assert.equal(findPoster([a,other,b], {title:'Dune',meta:'Movie · 1984'}), b);
   assert.equal(findPoster([a,other,card('movie-999',1984)], rows[1]), null);
+});
+
+// Run the browser-side focus timers deterministically, without a live site.
+function searchPage() {
+  const listeners = {};
+  const win = {addEventListener(type, fn) { listeners[type] = fn; }};
+  win.top = win;
+  let timer;
+  const page = {
+    cards: [], watch: null, now: 0,
+    querySelector(selector) {
+      if (selector === '.movie-grid .poster-button') return this.cards[0];
+      return selector.includes('.watch-page') && this.watch && this.watch.isConnected ? this.watch : null;
+    },
+    querySelectorAll() { return this.cards; },
+    advance(ms) {
+      const until = this.now + ms;
+      while (timer && timer.at <= until) {
+        const {fn, at} = timer;
+        this.now = at;
+        timer = null;
+        fn();
+      }
+      this.now = until;
+    }
+  };
+  const script = require('node:fs').readFileSync(require.resolve('../../main/assets/search.js'), 'utf8');
+  require('node:vm').runInNewContext(script, {
+    window:win, document:page, location:{hostname:'intomovies.vercel.app'},
+    Date:{now:() => page.now},
+    setTimeout(fn, delay) { timer = {fn, at:page.now + delay}; return timer; },
+    clearTimeout(id) { if (timer === id) timer = null; }
+  });
+  return {page, follow:win.__imSearch.followSelection, listeners};
+}
+
+test('Done focuses an already-loaded partial title on the first attempt', () => {
+  const {page, follow} = searchPage();
+  const poster = card('movie-841', 1984);
+  poster.getClientRects = () => [{}];
+  poster.focus = () => { page.focused = poster; };
+  page.cards = [poster];
+  follow({title:'Dun'}, true);
+  page.advance(500);
+  assert.equal(page.focused, poster);
+});
+
+test('poster focus waits for watch exit and search debounce, and stops on new input', () => {
+  const {page, follow, listeners} = searchPage();
+  const selection = {title:'Dune', focusKey:'movie-841'};
+  const poster = id => ({...card('movie-841',1984), getClientRects:() => [{}],
+    focus() { page.focused = id; }});
+  page.watch = {isConnected:true};
+  follow(selection, false);
+  page.advance(420);
+  page.watch.isConnected = false;
+  page.cards = [poster('old')];
+  page.advance(350);
+  assert.equal(page.focused, undefined);
+  page.cards = [poster('new')];
+  page.advance(300);
+  assert.equal(page.focused, 'new');
+  page.cards = [poster('cancelled')];
+  follow(selection, false);
+  listeners.pointerdown();
+  page.advance(7000);
+  assert.equal(page.focused, 'new');
 });

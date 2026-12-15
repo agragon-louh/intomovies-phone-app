@@ -56,6 +56,19 @@
     return !!(outer || fs);
   }
 
+  // A watch page can keep a separate preview player mounted behind the film.
+  function isPlayerMedia(el, fs) {
+    if (fs && !containsDeep(fs, el)) return false;
+    if (el === fs) return true;
+    if (el.checkVisibility) return el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
+    // Older TV WebViews don't have checkVisibility.
+    for (let node = el; node; node = node.parentElement || (node.parentNode && node.parentNode.host)) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    }
+    return true;
+  }
+
   function cleanPromptLabel(text) {
     return String(text || '')
       .replace(/\s+/g, ' ')
@@ -152,26 +165,33 @@
 
   // Native captions may coexist with hidden tracks used for preloading.
   // A custom renderer can also use hidden as its only active mode.
-  function activeTrackIndex(tracks) {
+  function activeTrackIndex(tracks, custom) {
     let hidden = 0;
     for (let i = 0; i < tracks.length; i++) {
       if (tracks[i].mode === 'showing') return i + 1;
       if (!hidden && tracks[i].mode === 'hidden') hidden = i + 1;
     }
-    return hidden;
+    return custom ? hidden : 0;
   }
 
-  function preferredTrackMode(tracks, savedMode) {
-    const active = activeTrackIndex(tracks);
+  function preferredTrackMode(tracks, savedMode, custom) {
+    const active = activeTrackIndex(tracks, custom);
     if (active) return tracks[active - 1].mode;
     return savedMode === 'hidden' ? 'hidden' : 'showing';
   }
 
   // Off has no track. A language follows its TextTrack even if names repeat.
-  function reconcileTrackFocus(tracks, target) {
+  function trackFocus(track) {
+    return track ? {track, label:track.label, language:track.language} : null;
+  }
+
+  function reconcileTrackFocus(tracks, target, custom) {
     if (!target) return { index: 0, lost: false };
-    const index = tracks.indexOf(target);
-    return index < 0 ? { index: activeTrackIndex(tracks), lost: true } : { index: index + 1, lost: false };
+    const index = tracks.indexOf(target.track);
+    if (index < 0 || target.label !== target.track.label || target.language !== target.track.language) {
+      return { index: activeTrackIndex(tracks, custom), lost: true };
+    }
+    return { index: index + 1, lost: false };
   }
 
   function resetCinesrcSubPrefs(storage) {
@@ -208,6 +228,7 @@
       shouldFixCinesrcLift,
       isInteractiveTarget,
       shouldRelayOuter,
+      isPlayerMedia,
       isSkipIntroLabel,
       isNextEpisodeLabel,
       isPromptButtonLabel,
@@ -215,6 +236,7 @@
       TV_OSD_BUTTONS,
       preferredTrackMode,
       activeTrackIndex,
+      trackFocus,
       reconcileTrackFocus,
       resetCinesrcSubPrefs,
       containsDeep
@@ -386,8 +408,10 @@
 
   function biggestVideo(vids = queryAllDeep('video')) {
     let best = null, area = 0;
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
     for (let i = 0; i < vids.length; i++) {
       if (vids[i].tagName !== 'VIDEO') continue;
+      if (TV && !isPlayerMedia(vids[i], fs)) continue;
       const v = vids[i], r = v.getBoundingClientRect(), a = r.width * r.height;
       if (a > area) { area = a; best = v; }
     }
@@ -584,21 +608,32 @@
     return out;
   }
 
+  // A plain <video> can preload a hidden track without drawing its cues.
+  // Preserve hidden mode only for players that draw their own captions.
+  function usesCustomCaptions(v, tracks) {
+    if (v._imTrackMode === 'hidden') return true;
+    if (!tracks.some(t => t.mode === 'hidden')) return false;
+    if (host === 'cinesrc.st' || host.endsWith('.cinesrc.st')) return true;
+    if (tracks.some(t => typeof t.oncuechange === 'function')) return true;
+    const root = v.closest('.video-js, .plyr, .jwplayer') || v.parentElement;
+    return !!(root && root.querySelector('.vjs-text-track-display, .plyr__captions, .jw-captions, [style*="--subtitle-overlay-bottom"]'));
+  }
+
   let focusedCcTrack = null;
-  function refreshTrackFocus(tracks) {
+  function refreshTrackFocus(tracks, custom) {
     if (!osdState.ccOpen) {
       focusedCcTrack = null;
       return false;
     }
-    const focus = reconcileTrackFocus(tracks, focusedCcTrack);
+    const focus = reconcileTrackFocus(tracks, focusedCcTrack, custom);
     osdState.ccIndex = focus.index;
-    focusedCcTrack = tracks[focus.index - 1] || null;
+    focusedCcTrack = trackFocus(tracks[focus.index - 1]);
     if (!tracks.length) osdState.ccOpen = false;
     return focus.lost;
   }
 
-  function applyTrackChoice(v, tracks, idx) {
-    const onMode = preferredTrackMode(tracks, v._imTrackMode);
+  function applyTrackChoice(v, tracks, idx, custom) {
+    const onMode = preferredTrackMode(tracks, v._imTrackMode, custom);
     v._imTrackMode = onMode;
     for (let i = 0; i < tracks.length; i++) {
       try { tracks[i].mode = (idx > 0 && i === idx - 1) ? onMode : 'disabled'; } catch (e) {}
@@ -866,8 +901,9 @@
     osdThumb.style.display = onScrub ? 'block' : 'none';
 
     const tracks = getTracks(v);
-    refreshTrackFocus(tracks);
-    const activeCc = activeTrackIndex(tracks);
+    const custom = usesCustomCaptions(v, tracks);
+    refreshTrackFocus(tracks, custom);
+    const activeCc = activeTrackIndex(tracks, custom);
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
       : (tracks.length > 0 ? 'CC: Off' : 'CC unavailable');
@@ -936,7 +972,8 @@
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
       const tracks = getTracks(v);
-      const lostTrack = refreshTrackFocus(tracks);
+      const custom = usesCustomCaptions(v, tracks);
+      const lostTrack = refreshTrackFocus(tracks, custom);
       // Never apply OK to a replacement row before the viewer has seen it.
       if (lostTrack && key === 'ok') {
         renderOsd(v);
@@ -958,9 +995,9 @@
         return;
       }
       if (!prevCcOpen && osdState.ccOpen) {
-        osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks) });
+        osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks, custom) });
       }
-      focusedCcTrack = osdState.ccOpen ? tracks[osdState.ccIndex - 1] || null : null;
+      focusedCcTrack = osdState.ccOpen ? trackFocus(tracks[osdState.ccIndex - 1]) : null;
       if (step.action === 'toggle') {
         if (v.paused) v.play().catch(() => {}); else v.pause();
       } else if (step.action === 'play') {
@@ -971,7 +1008,7 @@
         const dur = isFinite(v.duration) ? v.duration : Infinity;
         v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (step.action === 'fwd15' ? SEEK : -SEEK)));
       } else if (step.action === 'cc_pick') {
-        applyTrackChoice(v, tracks, osdState.ccIndex);
+        applyTrackChoice(v, tracks, osdState.ccIndex, custom);
       } else if (step.action === 'speed') {
         const idx = SPEEDS.indexOf(v.playbackRate);
         v.playbackRate = SPEEDS[(idx + 1) % SPEEDS.length];
@@ -980,7 +1017,7 @@
     }
     const below = shouldRelayOuter(outer, fs || inFullscreen);
     for (let i = 0; i < media.length; i++) {
-      if (media[i].tagName !== 'IFRAME') continue;
+      if (media[i].tagName !== 'IFRAME' || !isPlayerMedia(media[i], fs)) continue;
       try { media[i].contentWindow.postMessage({ imTvKey: key, imOuter: !!below }, '*'); } catch (e) {}
     }
   }
@@ -1234,7 +1271,7 @@
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
     hideCss.textContent +=
       '.search-box.im-drafting input:not(.im-phone-draft),.search-box.im-drafting button[aria-label="Clear search"]{display:none!important}' +
-      '.movie-grid .poster-button:focus{outline:3px solid #fff;outline-offset:3px}' +
+      '.movie-grid .poster-button:focus{outline:3px solid #fff;outline-offset:-3px}' +
       '.search-box.im-has-voice{gap:4px;padding:6px 4px 6px 8px}' +
       '.search-box.im-has-voice input{flex:1;min-width:0}' +
       '.search-box.im-has-voice button{flex-shrink:0}' +
@@ -1352,6 +1389,7 @@
     function endDraft(draft) {
       const box = draft.closest('.search-box');
       if (!box) return null;
+      clearTimeout(draft._imTypingTimer);
       draft.remove();
       box.classList.remove('im-drafting');
       return box.querySelector('input');
@@ -1360,7 +1398,7 @@
     function commitPhoneSearch(input, value) {
       const field = input.classList.contains('im-phone-draft') ? endDraft(input) : input;
       if (field && field.isConnected) {
-        setReactInputValue(field, value);
+        if (field.value !== value) setReactInputValue(field, value);
         field.blur();
       }
       hidePhoneSuggest();
@@ -1381,15 +1419,35 @@
         });
       };
       input._imLoadSuggest = schedule;
-      input.addEventListener('input', () => schedule());
+      input.addEventListener('input', e => {
+        if (!draft && searchBox.classList.contains('im-drafting')) return;
+        schedule();
+        if (draft && input._imTyped) {
+          // The watch page animates away on the first edit. Keep typing in the
+          // independent field until the site can accept the whole search.
+          clearTimeout(input._imTypingTimer);
+          if (!e.isComposing) input._imTypingTimer = setTimeout(() => {
+            const original = searchBox.querySelector('input:not(.im-phone-draft)');
+            if (original && input.isConnected && document.activeElement === input) {
+              setReactInputValue(original, input.value);
+            }
+          }, 220);
+        }
+      });
       // A tap can refocus the window before pointerdown reaches a visible row.
       // Rebuilding the menu then would let the tap through to the page behind it.
       const reopen = () => {
         if (activeSearchBox === searchBox && suggestDrop.classList.contains('open')) return;
         if (input.value.trim().length >= 2 || (guesses && guesses.length)) schedule(guesses);
       };
-      if (!draft) input.addEventListener('focus', reopen);
-      else input.addEventListener('click', reopen);
+      if (draft) {
+        input.addEventListener('click', reopen);
+      } else {
+        input.addEventListener('focus', () => {
+          if (document.querySelector('.watch-page')) startPhoneDraft(input.value, undefined, true);
+          else reopen();
+        });
+      }
       const submit = () => {
         if (draft && input.isConnected) commitPhoneSearch(input, input.value);
         else hidePhoneSuggest();
@@ -1455,6 +1513,17 @@
       }
     }
 
+    // A navigation click must win over the delayed blur submission, including
+    // when reduced motion makes the destination appear immediately.
+    document.addEventListener('click', e => {
+      const t = e.target;
+      if (!t.closest || !t.closest('a,button,[role="button"]') || (suggestDrop && suggestDrop.contains(t))) return;
+      const draft = document.querySelector('.search-box .im-phone-draft');
+      if (draft) {
+        endDraft(draft);
+        hidePhoneSuggest();
+      }
+    }, true);
     document.addEventListener('pointerdown', (e) => {
       if (!suggestDrop || !suggestDrop.classList.contains('open')) return;
       const t = e.target;
@@ -1470,7 +1539,7 @@
     window.addEventListener('resize', repositionOpenSuggest);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', repositionOpenSuggest);
 
-    window.__imVoiceSearch = (query, alternatives) => {
+    function startPhoneDraft(query, alternatives, typed) {
       hidePhoneSuggest();
       if (window.__imSearch) window.__imSearch.cancelPoster();
       const box = document.querySelector('.header-tools .search-box');
@@ -1480,6 +1549,7 @@
       if (!draft) {
         draft = document.createElement('input');
         draft.type = 'search';
+        draft.maxLength = 100;
         draft.className = 'im-phone-draft';
         draft.placeholder = original.placeholder;
         draft.setAttribute('aria-label', original.getAttribute('aria-label') || 'Search titles');
@@ -1487,11 +1557,14 @@
         box.insertBefore(draft, original);
         bindPhoneInput(draft, box);
       }
+      clearTimeout(draft._imTypingTimer);
+      draft._imTyped = typed;
       draft.value = String(query || '').slice(0, 100);
       draft.focus();
       try { draft.setSelectionRange(draft.value.length, draft.value.length); } catch (e) {}
-      draft._imLoadSuggest(alternatives || []);
-    };
+      draft._imLoadSuggest(typed ? undefined : (alternatives || []));
+    }
+    window.__imVoiceSearch = (query, alternatives) => startPhoneDraft(query, alternatives, false);
 
     let phoneUiScheduled = false;
     const schedulePhoneSearchUi = () => {
