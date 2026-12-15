@@ -288,6 +288,35 @@ test('TV controls stay above a fullscreen video without popovers and release the
   assert.equal(m.window.__imTvOsdBack(), false);
 });
 
+for (const tv of [true, false]) {
+  test(`${tv ? 'TV controls' : 'Phone seek badges'} follow the actual fullscreen video inside shadow roots`, () => {
+    const m = make(tv), video = m.video();
+    const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+    m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+    let target = video;
+    for (let depth = 0; depth < 2; depth++) {
+      const child = target;
+      const host = el('custom-player');
+      host.shadowRoot = el('shadow-root', {
+        host, fullscreenElement:child,
+        querySelectorAll: selector => selector === '*' || selector.split(', ').includes(child.tagName.toLowerCase()) ? [child] : []
+      });
+      host.shadowRoot.appendChild(child);
+      target = host;
+    }
+    m.document.fullscreenElement = target;
+    m.nodes.push(target);
+    m.window.__imFs(true);
+    if (tv) m.window.__imTvKey('ok');
+    else doubleTap(m, video);
+    assert.equal(dialog.open, true);
+    assert.equal(dialog.parentNode, m.document.body);
+    if (tv) assert.equal(m.window.__imTvOsdBack(), true);
+    else m.advance(700);
+    assert.equal(dialog.open, false);
+  });
+}
+
 test('TV OK rechecks a highlighted shortcut and still clicks a visible replacement', () => {
   const m = make(), box = el('section'), v = m.video();
   m.document.fullscreenElement = box;

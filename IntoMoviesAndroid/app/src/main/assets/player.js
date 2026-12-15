@@ -421,9 +421,20 @@
     return out;
   }
 
+  // The document reports the host when a player fullscreens a node inside its shadow tree.
+  function fullscreenTarget() {
+    let el = document.fullscreenElement || document.webkitFullscreenElement;
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.fullscreenElement || el.shadowRoot.webkitFullscreenElement;
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  }
+
   function largestPlayerMedia(media, includeFrames) {
     let best = null, area = 0;
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const fs = fullscreenTarget();
     for (const v of media) {
       if (v.tagName !== 'VIDEO' && !(includeFrames && v.tagName === 'IFRAME')) continue;
       if (!isPlayerMedia(v, fs)) continue;
@@ -467,8 +478,7 @@
 
   // Bubble shown on the left or right of the video (22% clears the phone lock button).
   let badge = null, hideTimer = null;
-  function overlayContainer() {
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+  function overlayContainer(fs) {
     if (fs && fs.tagName !== 'VIDEO') return fs.shadowRoot || fs;
     if (fs && fs.tagName === 'VIDEO') return document.body || document.documentElement || fs.parentElement;
     return document.body || document.documentElement;
@@ -478,8 +488,8 @@
   // can put a transparent dialog in the top layer even without popovers.
   function mountOverlay(el) {
     let dialog = el._imDialog;
-    let container = overlayContainer();
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const fs = fullscreenTarget();
+    let container = overlayContainer(fs);
     if (fs && fs.tagName === 'VIDEO' && typeof el.showPopover !== 'function') {
       if (!dialog) {
         dialog = el._imDialog = document.createElement('dialog');
@@ -499,7 +509,7 @@
   function promoteTopLayer(el, showNow) {
     if (!showNow && el && el._imDialog && el._imDialog.open) el._imDialog.close();
     if (!el || typeof el.showPopover !== 'function') return;
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const fs = fullscreenTarget();
     const needPopover = !!(fs && fs.tagName === 'VIDEO' && showNow);
     try {
       if (needPopover) {
@@ -822,7 +832,7 @@
 
   function isPromptVisible(el) {
     if (!el || el.disabled || !el.getClientRects || !el.getClientRects().length) return false;
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const fs = fullscreenTarget();
     if (fs && !containsDeep(fs, el)) return false;
     const r = el.getBoundingClientRect();
     const left = Math.max(0, r.left), right = Math.min(window.innerWidth, r.right);
@@ -1078,7 +1088,7 @@
   function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
     // Validate child windows against the same snapshot used for video selection and relay.
     syncPlaying(active);
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    const fs = fullscreenTarget();
     syncChildOsd(active);
     const v = active && active.tagName === 'VIDEO' ? active : null;
     if (!v && osdState.visible) {
