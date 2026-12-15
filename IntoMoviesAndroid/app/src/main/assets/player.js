@@ -411,6 +411,7 @@
       sr.addEventListener('timeupdate', onPromptTimeUpdate, true);
       sr.addEventListener('seeked', onPromptSeeked, true);
     }
+    watchBuffering(sr);
   }
 
   function queryAllDeep(selector, root) {
@@ -1156,31 +1157,38 @@
     }
   }
 
+  let promptRetries = [];
+  function cancelPromptRetries() {
+    promptRetries.forEach(id => clearTimeout(id));
+    promptRetries = [];
+  }
   function checkPromptSoon() {
-    if (!TV || host === 'intomovies.vercel.app') return;
-    requestAnimationFrame(syncPromptHighlight);
-    setTimeout(syncPromptHighlight, 250);
-    setTimeout(syncPromptHighlight, 800);
-    setTimeout(syncPromptHighlight, 2000);
+    if (!TV || host === 'intomovies.vercel.app' || !promptObserver) return;
+    // Pause, ended and child-player updates can arrive in one burst.
+    cancelPromptRetries();
+    schedulePromptScan();
+    promptRetries = [250, 800, 2000].map(ms => setTimeout(schedulePromptScan, ms));
   }
 
   let promptObserver = null, promptScanRaf = false;
+  function schedulePromptScan() {
+    if (!promptObserver || promptScanRaf) return;
+    promptScanRaf = true;
+    requestAnimationFrame(() => {
+      promptScanRaf = false;
+      if (promptObserver) syncPromptHighlight();
+    });
+  }
   function syncPromptObserver() {
     if (!TV || host === 'intomovies.vercel.app' || typeof MutationObserver !== 'function') return;
     const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
     if (!fs) {
+      cancelPromptRetries();
       if (promptObserver) { promptObserver.disconnect(); promptObserver = null; }
       return;
     }
     if (promptObserver || !document.documentElement) return;
-    promptObserver = new MutationObserver(() => {
-      if (promptScanRaf) return;
-      promptScanRaf = true;
-      requestAnimationFrame(() => {
-        promptScanRaf = false;
-        syncPromptHighlight();
-      });
-    });
+    promptObserver = new MutationObserver(schedulePromptScan);
     promptObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
@@ -1189,11 +1197,11 @@
     const now = performance.now();
     if (now - lastSkipCheck < 400) return;
     lastSkipCheck = now;
-    requestAnimationFrame(syncPromptHighlight);
+    schedulePromptScan();
   }
   function onPromptSeeked(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
-    requestAnimationFrame(syncPromptHighlight);
+    schedulePromptScan();
   }
 
   if (TV && host !== 'intomovies.vercel.app') {
@@ -1502,6 +1510,7 @@
   }
 
   function setFullscreen(on) {
+    if (inFullscreen && !on) clearStall();
     inFullscreen = !!on;
     if (!TV && window.imInlinePip) refreshInlinePip();
     if (!inFullscreen) backRequest = null;
@@ -1621,6 +1630,7 @@
   function setPip(mode) {
     if (TV || !['inline', 'fullscreen', 'off'].includes(mode)) return;
     if (mode === pipMode && mode !== 'inline') return;
+    clearStall();
     clearPipLayout();
     pipMode = mode;
     const media = queryAllDeep('video, iframe');
@@ -1720,17 +1730,102 @@
     if (e.target && e.target.tagName === 'VIDEO') syncPlaying();
   }
   function onMediaPauseEvent(e) {
+    if (stall && stall.video === e.target) clearStall();
     if (e.target && e.target.tagName === 'VIDEO' && !e.target.seeking) {
       syncPlaying();
       checkPromptSoon();
     }
   }
   function onMediaEndedEvent(e) {
+    if (stall && stall.video === e.target) clearStall();
     if (e.target && e.target.tagName === 'VIDEO') {
       syncPlaying();
       checkPromptSoon();
     }
   }
+  // Streams sometimes stop at a tiny discontinuity between segments.
+  // Arm only on media events, with one bounded retry per stalled position.
+  let stall = null;
+  function clearStall() {
+    if (!stall) return;
+    clearTimeout(stall.timer);
+    if (stall.visibility) stall.visibility.disconnect();
+    stall.video.removeEventListener('timeupdate', stall.progress);
+    if (stall.notice && badge && badge.textContent === stall.notice) hide();
+    stall = null;
+  }
+
+  function stillStuck(s, afterRetry = false) {
+    const v = s.video;
+    return stall === s && !document.hidden && s.visible && pipMode === 'off' &&
+      v.currentSrc === s.src && v.srcObject === s.object && !v.paused && !v.ended &&
+      (afterRetry || !v.seeking) && Math.abs(v.currentTime - s.at) < 0.75 && activeVideo() === v;
+  }
+
+  function retryBuffer(s) {
+    if (!stillStuck(s)) { clearStall(); return; }
+    const v = s.video, at = v.currentTime;
+    // Never reload the provider, jump a missing scene or rebuild its MediaSource.
+    // A same-position seek can also restart a pending request on a seekable stream.
+    try {
+      let target = null;
+      const ranges = v.buffered;
+      for (let i = 0; i < ranges.length; i++) {
+        const start = ranges.start(i);
+        if (start > at && start - at <= 0.5 && ranges.end(i) > start + 0.05) {
+          target = start + 0.05;
+          break;
+        }
+      }
+      if (target === null && v.readyState < 3) {
+        const seekable = v.seekable;
+        for (let i = 0; i < seekable.length; i++) {
+          if (seekable.start(i) <= at && at < seekable.end(i)) target = at;
+        }
+      }
+      if (target !== null) v.currentTime = target;
+    } catch (e) { /* The provider may have removed a buffered range. */ }
+    s.timer = setTimeout(() => {
+      if (!stillStuck(s, true)) { clearStall(); return; }
+      const back = TV && (inFullscreen || fullscreenTarget()) ? 'Press Back and try' : 'Try';
+      s.notice = 'Buffering at ' + fmtTime(at) + '. ' + back + ' another server.';
+      show(s.notice, 'L', true);
+      hideTimer = setTimeout(hide, 8000);
+    }, 10000);
+  }
+
+  function watchBuffering(root) {
+    const waiting = e => {
+      const v = e.target;
+      if (!v || v.tagName !== 'VIDEO' || v.paused || v.ended || v.seeking || !(v.currentTime > 0) ||
+          document.hidden || pipMode !== 'off') return;
+      if (!inFullscreen && !fullscreenTarget() && window === window.top && !inWatchPlayer(v)) return;
+      if (stall && stall.video === v && stall.src === v.currentSrc && stall.object === v.srcObject &&
+          Math.abs(v.currentTime - stall.at) < 0.75) return;
+      if (activeVideo() !== v) return;
+      clearStall();
+      const s = stall = {video:v, at:v.currentTime, src:v.currentSrc, object:v.srcObject};
+      // A provider may leave a previous server playing in an offscreen iframe.
+      // Observe only during the stall, including clipping by parent frames.
+      s.visible = !!(inFullscreen || fullscreenTarget());
+      if (typeof IntersectionObserver === 'function') {
+        s.visibility = new IntersectionObserver(entries => {
+          s.visible = entries[entries.length - 1].intersectionRatio > 0;
+        });
+        s.visibility.observe(v);
+      }
+      s.progress = () => {
+        if (stall === s && Math.abs(v.currentTime - s.at) >= 0.75) clearStall();
+      };
+      v.addEventListener('timeupdate', s.progress);
+      s.timer = setTimeout(() => retryBuffer(s), 12000);
+    };
+    root.addEventListener('waiting', waiting, true);
+    root.addEventListener('stalled', waiting, true);
+    root.addEventListener('emptied', e => { if (stall && stall.video === e.target) clearStall(); }, true);
+  }
+  watchBuffering(document);
+  window.addEventListener('pagehide', clearStall);
   document.addEventListener('play', onMediaPlayEvent, true);
   document.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
@@ -1826,6 +1921,9 @@
     }
     const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
       || e.data.imExitFs === true;
+    // Providers also post time, buffering and analytics messages. Only our
+    // frame protocol needs a walk through the page and its shadow roots.
+    if (!reportsState && e.data.imFsQuery !== true) return;
     const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
       const active = reportsState ? largestPlayerMedia(media, true) : null;

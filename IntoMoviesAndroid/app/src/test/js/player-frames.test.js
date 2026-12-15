@@ -17,6 +17,7 @@ function el(tag, extra = {}) {
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
     contains(node) { return this === node || this.children.some(child => child.contains(node)); },
     addEventListener(k, fn) { handlers[k] = fn; },
+    removeEventListener(k, fn) { if (handlers[k] === fn) delete handlers[k]; },
     emit(k, event) { handlers[k]?.(event); },
     getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
     getClientRects: () => [{}]
@@ -76,6 +77,11 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   vm.runInNewContext(src, {
     document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
+    IntersectionObserver:class {
+      constructor(callback) { this.callback = callback; }
+      observe(v) { this.callback([{intersectionRatio:v.offscreen ? 0 : 1}]); }
+      disconnect() {}
+    },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
     Event, KeyboardEvent:class extends Event {
@@ -114,6 +120,116 @@ function pipFixture(parent) {
   }
   return {...env, mount, reports, styles};
 }
+
+test('unrelated provider messages do not scan the TV page or schedule player work', () => {
+  const {window, document, nodes} = make(true);
+  const replies = [];
+  const source = {postMessage:m=>replies.push(m)};
+  nodes.push(el('iframe', {contentWindow:source}));
+  const query = document.querySelectorAll;
+  let scans = 0;
+  document.querySelectorAll = selector => {
+    if (selector === '*') scans++;
+    return query(selector);
+  };
+  for (let i = 0; i < 200; i++) window.emit('message', {source, data:{progress:i}});
+  assert.equal(scans, 0);
+  window.emit('message', {source, data:{imFsQuery:true}});
+  assert.equal(replies[0].imFs, false);
+  assert.equal(scans, 1);
+});
+
+function bufferingTv() {
+  const env = make();
+  const film = env.video();
+  film.paused = false;
+  film.readyState = 2;
+  film.buffered = {length:1, start:()=>60.2, end:()=>75};
+  film.seekable = {length:1, start:()=>0, end:()=>300};
+  env.nodes.push(film);
+  env.window.__imFs(true);
+  const emit = name => env.document.emit(name, {target:film});
+  emit('playing');
+  emit('waiting');
+  return {...env, film, emit};
+}
+
+test('TV crosses one small buffer gap and stops retrying until playback advances', () => {
+  const {advance, film, emit, document} = bufferingTv();
+  advance(11999);
+  assert.equal(film.currentTime, 60);
+  emit('stalled');
+  advance(2);
+  assert.ok(film.currentTime > 60.2 && film.currentTime < 60.3);
+  const retried = film.currentTime;
+  emit('waiting');
+  advance(11000);
+  assert.match(document.body.children.at(-1).textContent, /server/i);
+  emit('waiting');
+  advance(25000);
+  assert.equal(film.currentTime, retried);
+});
+
+test('TV stall recovery respects progress, pause, exit, source changes and hidden players', () => {
+  for (const cancel of [
+    e => { e.film.currentTime = 66; e.emit('timeupdate'); },
+    e => { e.film.pause(); e.emit('pause'); },
+    e => e.window.__imFs(false),
+    e => { e.film.currentSrc = 'another-episode'; },
+    e => { e.film.checkVisibility = () => false; },
+    e => { e.film.seeking = true; }
+  ]) {
+    const e = bufferingTv();
+    cancel(e);
+    const position = e.film.currentTime;
+    e.advance(25000);
+    assert.equal(e.film.currentTime, position);
+    assert.equal(e.document.body.children.length, 0);
+  }
+});
+
+test('phone inline playback retries a seekable stream once at the same position without skipping a scene', () => {
+  for (const offscreen of [false, true]) {
+    const e = make(false, {postMessage(){}});
+    const v = e.video();
+    v.paused = false;
+    v.offscreen = offscreen;
+    v.buffered = {length:1, start:()=>75, end:()=>90};
+    v.seekable = {length:1, start:()=>0, end:()=>300};
+    v.readyState = 2;
+    const seeks = [];
+    Object.defineProperty(v, 'currentTime', {get:()=>60, set:t=>seeks.push(t)});
+    e.nodes.push(v);
+    e.document.emit('waiting', {target:v});
+    // A nested provider asks its parent to confirm fullscreen several times at startup.
+    e.window.emit('message', {source:e.window.parent, data:{imFs:false}});
+    e.advance(13000);
+    e.document.emit('waiting', {target:v});
+    e.advance(16000);
+    assert.deepEqual(seeks, offscreen ? [] : [60]);
+    if (offscreen) assert.equal(e.document.body.children.length, 0);
+    else assert.match(e.document.body.children.at(-1).textContent, /1:00.*another server/);
+  }
+});
+
+test('a phone stall clears as soon as playback advances or enters PiP', () => {
+  for (const pip of [false, true]) {
+    const e = pipFixture();
+    const v = e.mount(e.video());
+    v.paused = false;
+    v.buffered = {length:1, start:()=>60.2, end:()=>80};
+    e.document.emit('waiting', {target:v});
+    if (pip) e.window.__imPip('inline');
+    else {
+      v.currentTime = 62;
+      v.emit('timeupdate');
+      v.currentTime = 60;
+    }
+    e.advance(25000);
+    assert.equal(v.currentTime, 60);
+    assert.equal(e.document.body.children.length, 0);
+  }
+});
 
 test('page PiP follows active watch playback and excludes previews, pause and ended media', () => {
   const {document, video, mount, reports, nodes} = pipFixture();

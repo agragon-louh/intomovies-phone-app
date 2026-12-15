@@ -64,6 +64,10 @@
   var style = document.createElement('style');
   style.textContent =
     '.tv-mode-toggle{display:none !important}' +
+    // Avoid animating every result card while the watch page is being released.
+    // Preserve the site's focus ring and the watch-page exit transition.
+    '.tv-mode .movie-card,.tv-mode .tv-dialog-backdrop,.tv-mode .tv-dialog{animation:none!important}' +
+    '.tv-mode .poster-wrap,.tv-mode .poster-play{transition:none!important}' +
     'html.im-fs .tv-fullscreen .tv-player-controls{display:none !important}' +
     '.tv-dialog-backdrop.im-search-bar{background:rgba(0,0,0,0.32) !important;place-items:start center !important;padding:18px 5vw 0 !important;pointer-events:none !important}' +
     '.tv-dialog-backdrop.im-search-bar .tv-dialog{width:min(1160px,90vw) !important;max-height:none !important;padding:14px 18px !important;border-radius:18px !important;pointer-events:auto !important;overflow:visible !important}' +
@@ -362,7 +366,7 @@
   function commitSearchAndClose() {
     var input = document.querySelector('.im-search-input');
     var raw = input ? String(input.value || '') : '';
-    if (raw.slice(0, 100) !== readSiteSearch()) {
+    if (raw.slice(0, 100) !== readSiteSearch() || (raw.trim() && document.querySelector('.watch-page'))) {
       clearTvSuggest();
       syncSearchValue(raw, true);
     } else {
@@ -380,7 +384,7 @@
     // On a watch page the first change starts an animated exit. Until that
     // completes, each new key replaces the previous change in the site's state.
     var watch = document.querySelector('.watch-page');
-    if (watch && (target !== cur || leavingWatch === watch || (choice && target))) {
+    if (watch && (target !== cur || leavingWatch === watch || (closeAfter && target))) {
       if (leavingWatch !== watch) {
         leavingWatch = watch;
         if (cur) {
