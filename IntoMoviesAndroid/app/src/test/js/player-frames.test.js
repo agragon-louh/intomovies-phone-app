@@ -108,9 +108,10 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   });
   function changeStyle(target) {
     for (const notify of observers) notify([{type:'attributes', attributeName:'style', oldValue:'', target}]);
-    for (const fn of frames.splice(0)) fn();
+    paint();
   }
-  return {nodes, document, window, video, advance, changeStyle};
+  function paint() { for (const fn of frames.splice(0)) fn(); }
+  return {nodes, document, window, video, advance, changeStyle, paint};
 }
 
 function pipFixture(parent) {
@@ -128,7 +129,7 @@ function pipFixture(parent) {
   function mount(media, watch = true) {
     const attrs = new Set();
     Object.assign(media, {
-      isConnected:true, getRootNode:()=>document, matches:()=>true,
+      nodeType:1, isConnected:true, getRootNode:()=>document, matches:()=>true,
       closest:s => watch && s === '.watch-page .player' ? document : null,
       setAttribute:k=>attrs.add(k), removeAttribute:k=>attrs.delete(k), attrs
     });
@@ -311,6 +312,20 @@ test('style changes disarm Home and move inline PiP from a retained player to it
   e.changeStyle(a);
   assert.equal(a.attrs.size, 0);
   assert.ok(b.attrs.has('data-im-pip-media'));
+});
+
+test('Home readiness follows the final painted state after a provider fades out and back in', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  v.play();
+  e.document.emit('playing', {target:v});
+  e.changeStyle(v);
+  v.checkVisibility = () => false;
+  e.document.emit('transitionend', {target:v});
+  e.paint();
+  v.checkVisibility = () => true;
+  e.document.emit('animationend', {target:v});
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle','playing']);
 });
 
 test('a nested pause during a seek and source reset disarm Home after startup', () => {

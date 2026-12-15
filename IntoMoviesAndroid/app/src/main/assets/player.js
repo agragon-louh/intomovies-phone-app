@@ -1630,19 +1630,25 @@
 
   function observePipMedia(root) {
     if (window === window.top && !window.imInlinePip) return;
+    const affectsPlayer = el => el.nodeType === 1 &&
+      (el.matches('iframe,video') || el.shadowRoot || el.querySelector('iframe,video'));
+    // A class or style mutation can precede the final painted state by many frames.
+    for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+      root.addEventListener(event, e => {
+        if (affectsPlayer(e.target)) schedulePipCheck();
+      }, true);
+    }
     new MutationObserver(changes => {
       // Hit testing may briefly enable pointer events and restore the same style.
       const seen = new Set();
       for (const c of changes) {
         if (c.type === 'childList') {
-          if ([...c.addedNodes, ...c.removedNodes].some(n =>
-            n.nodeType === 1 && (n.matches('iframe,video') || n.shadowRoot || n.querySelector('iframe,video')))) {
+          if ([...c.addedNodes, ...c.removedNodes].some(affectsPlayer)) {
             return schedulePipCheck();
           }
         } else if (!seen.has(c.target)) {
           seen.add(c.target);
-          if (c.target.getAttribute(c.attributeName) !== c.oldValue &&
-              (c.target.matches('iframe,video') || c.target.shadowRoot || c.target.querySelector('iframe,video'))) {
+          if (c.target.getAttribute(c.attributeName) !== c.oldValue && affectsPlayer(c.target)) {
             return schedulePipCheck();
           }
         }
