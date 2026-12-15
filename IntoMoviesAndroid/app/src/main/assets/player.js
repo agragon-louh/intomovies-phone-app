@@ -1640,14 +1640,17 @@
     }
     new MutationObserver(changes => {
       // Hit testing may briefly enable pointer events and restore the same style.
-      const seen = new Set();
+      const seenStyles = new Set();
       for (const c of changes) {
         if (c.type === 'childList') {
           if ([...c.addedNodes, ...c.removedNodes].some(affectsPlayer)) {
             return schedulePipCheck();
           }
-        } else if (!seen.has(c.target)) {
-          seen.add(c.target);
+        } else {
+          if (c.attributeName === 'style') {
+            if (seenStyles.has(c.target)) continue;
+            seenStyles.add(c.target);
+          }
           if (c.target.getAttribute(c.attributeName) !== c.oldValue && affectsPlayer(c.target)) {
             return schedulePipCheck();
           }

@@ -109,8 +109,8 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     play() { this.paused = false; return Promise.resolve(); },
     pause() { this.paused = true; }
   });
-  function changeStyle(target) {
-    for (const notify of observers) notify([{type:'attributes', attributeName:'style', oldValue:'', target}]);
+  function changeStyle(target, preceding = []) {
+    for (const notify of observers) notify([...preceding, {type:'attributes', attributeName:'style', oldValue:'', target}]);
     paint();
   }
   function paint() { for (const fn of frames.splice(0)) fn(); }
@@ -315,6 +315,17 @@ test('style changes disarm Home and move inline PiP from a retained player to it
   e.changeStyle(a);
   assert.equal(a.attrs.size, 0);
   assert.ok(b.attrs.has('data-im-pip-media'));
+});
+
+test('an unchanged class in a mutation batch cannot mask a visibility change on the same frame', () => {
+  const e = pipFixture();
+  const frame = e.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  e.window.emit('message', {source:frame.contentWindow, data:{imPlaying:true}});
+  e.paint();
+  frame.getAttribute = name => name === 'class' ? 'film' : 'visibility:hidden';
+  frame.checkVisibility = () => false;
+  e.changeStyle(frame, [{type:'attributes', attributeName:'class', oldValue:'film', target:frame}]);
+  assert.deepEqual(e.reports, ['playing','idle']);
 });
 
 test('Home readiness follows the final painted state after a provider fades out and back in', () => {
