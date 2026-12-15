@@ -35,8 +35,8 @@ final class TvCursor {
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
     private int scrollGen;                  // bumped on hide/cancel to abort pending edgeScroll steps
-    private int tapGen;                     // bumped on cancel/exit to abort pending tapCenter up
     private Runnable pendingTapUp;
+    private Runnable pendingTapCancel;
     private float dragLastX, dragLastY;
     private long dragDownTime;
     private boolean videoMode;              // a fullscreen video is up: hide when idle
@@ -108,12 +108,13 @@ final class TvCursor {
         cancelPress();
     }
 
-    private void cancelTapCenter() {
-        tapGen++;
-        if (pendingTapUp != null) {
-            ui.removeCallbacks(pendingTapUp);
-            pendingTapUp = null;
-        }
+    void cancelTapCenter() {
+        if (pendingTapUp == null) return;
+        ui.removeCallbacks(pendingTapUp);
+        Runnable cancel = pendingTapCancel;
+        pendingTapUp = null;
+        pendingTapCancel = null;
+        cancel.run();
     }
 
     void hide() {
@@ -232,19 +233,20 @@ final class TvCursor {
     /** One tap in the middle of the screen (starts a player the highlight just put fullscreen). */
     void tapCenter() {
         View t = target.get();
-        if (t == null) return;
+        if (!videoMode || t == null || !t.isAttachedToWindow()) return;
         cancelTapCenter();
-        int g = ++tapGen;
         float cx = root.getWidth() / 2f, cy = root.getHeight() / 2f;
         long down = SystemClock.uptimeMillis();
-        send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
+        pendingTapCancel = () -> send(t, down, MotionEvent.ACTION_CANCEL, cx, cy);
         pendingTapUp = () -> {
             pendingTapUp = null;
-            if (tapGen == g && videoMode && t.isAttachedToWindow()) {
+            pendingTapCancel = null;
+            if (t.isAttachedToWindow()) {
                 send(t, down, MotionEvent.ACTION_UP, cx, cy);
             }
         };
         ui.postDelayed(pendingTapUp, 60);
+        send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
     }
 
     private void press() {

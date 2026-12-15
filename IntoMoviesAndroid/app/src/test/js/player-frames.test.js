@@ -34,10 +34,29 @@ function make(tv = true, parent) {
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   window.top = window.parent = parent || window;
   let t = 1000;
+  const timers = new Set();
+  function schedule(fn, ms, repeat) {
+    const timer = {fn, at:t+ms, repeat};
+    timers.add(timer);
+    return timer;
+  }
+  function advance(ms) {
+    const end = t + ms;
+    while (timers.size) {
+      const next = [...timers].sort((a,b) => a.at-b.at)[0];
+      if (next.at > end) break;
+      t = next.at;
+      if (next.repeat) next.at += next.repeat;
+      else timers.delete(next);
+      next.fn();
+    }
+    t = end;
+  }
   vm.runInNewContext(src, {
     document, window, location:{hostname:'player.example'},
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
-    performance:{now:() => t}, setTimeout() {}, setInterval() {}, clearTimeout() {}, clearInterval() {},
+    performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
+    clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
     Event, getComputedStyle:() => ({opacity:'1', display:'block'})
   });
   const video = () => el('video', {
@@ -45,7 +64,7 @@ function make(tv = true, parent) {
     play() { this.paused = false; return Promise.resolve(); },
     pause() { this.paused = true; }
   });
-  return {nodes, document, window, video, advance(ms) { t += ms; }};
+  return {nodes, document, window, video, advance};
 }
 
 function doubleTap(m, v) {
@@ -165,4 +184,82 @@ test('double tap prefers the touched video over a larger visible sibling', () =>
   m.nodes.push(other, film);
   doubleTap(m, film);
   assert.deepEqual([film.currentTime, other.currentTime], [75, 60]);
+});
+
+test('TV keys follow one visible frame through translations, clipping and stacking', () => {
+  const m = make(), box = el('section'), sent = [];
+  m.document.fullscreenElement = box;
+  function player(name) {
+    const f = box.appendChild(el('iframe', {contentWindow:{postMessage(data) {
+      if (data.imTvKey) sent.push([name, data.imTvKey]);
+    }}}));
+    m.nodes.push(f);
+    return f;
+  }
+  const a = player('a'), b = player('b');
+  const original = a.getBoundingClientRect;
+  a.getBoundingClientRect = () => ({left:2100,right:4020,top:0,bottom:1080});
+  m.window.__imTvKey('ok');
+  a.getBoundingClientRect = original;
+  m.document.elementsFromPoint = () => [b, box]; // a is clipped away
+  m.window.__imTvKey('media_play');
+  m.document.elementsFromPoint = () => [b, a, box];
+  m.window.__imTvKey('media_fwd');
+  m.document.elementsFromPoint = () => [a, b, box];
+  m.window.__imTvKey('media_pause');
+  assert.deepEqual(sent, [['b','ok'],['b','media_play'],['b','media_fwd'],['a','media_pause']]);
+});
+
+test('Back follows the visible child even if its open controls were temporarily hidden', () => {
+  const m = make(), box = el('section'), sent = [];
+  const source = {postMessage(data){ if (data.imTvKey) sent.push(data.imTvKey); }};
+  const frame = box.appendChild(el('iframe',{contentWindow:source}));
+  m.document.fullscreenElement = box;
+  m.nodes.push(frame);
+  m.window.emit('message',{source,data:{imOsdOpen:true}});
+  frame.checkVisibility = () => false;
+  assert.equal(m.window.__imTvOsdBack(), false);
+  frame.checkVisibility = () => true;
+  assert.equal(m.window.__imTvOsdBack(), true);
+  assert.deepEqual(sent,['back']);
+  m.window.emit('message',{source,data:{imOsdOpen:false}});
+  assert.equal(m.window.__imTvOsdBack(), false);
+});
+
+test('double tap preserves playback when the provider toggles it on the first tap', () => {
+  for (const paused of [true, false]) {
+    const m = make(false), v = m.video();
+    v.paused = paused;
+    m.document.fullscreenElement = v;
+    m.nodes.push(v);
+    for (let i = 0; i < 2; i++) {
+      let prevented = false;
+      m.document.emit('touchstart', {touches:[{clientX:1500,clientY:500}], composedPath:() => [v]});
+      m.document.emit('touchend', {preventDefault(){prevented = true;}, stopPropagation(){}});
+      if (!prevented) v.paused = !v.paused;
+      m.advance(120);
+    }
+    assert.equal(v.currentTime,75);
+    assert.equal(v.paused,paused);
+  }
+});
+
+test('cancel discards rewind, restores speed and separates taps without breaking normal holds', () => {
+  const m = make(false), v = m.video();
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  const down = x => m.document.emit('touchstart',{touches:[{clientX:x,clientY:300}],composedPath:()=>[v]});
+  const up = () => m.document.emit('touchend',{preventDefault(){},stopPropagation(){}});
+  const cancel = () => m.document.emit('touchcancel');
+  down(100); m.advance(1100); cancel();
+  assert.equal(v.currentTime,60);
+  down(100); m.advance(1100); up();
+  assert.equal(v.currentTime,57);
+  v.playbackRate = 1.25;
+  down(1500); m.advance(500);
+  assert.equal(v.playbackRate,2);
+  cancel();
+  assert.equal(v.playbackRate,1.25);
+  down(1500); up(); m.advance(70); down(1500); cancel(); m.advance(70); down(1500); up();
+  assert.equal(v.currentTime,57);
 });

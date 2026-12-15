@@ -338,10 +338,14 @@
   }
 
   var searchDialogWasOpen = false;
-  function closeSearchBar(choice) {
+  function cancelSearchSync() {
     searchGen++;
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     suppressSearchFocus = false;
+  }
+
+  function closeSearchBar(choice) {
+    cancelSearchSync();
     clearTvSuggest();
     var input = document.querySelector('.im-search-input');
     var q = input ? String(input.value || '').trim() : '';
@@ -355,7 +359,6 @@
     var input = document.querySelector('.im-search-input');
     var raw = input ? String(input.value || '') : '';
     if (raw.slice(0, 100) !== readSiteSearch()) {
-      suppressSearchFocus = true;
       clearTvSuggest();
       syncSearchValue(raw, true);
     } else {
@@ -366,8 +369,8 @@
   function syncSearchValue(targetText, closeAfter, choice) {
     var target = String(targetText || '').slice(0, 100);
     var cur = readSiteSearch();
-    searchGen++;
-    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    cancelSearchSync();
+    suppressSearchFocus = closeAfter;
     var myGen = searchGen;
 
     // On a watch page the first change starts an animated exit. Until that
@@ -504,7 +507,6 @@
     suggestList.setAttribute('aria-label', 'Search suggestions');
 
     function pickSuggestion(it) {
-      suppressSearchFocus = true;
       clearTvSuggest();
       input.value = it.title;
       syncSearchValue(it.title, true, it);
@@ -710,7 +712,7 @@
   }
 
   function applyVoiceDraft(input, q, alternatives) {
-    suppressSearchFocus = false;
+    cancelSearchSync();
     if (window.__imSearch) window.__imSearch.cancelPoster();
     input.value = q;
     if (input._imLoadSuggest) input._imLoadSuggest(alternatives || []);
@@ -761,9 +763,7 @@
     var dialogOpen = !!document.querySelector('.tv-dialog-backdrop.im-search-bar');
     if (searchDialogWasOpen && !dialogOpen) {
       leavingWatch = null;
-      suppressSearchFocus = false;
-      searchGen++;
-      if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+      cancelSearchSync();
       clearTvSuggest();
     }
     searchDialogWasOpen = dialogOpen;

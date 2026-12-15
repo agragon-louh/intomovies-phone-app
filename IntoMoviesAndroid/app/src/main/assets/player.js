@@ -429,6 +429,17 @@
       const w = Math.min(window.innerWidth, r.right) - Math.max(0, r.left);
       const h = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
       if (w <= 0 || h <= 0) continue;
+      // A translated or clipped iframe can have a full-size layout box. Compare
+      // the painted media at its visible center, ignoring the player's controls.
+      if (includeFrames) {
+        const root = v.getRootNode ? v.getRootNode() : document;
+        if (root.elementsFromPoint) {
+          const stack = root.elementsFromPoint(Math.max(0,r.left) + w/2, Math.max(0,r.top) + h/2);
+          const front = stack.find(el => (el.tagName === 'IFRAME' || el.tagName === 'VIDEO')
+            && isPlayerMedia(el, fs));
+          if (front ? front !== v : getComputedStyle(v).pointerEvents !== 'none') continue;
+        }
+      }
       const a = w * h;
       if (a > area) { area = a; best = v; }
     }
@@ -504,13 +515,13 @@
   let isPlaying = false;
   let video = null, side = null, startX = 0, startY = 0, moved = false;
   let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1, rewound = 0;
-  let lastTapTime = 0, lastSide = null, seekTotal = 0, wasPlaying = false;
+  let lastTapTime = -Infinity, lastSide = null, seekTotal = 0, wasPlaying = false;
 
-  function stopHold() {
+  function stopHold(commit) {
     if (holding === 'R' && video) video.playbackRate = savedRate;
     clearInterval(rewindTimer);
     rewindTimer = null;
-    if (holding === 'L' && video && rewound > 0) {
+    if (commit && holding === 'L' && video && rewound > 0) {
       video.currentTime = Math.max(0, video.currentTime - rewound);
     }
     rewound = 0;
@@ -518,15 +529,24 @@
     hide();
   }
 
+  function cancelGesture() {
+    clearTimeout(holdTimer);
+    if (holding) stopHold(false);
+    video = null;
+    lastTapTime = -Infinity;
+    lastSide = null;
+    seekTotal = 0;
+  }
+
   // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
   if (!TV) {
     document.addEventListener('touchstart', e => {
-      if (holding) stopHold();
+      if (holding || e.touches.length !== 1) { cancelGesture(); return; }
+      const previous = video;
       video = null;
       moved = false;
-      if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
       if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
-      if (isInteractiveTarget(e)) return;
+      if (isInteractiveTarget(e)) { cancelGesture(); return; }
       const path = e.composedPath ? e.composedPath() : [e.target];
       const touched = path.find(el => el && el.tagName === 'VIDEO');
       video = touched ? biggestVideo([touched]) : biggestVideo();
@@ -539,7 +559,10 @@
       noSelect();
       startX = t.clientX; startY = t.clientY;
       side = startX < r.left + r.width / 2 ? 'L' : 'R';
-      if (performance.now() - lastTapTime > DOUBLE_MS) wasPlaying = !video.paused;
+      if (previous !== video || side !== lastSide || performance.now() - lastTapTime >= DOUBLE_MS) {
+        lastTapTime = -Infinity;
+        wasPlaying = !video.paused;
+      }
 
       clearTimeout(holdTimer);
       holdTimer = setTimeout(() => {
@@ -570,14 +593,13 @@
     document.addEventListener('touchend', e => {
       clearTimeout(holdTimer);
       if (holding) {
-        stopHold();
+        stopHold(true);
         e.preventDefault(); e.stopPropagation();
         return;
       }
       if (!video) return;
       if (moved) {
-        seekTotal = 0;
-        lastTapTime = 0;
+        cancelGesture();
         return;
       }
       const now = performance.now();
@@ -587,7 +609,9 @@
         const dur = isFinite(video.duration) ? video.duration : Infinity;
         video.currentTime = Math.min(dur, Math.max(0, video.currentTime + d));
         show(side === 'R' ? `${seekTotal}s  ▶▶` : `◀◀  ${seekTotal}s`, side, false);
+        // The first tap may have toggled playback in the provider's own UI.
         if (wasPlaying && video.paused) video.play().catch(() => {});
+        else if (!wasPlaying && !video.paused) video.pause();
         e.preventDefault(); e.stopPropagation();
         lastTapTime = now;
         return;
@@ -597,7 +621,7 @@
       lastSide = side;
     }, { capture: true, passive: false });
 
-    document.addEventListener('touchcancel', () => { clearTimeout(holdTimer); if (holding) stopHold(); }, true);
+    document.addEventListener('touchcancel', cancelGesture, true);
   }
 
   // ---- Netflix-style TV fullscreen OSD ---------------------------------------------------
@@ -606,7 +630,18 @@
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
-  let childOsdOpen = false, osdChildSource = null, playingChildSource = null, lastReportedOsdOpen = false;
+  let childOsdOpen = false, playingChildSource = null, lastReportedOsdOpen = false;
+  let openChildren = new WeakSet();
+
+  // A player hidden during a server change does not resend its open state on return.
+  // Remember each child's state, but let only the current player claim Back.
+  function syncChildOsd(active) {
+    const open = !!(active && active.tagName === 'IFRAME' && openChildren.has(active.contentWindow));
+    if (childOsdOpen === open) return;
+    childOsdOpen = open;
+    notifyOsdOpen(osdState.visible || open);
+    syncPromptHighlight();
+  }
 
   function notifyOsdOpen(open) {
     const flag = !!open;
@@ -991,11 +1026,16 @@
     }
   }
 
-  function handleTvKey(key, outer, media = queryAllDeep('video, iframe')) {
+  function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
     // Validate child windows against the same snapshot used for video selection and relay.
     pruneChildSources(media);
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    const v = biggestVideo(media);
+    syncChildOsd(active);
+    const v = active && active.tagName === 'VIDEO' ? active : null;
+    if (!v && osdState.visible) {
+      osdState.visible = osdState.ccOpen = false;
+      renderOsd(null);
+    }
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
       const endPrompt = findPromptButton();
       if (endPrompt) {
@@ -1050,10 +1090,9 @@
       }
       renderOsd(v);
     }
-    const below = shouldRelayOuter(outer, fs || inFullscreen);
-    for (let i = 0; i < media.length; i++) {
-      if (media[i].tagName !== 'IFRAME' || !isPlayerMedia(media[i], fs)) continue;
-      try { media[i].contentWindow.postMessage({ imTvKey: key, imOuter: !!below }, '*'); } catch (e) {}
+    if (active && active.tagName === 'IFRAME') {
+      const below = shouldRelayOuter(outer, fs || inFullscreen);
+      try { active.contentWindow.postMessage({ imTvKey: key, imOuter: below }, '*'); } catch (e) {}
     }
   }
   window.__imTvKey = handleTvKey;
@@ -1115,10 +1154,9 @@
       document.activeElement.blur();
     }
     if (!inFullscreen) {
-      clearTimeout(holdTimer);
-      if (holding) stopHold();
+      cancelGesture();
       childOsdOpen = false;
-      osdChildSource = null;
+      openChildren = new WeakSet();
       notifyOsdOpen(false);
       if (osdState.visible) {
         osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
@@ -1227,15 +1265,6 @@
   }
 
   function pruneChildSources(frames) {
-    if (!frames && (childOsdOpen || playingChildSource)) frames = queryAllDeep('iframe');
-    // An iframe can stay mounted after a server switch. Only the visible
-    // player receives Back, so hidden controls must not intercept it.
-    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource, frames, true))) {
-      childOsdOpen = false;
-      osdChildSource = null;
-      notifyOsdOpen(osdState.visible);
-      syncPromptHighlight();
-    }
     if (isPlaying && playingChildSource && !isFromChild(playingChildSource, frames)) {
       isPlaying = false;
       playingChildSource = null;
@@ -1259,7 +1288,8 @@
       }
       return;
     }
-    if (isFromChild(e.source, undefined, e.data.imOsdOpen === true)) {
+    const media = typeof e.data.imOsdOpen === 'boolean' ? queryAllDeep('video, iframe') : undefined;
+    if (isFromChild(e.source, media)) {
       if (e.data.imFsQuery === true) {
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
@@ -1280,15 +1310,9 @@
         if (!isPlaying) checkPromptSoon();
       }
       if (typeof e.data.imOsdOpen === 'boolean') {
-        if (e.data.imOsdOpen) {
-          childOsdOpen = true;
-          osdChildSource = e.source;
-        } else if (!osdChildSource || osdChildSource === e.source || !isFromChild(osdChildSource, undefined, true)) {
-          childOsdOpen = false;
-          osdChildSource = null;
-        }
-        notifyOsdOpen(osdState.visible || childOsdOpen);
-        syncPromptHighlight();
+        if (e.data.imOsdOpen) openChildren.add(e.source);
+        else openChildren.delete(e.source);
+        syncChildOsd(largestPlayerMedia(media, true));
       }
       if (e.data.imExitFs === true) {
         requestExitFullscreen();
@@ -1297,11 +1321,11 @@
   });
 
   window.__imTvOsdBack = () => {
-    if (!osdState.visible && !childOsdOpen) return false;
     const media = queryAllDeep('video, iframe');
-    pruneChildSources(media);
-    if (!osdState.visible && !childOsdOpen) return false;
-    handleTvKey('back', true, media);
+    const active = largestPlayerMedia(media, true);
+    syncChildOsd(active);
+    if (!childOsdOpen && !(active && active.tagName === 'VIDEO' && osdState.visible)) return false;
+    handleTvKey('back', true, media, active);
     return true;
   };
 

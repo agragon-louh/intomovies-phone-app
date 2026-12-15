@@ -87,6 +87,7 @@ public class MainActivity extends Activity {
     private final java.util.concurrent.ExecutorService bg =
             java.util.concurrent.Executors.newFixedThreadPool(2);
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final FallbackAutoplay fallbackAutoplay = new FallbackAutoplay(ui::postDelayed);
     private static final int REQ_VOICE = 701;
     private boolean docStartScripts;
     private boolean hasVoice;
@@ -235,6 +236,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                cancelFallbackAutoplay();
                 loadFailed = false;
                 nav.pageStarted();
                 if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
@@ -262,6 +264,7 @@ public class MainActivity extends Activity {
              *  instead of letting the whole app crash. */
             @Override
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                cancelFallbackAutoplay();
                 long now = android.os.SystemClock.elapsedRealtime();
                 // Crashed again within 30 s: that page probably keeps crashing it, so don't reopen it.
                 startAtHome = lastRendererCrash != 0 && now - lastRendererCrash < 30_000;
@@ -291,6 +294,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onShowCustomView(View v, CustomViewCallback cb) {
+                cancelFallbackAutoplay();
                 if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
                 fullscreenView = v;
                 fullscreenCallback = cb;
@@ -307,9 +311,9 @@ public class MainActivity extends Activity {
                     tvCursor.hide();
                     pushNavActive(web, false);
                     // The player box is a fallback of tvnav.js; the site has its own fullscreen button.
-                    if (!nav.siteTv()) startPlayerIfAsked();
+                    if (!nav.siteTv() && !webPaused) startPlayerIfAsked();
                     ui.postDelayed(() -> {
-                        if (fullscreenView != null) {
+                        if (fullscreenView == v) {
                             web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
                         }
                     }, 700);
@@ -329,6 +333,7 @@ public class MainActivity extends Activity {
             @Override
             public void onHideCustomView() {
                 if (fullscreenView == null) return;
+                cancelFallbackAutoplay();
                 if (touchUi != null) touchUi.onExitFullscreen();
                 root.removeView(fullscreenView);
                 fullscreenView = null;
@@ -503,13 +508,23 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
-        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && tvCursor != null && tvCursor.isShown()) {
-            tvCursor.hide();
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (fullscreenView != null) cancelFallbackAutoplay();
+            if (tvCursor != null && tvCursor.isShown()) tvCursor.hide();
         }
         if (touchUi != null && touchUi.handleTouch(e, isInPictureInPictureMode(), super::dispatchTouchEvent)) {
             return true;
         }
         return super.dispatchTouchEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (fullscreenView != null && (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_SCROLL)) {
+            cancelFallbackAutoplay();
+        }
+        return super.dispatchGenericMotionEvent(e);
     }
 
     private String readAsset(String name) {
@@ -548,6 +563,7 @@ public class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && fullscreenView != null) setSystemBarsHidden(true);
+        if (!hasFocus && fullscreenView != null) cancelFallbackAutoplay();
     }
 
     private void loadBlocklist() {
@@ -603,6 +619,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (fullscreenView != null) cancelFallbackAutoplay();
         if (backPending) return;
         if (!isLocked() && fullscreenView != null && isTv && docStartScripts) {
             backPending = true;
@@ -685,6 +702,9 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (fullscreenView != null && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            cancelFallbackAutoplay();
+        }
         boolean locked = isLocked();
         if (isTv && fullscreenView != null && !locked) {
             String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
@@ -853,19 +873,39 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * OK on the player box (tvnav.js) puts the player's frame fullscreen and leaves a time stamp in
-     * window.__imTvFs. If it is fresh, tap the middle once to start the player, and a bit later
+     * OK on the player box (tvnav.js) puts the player's frame fullscreen and records the request.
+     * If it is fresh, tap the middle once to start the player, and a bit later
      * send Play (which does nothing if it already plays), since the tap may have paused one that
      * started by itself.
      */
     private void startPlayerIfAsked() {
-        web.evaluateJavascript("(function(){var t=window.__imTvFs||0;window.__imTvFs=0;"
-                + "return t>0&&Date.now()-t<5000})()", v -> {
-            if (!"true".equals(v) || fullscreenView == null) return;
-            ui.postDelayed(() -> { if (fullscreenView != null) tvCursor.tapCenter(); }, 800);
-            ui.postDelayed(() -> { if (fullscreenView != null) web.evaluateJavascript(
-                    MediaKeys.script(MediaKeys.PLAY), null); }, 2200);
+        int request = fallbackAutoplay.begin();
+        web.evaluateJavascript("(function(){var r=window.__imTvFs;window.__imTvFs=null;"
+                + "if(!r||!r.frame||!(Date.now()-r.at<5000))return false;"
+                + "r.frame.__imFallbackAutoplay={id:" + request + ",src:r.src};"
+                + "return true})()", value -> {
+            if (!"true".equals(value)) return;
+            fallbackAutoplay.schedule(request,
+                    () -> web.evaluateJavascript(fallbackPlayerScript(request, "return true"), samePlayer -> {
+                        if (fallbackAutoplay.isCurrent(request) && "true".equals(samePlayer)) {
+                            tvCursor.tapCenter();
+                        }
+                    }),
+                    () -> web.evaluateJavascript(fallbackPlayerScript(request, MediaKeys.script(MediaKeys.PLAY)), null));
         });
+    }
+
+    /** Check the same frame in the page before each delayed action, including an in-place server change. */
+    private static String fallbackPlayerScript(int request, String action) {
+        return "(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;"
+                + "var r=f&&f.__imFallbackAutoplay;"
+                + "if(!r||r.id!==" + request + "||f.getAttribute('src')!==r.src)return false;"
+                + action + "})()";
+    }
+
+    private void cancelFallbackAutoplay() {
+        fallbackAutoplay.cancel();
+        if (tvCursor != null) tvCursor.cancelTapCenter();
     }
 
     /**
@@ -989,6 +1029,7 @@ public class MainActivity extends Activity {
     /** In picture-in-picture the activity is paused but must keep playing. */
     @Override
     protected void onPause() {
+        cancelFallbackAutoplay();
         super.onPause();
         if (updater != null) updater.onPause();
         ui.removeCallbacks(holdTick);
@@ -1005,6 +1046,7 @@ public class MainActivity extends Activity {
     /** Fully hidden (including the small window being closed): stop playback. */
     @Override
     protected void onStop() {
+        cancelFallbackAutoplay();
         super.onStop();
         if (web != null && !webPaused) {
             web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE), null);
@@ -1025,6 +1067,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelFallbackAutoplay();
         BlockSwClient c = swClient;
         if (c != null) c.clearIf(this);
         if (updater != null) updater.onDestroy();

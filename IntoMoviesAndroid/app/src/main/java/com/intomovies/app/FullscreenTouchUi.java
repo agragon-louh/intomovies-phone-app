@@ -59,7 +59,7 @@ final class FullscreenTouchUi {
 
     private boolean fullscreen;
     private boolean locked;
-    private boolean unlockedThisPress;
+    private boolean lockPressActive;
     private int cutoutLeft, cutoutTop, cutoutRight;
 
     private int swipe = SW_NONE;
@@ -113,42 +113,42 @@ final class FullscreenTouchUi {
         hideLock = () -> lockButton.animate().alpha(0f).setDuration(200)
                 .withEndAction(() -> lockButton.setVisibility(View.GONE));
         unlockNow = () -> {
-            unlockedThisPress = true;
+            if (!lockPressActive || !locked) return;
+            lockPressActive = false;
             setLocked(false);
+            lockButton.setScaleX(1f);
+            lockButton.setScaleY(1f);
             lockButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             showLockButton();
         };
 
         lockButton.setOnTouchListener((v, e) -> {
-            switch (e.getAction()) {
-                case MotionEvent.ACTION_DOWN:
-                    unlockedThisPress = false;
-                    ui.removeCallbacks(hideLock);
-                    lockButton.animate().cancel();
-                    lockButton.setAlpha(1f);
-                    lockButton.setVisibility(View.VISIBLE);
-                    if (locked) {
-                        lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(1000);
-                        ui.postDelayed(unlockNow, 1000);
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    lockButton.animate().cancel();
-                    lockButton.setScaleX(1f);
-                    lockButton.setScaleY(1f);
-                    if (locked) {
-                        ui.removeCallbacks(unlockNow);
-                        if (e.getAction() == MotionEvent.ACTION_UP) {
-                            Toast.makeText(act, "Hold the lock to unlock", Toast.LENGTH_SHORT).show();
-                        }
-                    } else if (e.getAction() == MotionEvent.ACTION_UP && !unlockedThisPress) {
-                        setLocked(true);
-                    }
-                    unlockedThisPress = false;
-                    showLockButton();
-                    return true;
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                lockPressActive = true;
+                ui.removeCallbacks(hideLock);
+                lockButton.animate().cancel();
+                lockButton.setAlpha(1f);
+                if (locked) {
+                    lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(1000);
+                    ui.postDelayed(unlockNow, 1000);
+                }
+                return true;
             }
+            if (!lockPressActive) return true;
+            boolean inside = continuesLockPress(lockPressActive, action, e.getX(), e.getY(),
+                    v.getWidth(), v.getHeight(), touchSlop);
+            if (inside && action == MotionEvent.ACTION_MOVE) return true;
+            lockPressActive = false;
+            ui.removeCallbacks(unlockNow);
+            lockButton.animate().cancel();
+            lockButton.setScaleX(1f);
+            lockButton.setScaleY(1f);
+            if (inside && action == MotionEvent.ACTION_UP) {
+                if (locked) Toast.makeText(act, "Hold the lock to unlock", Toast.LENGTH_SHORT).show();
+                else setLocked(true);
+            }
+            showLockButton();
             return true;
         });
 
@@ -232,6 +232,12 @@ final class FullscreenTouchUi {
 
     boolean isLocked() { return locked; }
 
+    static boolean continuesLockPress(boolean active, int action, float x, float y,
+                                      int width, int height, int slop) {
+        return active && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)
+                && x >= -slop && x < width + slop && y >= -slop && y < height + slop;
+    }
+
     void setCutoutInsets(int left, int top, int right) {
         if (cutoutLeft == left && cutoutTop == top && cutoutRight == right) return;
         cutoutLeft = left;
@@ -258,6 +264,7 @@ final class FullscreenTouchUi {
 
     void onExitFullscreen() {
         fullscreen = false;
+        lockPressActive = false;
         ui.removeCallbacks(showLockDelayed);
         ui.removeCallbacks(unlockNow);
         ui.removeCallbacks(hideLock);
@@ -276,6 +283,7 @@ final class FullscreenTouchUi {
     }
 
     void onEnterPip() {
+        lockPressActive = false;
         ui.removeCallbacks(showLockDelayed);
         ui.removeCallbacks(unlockNow);
         ui.removeCallbacks(hideLock);
@@ -333,9 +341,9 @@ final class FullscreenTouchUi {
         if (swipe == SW_BRIGHT || swipe == SW_VOLUME) {
             boolean ownFingerUp = action == MotionEvent.ACTION_POINTER_UP
                     && e.getPointerId(e.getActionIndex()) == swipePointer;
-            if (action == MotionEvent.ACTION_MOVE) moveSwipe(e);
-            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
-                    || ownFingerUp) endSwipe();
+            boolean released = action == MotionEvent.ACTION_UP || ownFingerUp;
+            if (action == MotionEvent.ACTION_MOVE || released) moveSwipe(e);
+            if (released || action == MotionEvent.ACTION_CANCEL) endSwipe();
             return true;
         }
         if (fullscreen && !locked) {
@@ -419,7 +427,6 @@ final class FullscreenTouchUi {
         } else {
             startLevel = 0.5f;
         }
-        downY = swipeY(e);
         MotionEvent cancel = MotionEvent.obtain(e);
         cancel.setAction(MotionEvent.ACTION_CANCEL);
         passToSuper.accept(cancel);
@@ -432,9 +439,13 @@ final class FullscreenTouchUi {
         return i >= 0 ? e.getY(i) : downY;
     }
 
+    static float swipeLevel(float start, float down, float y, int height) {
+        if (height <= 0) return start;
+        return Math.max(0f, Math.min(1f, start + (down - y) / (height * 0.75f)));
+    }
+
     private void moveSwipe(MotionEvent e) {
-        float level = startLevel + (downY - swipeY(e)) / (root.getHeight() * 0.75f);
-        level = Math.max(0f, Math.min(1f, level));
+        float level = swipeLevel(startLevel, downY, swipeY(e), root.getHeight());
         if (swipe == SW_BRIGHT) {
             level = Math.max(0.01f, level);
             videoBrightness = level;
