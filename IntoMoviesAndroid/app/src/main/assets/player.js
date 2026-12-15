@@ -275,7 +275,7 @@
   // Hide the player's own screen lock (Cinesrc/"Wave"): the app has its own lock.
   const hideCss = document.createElement('style');
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
-  if (TV) hideCss.textContent += 'dialog.im-tv-overlay::backdrop{background:transparent}';
+  hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
   if (host === 'intomovies.vercel.app') {
     hideCss.textContent +=
@@ -474,7 +474,30 @@
     return document.body || document.documentElement;
   }
 
+  // A fullscreen VIDEO covers all normal document siblings. Older WebViews
+  // can put a transparent dialog in the top layer even without popovers.
+  function mountOverlay(el) {
+    let dialog = el._imDialog;
+    let container = overlayContainer();
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && fs.tagName === 'VIDEO' && typeof el.showPopover !== 'function') {
+      if (!dialog) {
+        dialog = el._imDialog = document.createElement('dialog');
+        dialog.className = 'im-player-overlay';
+        dialog.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;background:transparent;' +
+          'overflow:visible;outline:none;pointer-events:none';
+      }
+      if (typeof dialog.showModal === 'function') {
+        if (dialog.parentNode !== container) container.appendChild(dialog);
+        if (!dialog.open) dialog.showModal();
+        container = dialog;
+      }
+    } else if (dialog && dialog.open) dialog.close();
+    if (el.parentNode !== container) container.appendChild(el);
+  }
+
   function promoteTopLayer(el, showNow) {
+    if (!showNow && el && el._imDialog && el._imDialog.open) el._imDialog.close();
     if (!el || typeof el.showPopover !== 'function') return;
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     const needPopover = !!(fs && fs.tagName === 'VIDEO' && showNow);
@@ -497,8 +520,7 @@
         `pointer-events:none;padding:${pad};border-radius:999px;background:rgba(0,0,0,.55);` +
         `color:#fff;font:${font};transition:opacity .2s;opacity:0`;
     }
-    const container = overlayContainer();
-    if (badge.parentNode !== container) container.appendChild(badge);
+    mountOverlay(badge);
     badge.textContent = text;
     badge.style.left = side === 'L' ? '22%' : 'auto';
     badge.style.right = side === 'R' ? '22%' : 'auto';
@@ -958,28 +980,6 @@
     return next;
   }
 
-  // A fullscreen VIDEO covers all normal document siblings. Older WebViews
-  // can put a transparent dialog in the top layer even without popovers.
-  let osdDialog = null;
-  function mountOsd() {
-    let container = overlayContainer();
-    const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    if (fs && fs.tagName === 'VIDEO' && typeof osdRoot.showPopover !== 'function') {
-      if (!osdDialog) {
-        osdDialog = document.createElement('dialog');
-        osdDialog.className = 'im-tv-overlay';
-        osdDialog.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;background:transparent;' +
-          'overflow:visible;outline:none;pointer-events:none';
-      }
-      if (typeof osdDialog.showModal === 'function') {
-        if (osdDialog.parentNode !== container) container.appendChild(osdDialog);
-        if (!osdDialog.open) osdDialog.showModal();
-        container = osdDialog;
-      }
-    } else if (osdDialog && osdDialog.open) osdDialog.close();
-    if (osdRoot.parentNode !== container) container.appendChild(osdRoot);
-  }
-
   function renderOsd(v, fromTick) {
     if (!TV) return;
     ensureOsd();
@@ -989,7 +989,6 @@
       osdHideTimer = null;
       if (osdRoot) {
         promoteTopLayer(osdRoot, false);
-        if (osdDialog && osdDialog.open) osdDialog.close();
         osdRoot.style.opacity = '0';
         osdRoot.style.display = 'none';
       }
@@ -1003,7 +1002,7 @@
     notifyOsdOpen(true);
     syncPromptHighlight();
 
-    mountOsd();
+    mountOverlay(osdRoot);
     if (document.documentElement) document.documentElement.classList.add('im-osd-open');
 
     const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -1206,6 +1205,7 @@
       document.activeElement.blur();
     }
     if (!inFullscreen) {
+      hide();
       cancelGesture();
       childOsdOpen = false;
       openChildren = new WeakSet();

@@ -248,6 +248,29 @@ test('TV subtitle selection, Back, Off and transport keys', () => {
   assert.deepEqual([v.paused,v.currentTime],[false,75]);
 });
 
+test('phone seek and hold badges use the fullscreen fallback and always dismiss', () => {
+  const m = make(false), v = m.video();
+  const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+  m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  m.window.__imFs(true);
+  doubleTap(m, v);
+  assert.equal(dialog.open, true);
+  assert.match(dialog.children[0].textContent, /15s/);
+  m.advance(700);
+  assert.equal(dialog.open, false);
+  for (const event of ['touchend','touchcancel']) {
+    m.document.emit('touchstart',{touches:[{clientX:1500,clientY:300}],composedPath:()=>[v]});
+    m.advance(500);
+    assert.equal(dialog.open, true);
+    assert.match(dialog.children[0].textContent, /2×/);
+    m.document.emit(event, {preventDefault(){},stopPropagation(){}});
+    assert.equal(dialog.open, false);
+    assert.equal(v.playbackRate, 1);
+  }
+});
+
 test('TV controls stay above a fullscreen video without popovers and release the dialog on Back', () => {
   const m = make(), v = m.video();
   const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
