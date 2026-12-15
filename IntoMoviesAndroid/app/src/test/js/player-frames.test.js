@@ -23,7 +23,7 @@ function el(tag, extra = {}) {
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false, hostname = 'player.example') {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports) {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -34,6 +34,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   });
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   window.top = window.parent = parent || window;
+  if (pipReports) window.imInlinePip = {postMessage: value => pipReports.push(value)};
   if (phoneSearch) {
     document.createElement = tag => {
       const node = el(tag);
@@ -89,6 +90,92 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   });
   return {nodes, document, window, video, advance};
 }
+
+function pipFixture(parent) {
+  const reports = [];
+  const env = make(false, parent, false, 'intomovies.vercel.app', reports);
+  const {document, window, nodes} = env;
+  const styles = new Set();
+  document.head.appendChild = style => {
+    styles.add(style);
+    style.remove = () => styles.delete(style);
+  };
+  window.scrollY = 145;
+  window.scrollTo = (x, y) => { window.scrollY = y; };
+  function mount(media, watch = true) {
+    const attrs = new Set();
+    Object.assign(media, {
+      isConnected:true, getRootNode:()=>document,
+      closest:s => watch && s === '.watch-page .player' ? document : null,
+      setAttribute:k=>attrs.add(k), removeAttribute:k=>attrs.delete(k), attrs
+    });
+    nodes.push(media);
+    return media;
+  }
+  return {...env, mount, reports, styles};
+}
+
+test('page PiP follows active watch playback and excludes previews, pause and ended media', () => {
+  const {document, video, mount, reports, nodes} = pipFixture();
+  const preview = mount(video(), false);
+  preview.play();
+  document.emit('playing', {target:preview});
+  assert.deepEqual(reports, []);
+  nodes.pop();
+  const film = mount(video());
+  film.play();
+  document.emit('playing', {target:film});
+  film.pause();
+  document.emit('pause', {target:film});
+  film.play();
+  document.emit('playing', {target:film});
+  film.ended = true;
+  document.emit('ended', {target:film});
+  assert.deepEqual(reports, ['playing','idle','playing','idle']);
+});
+
+test('page PiP isolates the active frame, restores scroll and clears temporary styles', () => {
+  const {window, mount, reports, styles} = pipFixture();
+  const received = [];
+  const film = mount(el('iframe', {contentWindow:{postMessage:m=>received.push(m.imPip)}}));
+  const hidden = mount(el('iframe', {checkVisibility:()=>false, contentWindow:{postMessage(){}}}));
+  const playing = f => window.emit('message', {source:f.contentWindow, data:{imPlaying:true}});
+  playing(hidden);
+  assert.deepEqual(reports, []);
+  playing(film);
+  assert.deepEqual(reports, ['playing']);
+  window.__imPip('inline');
+  assert.ok(film.attrs.has('data-im-pip-media'));
+  assert.equal(hidden.attrs.size, 0);
+  assert.match([...styles][0].textContent, /position:fixed/);
+  window.scrollY = 0;
+  window.__imPip('off');
+  assert.equal(window.scrollY, 145);
+  assert.equal(film.attrs.size, 0);
+  assert.equal(styles.size, 0);
+  assert.deepEqual(received, ['inline','off']);
+});
+
+test('only parent can hide embedded captions and PiP never changes the selected tracks', () => {
+  const parent = {postMessage(){}};
+  const {window, styles, mount, video} = pipFixture(parent);
+  const film = mount(video());
+  film.textTracks = [{mode:'showing'},{mode:'disabled'}];
+  const send = (source, imPip) => window.emit('message', {source, data:{imPip}});
+  send({}, 'fullscreen');
+  assert.equal(styles.size, 0);
+  for (const mode of ['fullscreen','inline','fullscreen']) {
+    send(parent, mode);
+    const css = [...styles][0].textContent;
+    assert.match(css, /video::cue/);
+    assert.match(css, /jw-captions/);
+    assert.equal(css.includes('position:fixed'), mode === 'inline');
+    assert.deepEqual(film.textTracks.map(t=>t.mode), ['showing','disabled']);
+    send(parent, 'off');
+    assert.equal(styles.size, 0);
+    assert.equal(film.attrs.size, 0);
+  }
+});
 
 test('embedded phone and TV fullscreen survive the watch page handler, while exits and site toggles propagate', () => {
   const site = 'intomovies.vercel.app';

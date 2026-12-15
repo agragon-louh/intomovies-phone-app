@@ -120,6 +120,7 @@ public class MainActivity extends Activity {
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
     private FrameLayout root;
     private View fullscreenView;
+    private boolean inlinePipReady;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -243,6 +244,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                setInlinePipReady(false);
                 cancelFallbackAutoplay();
                 if (offline != null) offline.onLoadStarted();
                 loadFailed = false;
@@ -366,7 +368,7 @@ public class MainActivity extends Activity {
                 web.setVisibility(View.VISIBLE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
-                updater.setVideoMode(false);
+                updater.setVideoMode(isInPictureInPictureMode());
                 tvCursor.setVideoMode(false);
                 if (isTv) applyMode();
                 else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -426,7 +428,10 @@ public class MainActivity extends Activity {
             if (!isTv && hasVoice) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
-            if (!isTv) installLockVisibility(siteOrigins);
+            if (!isTv) {
+                installLockVisibility(siteOrigins);
+                installInlinePip(siteOrigins);
+            }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
             if (!isTv) classifiesSwipeTarget = installFullscreenSwipeTarget(siteOrigins);
@@ -1098,9 +1103,27 @@ public class MainActivity extends Activity {
     }
 
     // ---- Picture-in-picture -------------------------------------------------------------------
-    // Leaving the app (Home, or switching apps) during a fullscreen video shrinks it into a small
-    // window that keeps playing. Android 12+ does this smoothly by itself (auto-enter); older
-    // versions are sent into it from onUserLeaveHint.
+    // Only the main watch page can opt in. Embedded players report to their parent in player.js.
+    private void installInlinePip(Set<String> siteOrigins) {
+        if (!hasPip() || !androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, "imInlinePip", siteOrigins,
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (view != web || !isMainFrame || !isAllowedTop(sourceOrigin)
+                            || isInPictureInPictureMode() || loadFailed) return;
+                    setInlinePipReady("playing".equals(message.getData()));
+                });
+    }
+
+    private void setInlinePipReady(boolean ready) {
+        if (inlinePipReady == ready) return;
+        inlinePipReady = ready;
+        updatePipParams();
+    }
+
+    private boolean canEnterPip() {
+        return fullscreenView != null || (inlinePipReady && !loadFailed);
+    }
 
     private boolean hasPip() {
         return !isTv && getPackageManager().hasSystemFeature(
@@ -1118,7 +1141,7 @@ public class MainActivity extends Activity {
             Rect source = new Rect();
             if (fullscreenView.getGlobalVisibleRect(source) && !source.isEmpty()) b.setSourceRectHint(source);
         }
-        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(fullscreenView != null);
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canEnterPip());
         return b.build();
     }
 
@@ -1130,7 +1153,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (android.os.Build.VERSION.SDK_INT < 31 && fullscreenView != null && hasPip()) {
+        if (android.os.Build.VERSION.SDK_INT < 31 && canEnterPip() && hasPip()) {
             try { enterPictureInPictureMode(pipParams()); } catch (Exception ignored) { }
         }
     }
@@ -1138,6 +1161,11 @@ public class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration cfg) {
         super.onPictureInPictureModeChanged(inPip, cfg);
+        if (isTv || web == null) return;
+        String mode = !inPip ? "off" : fullscreenView == null ? "inline" : "fullscreen";
+        web.evaluateJavascript("window.__imPip&&window.__imPip('" + mode + "')", null);
+        if (updater != null) updater.setVideoMode(inPip || fullscreenView != null);
+        if (!inPip) setInlinePipReady(false);
         if (inPip) {
             // Nothing but the video in the small window.
             if (touchUi != null) touchUi.onEnterPip();

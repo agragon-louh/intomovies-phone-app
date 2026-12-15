@@ -1,102 +1,45 @@
 # Mini-player on Android Home
 
-Proposal for phones and tablets, based on v1.2.6 (`ec303de`).
+Phones and tablets use the same WebView and playback session in both modes.
+No second player, overlay permission or website change is required.
 
-Press Home or swipe home during a playing fullscreen movie and keep watching
-in Android Picture-in-Picture (PiP). Keep the same WebView, stream, playback
-position and subtitle selection. Use Android's window controls to move, expand
-or dismiss the movie. No second player or overlay permission is needed.
+| Starting point | Home | Expand |
+| --- | --- | --- |
+| Fullscreen | Keep the existing Android PiP entry behavior | Return to fullscreen |
+| Visible movie or episode playing on the watch page | Show the video alone | Restore the watch page and scroll position |
+| Paused or ended page video, browsing or a preview outside the watch player | No PiP | No change |
+| Android TV or unsupported device | Background the app and pause | No change |
 
-## Proposed behavior
+## How it works
 
-| User action | Expected result |
-| --- | --- |
-| Go Home while playing fullscreen | One floating video continues with uninterrupted sound. Hide subtitles, app controls, lock button, badges and update prompts. |
-| Expand the window | Return to the same session and original view. Restore the selected subtitles immediately. Off stays off. No reload or second audio track. |
-| Close or swipe away the window | All frames fall silent. Reopening the app must not unexpectedly restart playback. |
-| Go Home during eligible page-view playback (proposed second phase) | Show the film alone. Expand back to the watch page at the same scroll position. |
-| Go Home while paused, ended, browsing or playing a preview | No floating window. Pause any background media. |
-| Go Home on TV, with PiP disabled or on an unsupported device | Leave normally and silence playback. No prompt or crash. |
-| Press Back | Keep the current controls and fullscreen exit behavior. |
+- The active frame chain in player.js reports playback to the watch page.
+  Only the main site frame can send the inline playback signal to Android.
+  A current WebView with document-start scripts and web message support is
+  required for inline entry. Older versions retain the fullscreen path.
+- MainActivity uses the same eligibility check for Android 12+ auto-entry and
+  the older user-leave callback. The PiP callback defers updater UI and
+  tells the page which presentation to use. A fully hidden app still pauses
+  playback in all frames.
+- Page mode temporarily sizes the visible player and its nested frames to
+  the window. It keeps the media in place and removes the layout overrides
+  when leaving PiP. Fullscreen mode keeps the provider's fullscreen layout.
+- Both paths hide native cues and supported provider caption layers with
+  temporary styles. The selected track and stored preferences are unchanged.
+  Burned-in text, canvas rendering and unfamiliar overlays may remain visible.
 
-## First priority — hide subtitles only in PiP
+## Device acceptance checks
 
-The viewer wants a clean mini-player. Keep the selected language, track and
-provider preferences intact. No new setting is needed. Apply the same rule to
-fullscreen and any future page-view entry.
-
-1. Send PiP mode changes from `MainActivity.onPictureInPictureModeChanged`
-   to `player.js`, including nested player frames. Sync newly loaded frames
-   and replacement players while PiP is active. Clear temporary overrides on
-   expansion, dismissal and navigation, including a return after closing PiP.
-2. Hide custom caption layers with PiP-only styles scoped to the player
-   (CineSrc, JW, Plyr and Video.js). For native text tracks, first test cue
-   styling. If necessary, temporarily switch only showing subtitle or caption
-   tracks to hidden. Restore only tracks changed by the app on the same
-   media. Leave hidden provider tracks, metadata and stored preferences alone.
-   Text permanently embedded in the video pixels cannot be hidden separately.
-3. Test with a long cue spanning both transitions, then with new cues while
-   minimized. Check native and custom captions, Off, a replaced frame, repeated
-   entry and dismissal. Pass when no selectable captions appear in PiP and
-   expansion shows the current cue in the original language without a delay
-   until the next line, duplicate captions or a playback restart.
-
-## Existing fullscreen behavior and follow-up checks
-
-1. **Check the released app first.** On the A56, try a real embedded movie with
-   PiP allowed. Record whether the video reaches native fullscreen, enters PiP,
-   keeps playing, expands and closes silently. Repeat with permission disabled.
-   The reported website mode conflict may prevent fullscreen. If it does, use a
-   controlled fullscreen video fixture to isolate the Android transition and
-   repeat with the live provider after the site fix. Keep website changes out
-   of this repo. Record each failing step separately, including known issue 3
-   in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
-
-2. **Decide when to enter.** The manifest already opts in. In
-   `MainActivity.java`, both `pipParams()` on Android 12+ and `onUserLeaveHint()`
-   on Android 8–11 currently use fullscreen as a proxy for playback. Give both
-   paths one eligibility rule. Use the visible player's state from `player.js`
-   through the existing WebView messaging infrastructure. Verify that phone
-   and nested providers actually report it. Refresh on fullscreen entry and
-   play, pause, end or server change. Discard stale reports on navigation,
-   replacement and fullscreen exit. Keep eligibility during brief buffering
-   after play. If state is unavailable on an older WebView, retain today's
-   fullscreen fallback until a reliable signal exists. Document that a paused
-   video can still shrink in that case.
-
-   **Pass when** both entry paths agree for known states, a hidden preview
-   cannot enable PiP, and play immediately followed by Home works.
-
-3. **Check the transition and dismissal.** Trace `onPause()`, PiP mode changes,
-   `onStop()` and `onResume()` before changing their ordering. Keep the current
-   visible source bounds. Check the fixed 16:9 ratio with wide and 4:3 content.
-   Preserve `PAUSE_ALL` for a fully hidden app or failed entry. Confirm it
-   reaches nested providers before WebView suspension. Fix reproduced failures
-   and cover rapid Home, expand, Home and close in succession.
-
-   **Pass when** the movie continues in PiP, expansion restores the session,
-   and dismissal leaves no audible playback for at least ten seconds.
-
-4. **Verify across devices.** Add JVM tests for entry decisions and JS fixtures
-   for nested players, stale events and server changes. Run Gradle tests, lint,
-   release assembly and the Node suite. Exercise button and gesture navigation
-   where available on Android 12+ and the older entry path on Android 8–11.
-   Include a tablet, TV exclusion, locked playback, rotation, subtitles and a
-   pending update. Record device, WebView version, provider and outcome.
-   Mark untested combinations explicitly. Update the README with verified
-   behavior and any fallback.
-
-## Second phase recommendation — support page view
-
-Let viewers go straight Home while watching a movie or episode. Require an
-intentional play or title selection, a visible primary watch-page player and
-confirmed ongoing playback. Exclude trailers, autoplay previews, hidden
-servers and ambiguous playback. Keep the fullscreen-only fallback on providers
-where the app cannot reliably isolate the player.
-
-Prototype a temporary video-only layout across the active frame chain. Test
-that the transition never shows the whole website, forces landscape or reloads
-the stream. On expansion restore the watch page, scroll position and captions.
-If isolation fails, skip PiP and pause. Verify on the A56 with direct and
-nested players before enabling this by default. This recommendation is pending
-owner approval.
+1. On the A56, allow PiP. Play a movie on the watch page, scroll with the
+   player still visible and press Home. Check for a video-only window,
+   continuous audio and no captions. Expand and check the same scene,
+   scroll position, selected language and current cue.
+2. Repeat from fullscreen with subtitles enabled, then Off. Test native
+   captions and custom overlays on live providers. Try a server switch,
+   rotation, locked playback and rapid Home, expand and Home again.
+3. Dismiss PiP. Listen for ten seconds and reopen. Check for stray audio,
+   duplicate playback or hidden controls. Repeat with PiP permission denied.
+4. Pause or finish a page video, browse, or scroll the player out of view.
+   Home must leave without a floating window. Check that an inactive player
+   cannot keep PiP enabled.
+5. Cover gesture and button navigation, an Android 8?11 device, a tablet
+   and TV exclusion. Confirm that update prompts stay out of the small window.
