@@ -324,71 +324,20 @@
     out.dispatchEvent(new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true }));
   }
 
-  var focusResultGen = 0;
   var suppressSearchFocus = false;
-
-  function cancelFocusFirstResult() { focusResultGen++; }
-
-  window.addEventListener('keydown', function () {
-    if (focusResultGen) cancelFocusFirstResult();
-  }, true);
-  window.addEventListener('pointerdown', cancelFocusFirstResult, true);
 
   function clearTvSuggest() {
     if (window.__imSearch) window.__imSearch.cancel();
     var list = document.querySelector('.im-suggest-list');
     if (list) {
+      list._imPending = null;
       list.classList.remove('open');
       list.innerHTML = '';
     }
   }
 
-  function focusFirstResult(preferredTitle) {
-    var myGen = ++focusResultGen;
-    var prevFirst = document.querySelector('.movie-grid .poster-button');
-    var delays = [120, 400, 700, 1100, 1800];
-    var want = preferredTitle ? ('view ' + String(preferredTitle).trim().toLowerCase()) : '';
-    function attempt(isLast) {
-      if (myGen !== focusResultGen) return;
-      if (!document.documentElement.classList.contains('tv-mode')) return;
-      if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
-      var active = document.activeElement;
-      // The site restores focus to the current tab when the search dialog closes.
-      var safeToMove = !active || active === document.body
-        || (active.matches && active.matches('.nav-pills [aria-current="page"]'))
-        || (active.classList && (active.classList.contains('tv-search') || active.classList.contains('im-voice-btn')));
-      if (!safeToMove) return;
-      var posters = document.querySelectorAll('.movie-grid .poster-button');
-      var poster = null;
-      if (want && posters.length) {
-        for (var i = 0; i < posters.length; i++) {
-          var lbl = String(posters[i].getAttribute('aria-label') || '').trim().toLowerCase();
-          if (lbl === want && isShownEl(posters[i])) { poster = posters[i]; break; }
-        }
-      }
-      if (!poster) {
-        var first = posters[0];
-        if (first && (first !== prevFirst || isLast)) {
-          poster = first;
-        } else if (!isLast) {
-          return;
-        }
-      }
-      if (isShownEl(poster)) {
-        focusResultGen++;
-        poster.focus({ preventScroll: true });
-        try { poster.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
-      }
-    }
-    for (var i = 0; i < delays.length; i++) {
-      (function (last) {
-        setTimeout(function () { attempt(last); }, delays[i]);
-      })(i === delays.length - 1);
-    }
-  }
-
   var searchDialogWasOpen = false;
-  function closeSearchBar(preferredTitle) {
+  function closeSearchBar(choice) {
     searchGen++;
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     suppressSearchFocus = false;
@@ -398,25 +347,22 @@
     if (input && typeof input.blur === 'function') input.blur();
     var closeBtn = document.querySelector('.tv-dialog-backdrop.im-search-bar .tv-dialog-close');
     if (closeBtn) closeBtn.click();
-    var pick = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle : q;
-    if (q) focusFirstResult(pick);
+    if (q && window.__imSearch) window.__imSearch.followSelection(choice || {title:q}, true);
   }
 
-  function commitSearchAndClose(preferredTitle) {
+  function commitSearchAndClose() {
     var input = document.querySelector('.im-search-input');
     var raw = input ? String(input.value || '') : '';
-    var trimmed = raw.trim();
-    var titleArg = typeof preferredTitle === 'string' && preferredTitle.trim() ? preferredTitle : trimmed;
     if (raw.slice(0, 100) !== readSiteSearch()) {
       suppressSearchFocus = true;
       clearTvSuggest();
-      syncSearchValue(raw, true, titleArg);
+      syncSearchValue(raw, true);
     } else {
-      closeSearchBar(titleArg);
+      closeSearchBar();
     }
   }
 
-  function syncSearchValue(targetText, closeAfter, preferredTitle) {
+  function syncSearchValue(targetText, closeAfter, choice) {
     var target = String(targetText || '').slice(0, 100);
     var cur = readSiteSearch();
     searchGen++;
@@ -424,13 +370,13 @@
     var myGen = searchGen;
 
     if (target === cur) {
-      if (closeAfter) closeSearchBar(preferredTitle);
+      if (closeAfter) closeSearchBar(choice);
       return;
     }
     if (target === '') {
       var clr = findActionButton('Clear');
       if (clr) clr.click();
-      if (closeAfter) searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(preferredTitle); }, 24);
+      if (closeAfter) searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(choice); }, 24);
       return;
     }
     if (target.length === cur.length + 1 && target.indexOf(cur) === 0 && !closeAfter) {
@@ -453,7 +399,7 @@
         dispatchSiteKey(target.charAt(pos++));
         searchTimer = setTimeout(step, 16);
       } else if (closeAfter) {
-        searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(preferredTitle); }, 24);
+        searchTimer = setTimeout(function () { if (myGen === searchGen) closeSearchBar(choice); }, 24);
       }
     }
     searchTimer = setTimeout(step, 16);
@@ -531,7 +477,7 @@
       suppressSearchFocus = true;
       clearTvSuggest();
       input.value = it.title;
-      syncSearchValue(it.title, true, it.title);
+      syncSearchValue(it.title, true, it);
     }
 
     function focusSuggestItem(index) {
@@ -579,6 +525,8 @@
               if (idx + 1 < rowEls.length) {
                 rowEls[idx + 1].focus();
                 try { rowEls[idx + 1].scrollIntoView({ block: 'nearest' }); } catch (err) {}
+              } else if (applyPendingResults()) {
+                focusSuggestItem(0);
               }
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
@@ -609,12 +557,25 @@
       suggestList.classList.add('open');
     }
 
+    // A late result must not replace the button under OK. Show the latest
+    // list when returning to the row, or continuing past the last suggestion.
+    function applyPendingResults() {
+      var items = suggestList._imPending;
+      if (!items || !dialog.isConnected || suppressSearchFocus) return false;
+      suggestList._imPending = null;
+      renderTvSuggest(items);
+      return true;
+    }
+    row.addEventListener('focusin', applyPendingResults);
+
     function scheduleTvSuggest(text, alternatives) {
       clearTvSuggest();
       if (!window.__imSearch) return;
       window.__imSearch.schedule(text, alternatives, function (items) {
-        // Never remove a highlighted suggestion when a slower lookup completes.
-        if (dialog.isConnected && !suppressSearchFocus && !suggestList.contains(document.activeElement)) {
+        if (!dialog.isConnected || suppressSearchFocus || !items.length) return;
+        if (suggestList.contains(document.activeElement)) suggestList._imPending = items;
+        else {
+          suggestList._imPending = null;
           renderTvSuggest(items);
         }
       });
@@ -720,6 +681,7 @@
 
   function applyVoiceDraft(input, q, alternatives) {
     suppressSearchFocus = false;
+    if (window.__imSearch) window.__imSearch.cancelPoster();
     input.value = q;
     if (input._imLoadSuggest) input._imLoadSuggest(alternatives || []);
     requestAnimationFrame(function () {

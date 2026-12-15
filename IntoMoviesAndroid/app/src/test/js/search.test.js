@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   normalizeSuggestions, parseTmdbSuggestions, parseAnimeSuggestions,
-  rankSuggestions, createSearch, activeTab
+  rankSuggestions, createSearch, activeTab, findPoster
 } = require('../../main/assets/search.js');
 
 function local(titles, query, alternatives) {
@@ -66,7 +66,7 @@ test('predictive search helpers parse TMDB, AniList, and local fallback titles',
     }
   }, 6);
   assert.deepStrictEqual(anime, [
-    { title: 'Attack on Titan', meta: 'Anime · 2013' },
+    { title: 'Attack on Titan', meta: 'Anime · 2013', alias: 'Shingeki no Kyojin' },
     { title: 'Frieren', meta: 'Anime · 2023' }
   ]);
 
@@ -163,7 +163,7 @@ test('a close speech alternative does not prevent the catalogue from confirming 
   assert.deepEqual(results.at(-1), [title]);
 });
 
-test('typing after a voice search drops alternate guesses and can reuse a full list locally', async () => {
+test('typing after a voice search clears guesses and still checks for a better match', async () => {
   const posters = Array.from({length: 6}, (_, i) => 'Harry Potter and the ' + i);
   let calls = 0;
   const search = createSearch(async () => { calls++; return []; }, () => posters);
@@ -171,7 +171,7 @@ test('typing after a voice search drops alternate guesses and can reuse a full l
   await search('Hairy', ['Harry Potter'], 'movie', undefined, items => results.push(items));
   const beforeEdit = calls;
   await search('Harry Potter', undefined, 'movie', undefined, items => results.push(items));
-  assert.equal(calls, beforeEdit);
+  assert.equal(calls, beforeEdit + 1);
   assert.equal(results.at(-1).length, 6);
   assert.ok(results.at(-1).every(it => it.title.startsWith('Harry Potter')));
   await search('unrelated', undefined, 'movie', undefined, items => assert.fail('stale alternative'));
@@ -191,4 +191,68 @@ test('changing tabs keeps movie suggestions out of anime even when offline', asy
   await search('interstelar', undefined, 'anime', undefined, items => results.push(items));
   assert.equal(results.length, 1);
   assert.equal(results[0][0].title, 'Interstellar');
+});
+
+test('number words keep literal prefix matches and also work as sequel numbers', () => {
+  const names = ['101 Dalmatians', 'One Piece', 'One Punch Man', 'One Direction'];
+  assert.deepEqual(local(names, 'one').map(t => t.title), names.slice(1));
+  assert.deepEqual(local(['Cars 2','Cars Two','Cars 3'], 'cars two').map(t => t.title), ['Cars Two', 'Cars 2']);
+  assert.deepEqual(local(['Cars 3','Cars twenty'], 'cars two'), []);
+  assert.deepEqual(local(['2001: A Space Odyssey'], '20').map(t => t.title), ['2001: A Space Odyssey']);
+  assert.equal(local(['One Piece: One World'], 'one piece one').length, 1);
+});
+
+test('an exact single voice result never triggers a second lookup', async () => {
+  const calls = [];
+  const search = createSearch(async q => { calls.push(q); return [{title:'Batman',meta:'Movie · 1989'}]; }, () => []);
+  await search('Batman', [], 'multi', undefined, () => {});
+  assert.deepEqual(calls, ['Batman']);
+});
+
+test('six cached prefixes do not suppress an exact film from the provider', async () => {
+  const names = ['Begins','Returns','Forever','& Robin','Beyond','The Dark Knight Returns'];
+  const search = createSearch(async () => [{title:'Batman',meta:'Movie · 1989'}], () => names.map(n=>'Batman '+n));
+  const results = [];
+  await search('Batman', undefined, 'movie', undefined, rows => results.push(rows));
+  assert.equal(results.at(-1)[0].title, 'Batman');
+});
+
+test('alternatives remain selectable alongside six results even if a matching title ranks seventh', () => {
+  const films = Array.from({length:6}, (_,i) => ({title:'Dune',meta:'Movie · '+(1980+i)}));
+  for (const remote of [films, films.concat({title:'June', meta:'Movie'})]) {
+    const rows = rankSuggestions('Dune', ['June','Doom'], remote, []);
+    assert.equal(rows.length, 8);
+    assert.deepEqual(rows.slice(6).map(r=>r.title), ['June','Doom']);
+  }
+});
+
+test('an anime retry still recognizes the original romanized title and preserves its ID', async () => {
+  const anime = parseAnimeSuggestions({data:{Page:{media:[{id:16498,
+    title:{english:'Attack on Titan',romaji:'Shingeki no Kyojin'}, startDate:{year:2013}}]}}});
+  const search = createSearch(async q => q === 'shingeki' ? anime : [], () => []);
+  const renders = [];
+  await search('Shingeki no Kyojn', [], 'anime', undefined, rows => renders.push(rows));
+  assert.equal(renders.at(-1)[0].title, 'Attack on Titan');
+  assert.equal(renders.at(-1)[0].focusKey, 'anime-16498');
+});
+
+function card(id,year,type='Movie') {
+  return {
+    getAttribute(name) { return name==='data-focus-key' ? id : 'View Dune'; },
+    closest() { return {innerText:'Dune\n'+year+' · '+type}; }
+  };
+}
+test('same-title posters are resolved by type and catalogue ID, with safe metadata fallback', () => {
+  const rows = parseTmdbSuggestions({results:[
+    {media_type:'movie',id:438631,title:'Dune',release_date:'2021'},
+    {media_type:'movie',id:841,title:'Dune',release_date:'1984'}
+  ]});
+  const a=card('movie-438631',2021), b=card('movie-841',1984), other=card('tv-841',1984,'TV Series');
+  assert.equal(rows[1].focusKey, 'movie-841');
+  assert.equal(findPoster([a,other,b], rows[1]), b);
+  assert.equal(findPoster([a,other], rows[1]), null);
+  const missingKey=card(null,1984);
+  assert.equal(findPoster([a,other,missingKey], rows[1]), missingKey);
+  assert.equal(findPoster([a,other,b], {title:'Dune',meta:'Movie · 1984'}), b);
+  assert.equal(findPoster([a,other,card('movie-999',1984)], rows[1]), null);
 });

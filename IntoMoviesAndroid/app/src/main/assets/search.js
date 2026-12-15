@@ -12,10 +12,10 @@
       const title = String(it.title || '').replace(/\s+/g, ' ').trim();
       if (!title) continue;
       const meta = String(it.meta || '').replace(/\s+/g, ' ').trim();
-      const key = title.toLowerCase() + '|' + meta.toLowerCase();
+      const key = it.focusKey || title.toLowerCase() + '|' + meta.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ title, meta });
+      out.push({...it, title, meta});
       if (out.length >= cap) break;
     }
     return out;
@@ -32,7 +32,9 @@
       const isTvItem = r.media_type === 'tv' || (!r.media_type && fallbackType === 'tv');
       const year = String(r.release_date || r.first_air_date || '').slice(0, 4);
       const meta = (isTvItem ? 'TV' : 'Movie') + (/^\d{4}$/.test(year) ? ' · ' + year : '');
-      mapped.push({ title, meta });
+      const item = {title, meta};
+      if (r.id) item.focusKey = (isTvItem ? 'tv-' : 'movie-') + r.id;
+      mapped.push(item);
     }
     return normalizeSuggestions(mapped, limit);
   }
@@ -48,7 +50,10 @@
       if (!title) continue;
       const yr = m.startDate && m.startDate.year ? String(m.startDate.year) : '';
       const meta = 'Anime' + (/^\d{4}$/.test(yr) ? ' · ' + yr : '');
-      mapped.push({ title, meta });
+      const item = {title, meta};
+      if (m.id) item.focusKey = 'anime-' + m.id;
+      if (m.title.romaji && m.title.romaji !== title) item.alias = m.title.romaji;
+      mapped.push(item);
     }
     return normalizeSuggestions(mapped, limit);
   }
@@ -57,9 +62,13 @@
   function titleKey(value) {
     return String(value || '').slice(0, 160).toLowerCase().normalize('NFKD')
       .replace(/[\u0300-\u036f'’]/g, '').replace(/&/g, ' and ')
-      .replace(/[\s!"#$%()*+,./:;<=>?@[\\\]^_\x60{|}~·–—-]+/g, ' ').trim()
-      .replace(/\b(one|two|three|four|five|six|seven|eight|nine)$/g,
-        word => String(numberWords.indexOf(word)));
+      .replace(/[\s!"#$%()*+,./:;<=>?@[\\\]^_\x60{|}~·–—-]+/g, ' ').trim();
+  }
+
+  function sequelKey(key) {
+    // A stand-alone "one" should still find One Piece. Only fold a suffix.
+    return key.replace(/ (one|two|three|four|five|six|seven|eight|nine)$/,
+      (_, word) => ' ' + numberWords.indexOf(word));
   }
 
   // Bounded edit distance with adjacent swaps. Compare just the beginning of a
@@ -97,10 +106,15 @@
   // and third guesses, and prefer near-complete titles over fuzzy prefixes.
   function matchScore(query, title) {
     if (query === title) return 0;
+    const numberedQuery = sequelKey(query), numberedTitle = sequelKey(title);
+    if (numberedQuery === numberedTitle) return 1;
     if (title.startsWith(query)) return 10;
     if (title.includes(query)) return 20;
+    if (/\d$/.test(numberedQuery) && numberedQuery.replace(/\D/g, '') !== numberedTitle.replace(/\D/g, '')) {
+      return Infinity;
+    }
     const compact = s => s.replace(/\b(the|a|an)\b/g, '').replace(/ /g, '');
-    const q = compact(query), t = compact(title);
+    const q = compact(numberedQuery), t = compact(numberedTitle);
     if (q.length < 3) return Infinity;
     if (q === t) return 2;
     if (t.includes(q)) return 22;
@@ -120,28 +134,34 @@
     const seen = new Set(), titles = new Set();
     function add(item, fromSearch) {
       const key = titleKey(item.title);
-      if (!key || (!item.meta && titles.has(key))) return;
-      const id = key + '|' + (item.meta || '');
+      if (!key || (!item.focusKey && !item.meta && titles.has(key))) return;
+      const id = item.focusKey || key + '|' + (item.meta || '');
       if (seen.has(id)) return;
       seen.add(id);
       let score = fromSearch ? 60 : Infinity;
-      queries.forEach((q, i) => { score = Math.min(score, matchScore(q, key) + 4 * i); });
+      const alias = item.alias && titleKey(item.alias);
+      queries.forEach((q, i) => {
+        score = Math.min(score, matchScore(q, key) + 4 * i);
+        if (alias) score = Math.min(score, matchScore(q, alias) + 4 * i);
+      });
       if (!isFinite(score)) return;
       titles.add(key);
       ranked.push({ item, score });
     }
     remote.forEach(it => add(it, true));
     local.forEach(it => add(it, false));
-    // A recognizer may know a title that isn't on the current page. Offer that
-    // spelling explicitly, without sending any unchosen alternatives to a provider.
+    // Keep a separate budget for speech corrections so six matches cannot
+    // displace an alternative. Only the first transcript is sent to a provider.
+    const rows = ranked.sort((a, b) => a.score - b.score).slice(0, 6).map(r => r.item);
+    const displayed = new Set(rows.map(it => titleKey(it.title)));
     (alternatives || []).slice(0, 2).forEach(title => {
       const key = titleKey(title);
-      if (key && key !== queries[0] && !titles.has(key)) {
-        ranked.push({item: {title, meta: 'Also heard'}, score: 50});
-        titles.add(key);
+      if (key && key !== queries[0] && !displayed.has(key)) {
+        rows.push({title, meta: 'Also heard'});
+        displayed.add(key);
       }
     });
-    return ranked.sort((a, b) => a.score - b.score).slice(0, 6).map(r => r.item);
+    return rows;
   }
 
   function activeTab(doc) {
@@ -153,11 +173,40 @@
     return 'multi';
   }
 
+  function posterItem(el) {
+    const title = (el.getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim();
+    const focusKey = el.getAttribute('data-focus-key') || '';
+    const card = el.closest('article');
+    const meta = card && card.querySelector && card.querySelector('.card-meta');
+    const text = meta ? meta.textContent : (card && card.innerText) || '';
+    const year = text.match(/\b\d{4}\b/);
+    const kind = focusKey.split('-')[0] || text.split('·').pop().trim().toLowerCase();
+    const type = kind === 'movie' ? 'Movie' : kind === 'anime' ? 'Anime' : /^tv\b/.test(kind) ? 'TV' : '';
+    return {title, focusKey, meta: type && year ? type + ' · ' + year[0] : type};
+  }
+
+  function findPoster(posters, choice) {
+    if (choice.focusKey) {
+      for (const el of posters) {
+        if (el.getAttribute('data-focus-key') === choice.focusKey) return el;
+      }
+    }
+    const name = titleKey(choice.title);
+    const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
+    for (const el of posters) {
+      if (choice.focusKey && el.getAttribute('data-focus-key')) continue;
+      const candidate = posterItem(el);
+      if (titleKey(candidate.title) !== name) continue;
+      if (!identified || (choice.meta && candidate.meta === choice.meta)) return el;
+    }
+    return null;
+  }
+
   function posterTitles() {
     const els = document.querySelectorAll('.poster-button[aria-label]');
     const titles = [];
     for (let i = 0; i < Math.min(els.length, 120); i++) {
-      titles.push(els[i].getAttribute('aria-label').replace(/^View\s+/i, '').trim());
+      titles.push(posterItem(els[i]));
     }
     return titles;
   }
@@ -168,7 +217,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          query: 'query($search:String){Page(page:1,perPage:12){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){title{english romaji}startDate{year}}}}',
+          query: 'query($search:String){Page(page:1,perPage:12){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){id title{english romaji}startDate{year}}}}',
           variables: { search: query }
         }),
         signal
@@ -220,19 +269,23 @@
       for (const [key, items] of cache) {
         if (key.startsWith(tab + '|')) local.push(...items);
       }
-      const recent = posters.get(tab) || new Set();
-      getPosters().forEach(title => recent.add(title));
-      while (recent.size > 150) recent.delete(recent.values().next().value);
+      const recent = posters.get(tab) || new Map();
+      getPosters().forEach(poster => {
+        const item = typeof poster === 'string' ? {title: poster, meta: ''} : poster;
+        const id = item.focusKey || item.title + '|' + item.meta;
+        recent.delete(id);
+        recent.set(id, item);
+      });
+      while (recent.size > 150) recent.delete(recent.keys().next().value);
       posters.set(tab, recent);
-      recent.forEach(title => local.push({title, meta: ''}));
+      recent.forEach(it => local.push(it));
 
       const early = rankSuggestions(query, alternatives, [], local);
       if (early.length) render(early);
-      // While typing, the site also loads its own grid. A full list with a strong
-      // match from this tab needs no duplicate request from the suggestion menu.
+      // Only the query-specific cache in lookup can answer for the catalogue.
+      // Even six strong local prefix matches might omit the exact title.
       const key = titleKey(query);
       const best = early.length ? matchScore(key, titleKey(early[0].title)) : Infinity;
-      if (!alternatives && early.length === 6 && query.length >= 4 && best < 20) return;
       const items = await lookup(query, tab, signal).catch(() => null);
       if (cancelled() || !items) return;
       if (items.length) render(rankSuggestions(query, alternatives, items, local));
@@ -240,6 +293,8 @@
       // One broader lookup for misses or sparse single-transcript results.
       // Keep direct results and filter the extra titles against the full query.
       const missed = !items.length && (best >= 20 || early[0].meta === 'Also heard');
+      const exact = it => titleKey(it.title) === key || (it.alias && titleKey(it.alias) === key);
+      if (items.some(exact) || early.some(exact)) return;
       const singleGuess = alternatives && !alternatives.length && items.length > 0 && items.length < 6
         && !items.every(it => titleKey(it.title).startsWith(key + ' '));
       if (!missed && !singleGuess) return;
@@ -254,7 +309,7 @@
 
   if (typeof module === 'object' && module.exports) {
     module.exports = {normalizeSuggestions, parseTmdbSuggestions, parseAnimeSuggestions,
-      rankSuggestions, createSearch, activeTab};
+      rankSuggestions, createSearch, activeTab, findPoster};
   }
   if (typeof window === 'undefined' || window !== window.top ||
       location.hostname !== 'intomovies.vercel.app' || window.__imSearch) return;
@@ -279,5 +334,35 @@
       });
     }, alternatives ? 0 : 180);
   }
-  window.__imSearch = {schedule, cancel};
+  // The site's search is debounced. Wait for its grid, then highlight the
+  // chosen poster on either device. Stop as soon as the user interacts again.
+  let posterTimer;
+  function cancelPoster() { clearTimeout(posterTimer); }
+  for (const event of ['keydown', 'input', 'pointerdown', 'wheel', 'touchstart', 'pagehide']) {
+    window.addEventListener(event, cancelPoster, {capture:true, passive:true});
+  }
+  function followSelection(choice, tv) {
+    cancelPoster();
+    const tab = activeTab(document);
+    const previous = document.querySelector('.movie-grid .poster-button');
+    const delays = [450, 250, 400, 700, 1000, 1500, 2000];
+    function attempt() {
+      if (activeTab(document) !== tab || document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
+      const active = document.activeElement;
+      if (active && active !== document.body &&
+          !active.matches('.nav-pills [aria-current="page"], .tv-search, .im-voice-btn')) return;
+      const posters = Array.from(document.querySelectorAll('.movie-grid .poster-button'));
+      const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
+      const fallback = !identified && tv && (posters[0] !== previous || !delays.length);
+      const poster = findPoster(posters, choice) || (fallback && posters[0]);
+      if (poster && poster.getClientRects().length) {
+        poster.focus({preventScroll:true});
+        try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
+      } else if (delays.length) {
+        posterTimer = setTimeout(attempt, delays.shift());
+      }
+    }
+    posterTimer = setTimeout(attempt, delays.shift());
+  }
+  window.__imSearch = {schedule, cancel, followSelection, cancelPoster};
 })();

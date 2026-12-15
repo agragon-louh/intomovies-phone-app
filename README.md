@@ -21,7 +21,9 @@ Direct download (always points to the latest release):
 
 ## What it does
 - Opens only `intomovies.vercel.app`; pop-ups, redirects, and known ad domains are blocked.
-- **Android TV:** D-pad navigation, Netflix-style fullscreen controls (remote keys wake the bottom OSD first), full multi-subtitle picker, Skip Intro & Next Episode highlight, bottom-keyboard predictive search, editable voice search, and double-Back to exit.
+- **Android TV:** Press OK or an arrow to show playback controls. Dedicated media keys work on the first press. Choosing a subtitle or Off returns you to the video immediately. Back cancels the choice.
+- **Search on phones and TV:** Edit a voice result, choose another phrase the recognizer heard, or pick a suggested title. Year and type help distinguish remakes and TV series.
+- **More TV controls:** D-pad navigation, Skip Intro and Next Episode shortcuts, a bottom search keyboard, and double-Back to exit.
 - **Phones & Tablets:** double-tap to seek, hold for 2x / rewind, swipe up/down for brightness (left) and volume (right), screen lock, and Picture-in-Picture when you leave the app during a video.
 - **Built-in safety & updates:** automatic retry on offline connection, in-app GitHub release updater (checks at most every 6 hours), and daily ad-domain blocklist updates (see [IntoMoviesAndroid/updates-repo](IntoMoviesAndroid/updates-repo/README.md)).
 

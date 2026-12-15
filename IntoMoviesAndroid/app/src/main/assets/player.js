@@ -93,6 +93,10 @@
       media_back: 'back15'
     };
 
+    if (mediaMap[key]) {
+      return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: mediaMap[key] };
+    }
+
     if (!s.visible) {
       if (key === 'ok' && hasPrompt) {
         return { state: s, action: 'activate_prompt' };
@@ -100,16 +104,13 @@
       if (key === 'back') {
         return { state: s, action: null };
       }
-      if (mediaMap[key] || key === 'ok' || key === 'left' || key === 'right'
+      if (key === 'ok' || key === 'left' || key === 'right'
           || key === 'up' || key === 'down' || key === 'wake') {
         return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: null };
       }
       return { state: s, action: null };
     }
 
-    if (mediaMap[key]) {
-      return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: mediaMap[key] };
-    }
     if (key === 'wake') {
       return { state: s, action: null };
     }
@@ -149,11 +150,28 @@
     return { state: s, action: null };
   }
 
-  function preferredTrackMode(tracks, savedMode) {
-    for (let i = 0; i < (tracks ? tracks.length : 0); i++) {
-      if (tracks[i] && tracks[i].mode === 'hidden') return 'hidden';
+  // Native captions may coexist with hidden tracks used for preloading.
+  // A custom renderer can also use hidden as its only active mode.
+  function activeTrackIndex(tracks) {
+    let hidden = 0;
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].mode === 'showing') return i + 1;
+      if (!hidden && tracks[i].mode === 'hidden') hidden = i + 1;
     }
+    return hidden;
+  }
+
+  function preferredTrackMode(tracks, savedMode) {
+    const active = activeTrackIndex(tracks);
+    if (active) return tracks[active - 1].mode;
     return savedMode === 'hidden' ? 'hidden' : 'showing';
+  }
+
+  // Off has no track. A language follows its TextTrack even if names repeat.
+  function reconcileTrackFocus(tracks, target) {
+    if (!target) return { index: 0, lost: false };
+    const index = tracks.indexOf(target);
+    return index < 0 ? { index: activeTrackIndex(tracks), lost: true } : { index: index + 1, lost: false };
   }
 
   function resetCinesrcSubPrefs(storage) {
@@ -196,6 +214,8 @@
       tvOsdStep,
       TV_OSD_BUTTONS,
       preferredTrackMode,
+      activeTrackIndex,
+      reconcileTrackFocus,
       resetCinesrcSubPrefs,
       containsDeep
     };
@@ -564,15 +584,20 @@
     return out;
   }
 
-  function activeTrackIndex(tracks) {
-    for (let i = 0; i < tracks.length; i++) {
-      if (tracks[i].mode === 'showing' || tracks[i].mode === 'hidden') return i + 1;
+  let focusedCcTrack = null;
+  function refreshTrackFocus(tracks) {
+    if (!osdState.ccOpen) {
+      focusedCcTrack = null;
+      return false;
     }
-    return 0;
+    const focus = reconcileTrackFocus(tracks, focusedCcTrack);
+    osdState.ccIndex = focus.index;
+    focusedCcTrack = tracks[focus.index - 1] || null;
+    if (!tracks.length) osdState.ccOpen = false;
+    return focus.lost;
   }
 
-  function applyTrackChoice(v, idx) {
-    const tracks = getTracks(v);
+  function applyTrackChoice(v, tracks, idx) {
     const onMode = preferredTrackMode(tracks, v._imTrackMode);
     v._imTrackMode = onMode;
     for (let i = 0; i < tracks.length; i++) {
@@ -804,6 +829,7 @@
     if (!TV) return;
     ensureOsd();
     if (!osdState.visible || !v) {
+      focusedCcTrack = null;
       clearTimeout(osdHideTimer);
       osdHideTimer = null;
       if (osdRoot) {
@@ -840,11 +866,7 @@
     osdThumb.style.display = onScrub ? 'block' : 'none';
 
     const tracks = getTracks(v);
-    if (osdState.ccOpen && tracks.length === 0) {
-      osdState = Object.assign({}, osdState, { ccOpen: false, ccIndex: 0 });
-    } else if (osdState.ccOpen && osdState.ccIndex > tracks.length) {
-      osdState = Object.assign({}, osdState, { ccIndex: tracks.length });
-    }
+    refreshTrackFocus(tracks);
     const activeCc = activeTrackIndex(tracks);
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
@@ -898,11 +920,10 @@
     }
   }
 
-  function handleTvKey(key, outer) {
-    pruneChildSources();
+  function handleTvKey(key, outer, media = queryAllDeep('video, iframe')) {
+    // Validate child windows against the same snapshot used for video selection and relay.
+    pruneChildSources(media);
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    // Only walk the page and its shadow roots once for video selection and frame relay.
-    const media = queryAllDeep('video, iframe');
     const v = biggestVideo(media);
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
       const endPrompt = findPromptButton();
@@ -915,10 +936,11 @@
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
       const tracks = getTracks(v);
-      if (osdState.ccOpen && tracks.length === 0) {
-        osdState = Object.assign({}, osdState, { ccOpen: false, ccIndex: 0 });
-      } else if (osdState.ccOpen && osdState.ccIndex > tracks.length) {
-        osdState = Object.assign({}, osdState, { ccIndex: tracks.length });
+      const lostTrack = refreshTrackFocus(tracks);
+      // Never apply OK to a replacement row before the viewer has seen it.
+      if (lostTrack && key === 'ok') {
+        renderOsd(v);
+        return;
       }
       const promptBtn = key === 'ok' && !osdState.visible ? findPromptButton() : null;
       const prevCcOpen = osdState.ccOpen;
@@ -938,6 +960,7 @@
       if (!prevCcOpen && osdState.ccOpen) {
         osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks) });
       }
+      focusedCcTrack = osdState.ccOpen ? tracks[osdState.ccIndex - 1] || null : null;
       if (step.action === 'toggle') {
         if (v.paused) v.play().catch(() => {}); else v.pause();
       } else if (step.action === 'play') {
@@ -948,7 +971,7 @@
         const dur = isFinite(v.duration) ? v.duration : Infinity;
         v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (step.action === 'fwd15' ? SEEK : -SEEK)));
       } else if (step.action === 'cc_pick') {
-        applyTrackChoice(v, osdState.ccIndex);
+        applyTrackChoice(v, tracks, osdState.ccIndex);
       } else if (step.action === 'speed') {
         const idx = SPEEDS.indexOf(v.playbackRate);
         v.playbackRate = SPEEDS[(idx + 1) % SPEEDS.length];
@@ -1122,22 +1145,23 @@
     setTimeout(queryFs, 3000);
   }
 
-  function isFromChild(source) {
-    const frames = queryAllDeep('iframe');
+  function isFromChild(source, frames = queryAllDeep('iframe')) {
     for (let i = 0; i < frames.length; i++) {
+      if (frames[i].tagName !== 'IFRAME') continue;
       try { if (frames[i].contentWindow === source) return true; } catch (e) {}
     }
     return false;
   }
 
-  function pruneChildSources() {
-    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource))) {
+  function pruneChildSources(frames) {
+    if (!frames && (childOsdOpen || playingChildSource)) frames = queryAllDeep('iframe');
+    if (childOsdOpen && (!osdChildSource || !isFromChild(osdChildSource, frames))) {
       childOsdOpen = false;
       osdChildSource = null;
       notifyOsdOpen(osdState.visible);
       syncPromptHighlight();
     }
-    if (isPlaying && playingChildSource && !isFromChild(playingChildSource)) {
+    if (isPlaying && playingChildSource && !isFromChild(playingChildSource, frames)) {
       isPlaying = false;
       playingChildSource = null;
       if (document.documentElement) document.documentElement.classList.remove('im-playing');
@@ -1198,15 +1222,19 @@
   });
 
   window.__imTvOsdBack = () => {
-    pruneChildSources();
     if (!osdState.visible && !childOsdOpen) return false;
-    handleTvKey('back', true);
+    const media = queryAllDeep('video, iframe');
+    pruneChildSources(media);
+    if (!osdState.visible && !childOsdOpen) return false;
+    handleTvKey('back', true, media);
     return true;
   };
 
   // ---- Phone voice + predictive search (top frame of intomovies.vercel.app) ----------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
     hideCss.textContent +=
+      '.search-box.im-drafting input:not(.im-phone-draft),.search-box.im-drafting button[aria-label="Clear search"]{display:none!important}' +
+      '.movie-grid .poster-button:focus{outline:3px solid #fff;outline-offset:3px}' +
       '.search-box.im-has-voice{gap:4px;padding:6px 4px 6px 8px}' +
       '.search-box.im-has-voice input{flex:1;min-width:0}' +
       '.search-box.im-has-voice button{flex-shrink:0}' +
@@ -1310,14 +1338,84 @@
         });
         row.addEventListener('mousedown', (e) => e.preventDefault());
         row.addEventListener('click', () => {
-          delete input.dataset.imVoiceDraft;
-          setReactInputValue(input, it.title);
-          hidePhoneSuggest();
-          if (typeof input.blur === 'function') input.blur();
+          if (!input.isConnected) return;
+          commitPhoneSearch(input, it.title);
+          if (window.__imSearch) window.__imSearch.followSelection(it, false);
         });
         suggestDrop.appendChild(row);
       });
       suggestDrop.classList.add('open');
+    }
+
+    // The site's controlled input is rewritten during React updates (including
+    // scroll). Give a speech draft its own field until the viewer commits it.
+    function endDraft(draft) {
+      const box = draft.closest('.search-box');
+      if (!box) return null;
+      draft.remove();
+      box.classList.remove('im-drafting');
+      return box.querySelector('input');
+    }
+
+    function commitPhoneSearch(input, value) {
+      const field = input.classList.contains('im-phone-draft') ? endDraft(input) : input;
+      if (field && field.isConnected) {
+        setReactInputValue(field, value);
+        field.blur();
+      }
+      hidePhoneSuggest();
+    }
+
+    function bindPhoneInput(input, searchBox) {
+      const draft = input.classList.contains('im-phone-draft');
+      input.dataset.imPred = '1';
+      let guesses;
+      const schedule = (alternatives) => {
+        guesses = alternatives;
+        hidePhoneSuggest();
+        if (!window.__imSearch || document.activeElement !== input) return;
+        window.__imSearch.schedule(input.value, alternatives, items => {
+          if (document.activeElement === input && input.isConnected) {
+            showPhoneSuggest(items, input, searchBox);
+          }
+        });
+      };
+      input._imLoadSuggest = schedule;
+      input.addEventListener('input', () => schedule());
+      // A tap can refocus the window before pointerdown reaches a visible row.
+      // Rebuilding the menu then would let the tap through to the page behind it.
+      const reopen = () => {
+        if (activeSearchBox === searchBox && suggestDrop.classList.contains('open')) return;
+        if (input.value.trim().length >= 2 || (guesses && guesses.length)) schedule(guesses);
+      };
+      if (!draft) input.addEventListener('focus', reopen);
+      else input.addEventListener('click', reopen);
+      const submit = () => {
+        if (draft && input.isConnected) commitPhoneSearch(input, input.value);
+        else hidePhoneSuggest();
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.isComposing) return;
+        if (e.key === 'Escape') {
+          if (draft) {
+            e.preventDefault();
+            endDraft(input);
+          }
+          hidePhoneSuggest();
+        } else if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Search') {
+          if (draft) e.preventDefault();
+          submit();
+        }
+      });
+      // Clearing a search field also fires 'search'. Keep an empty draft editable.
+      input.addEventListener('search', () => { if (input.value) submit(); });
+      input.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (!input.isConnected || document.activeElement === input) return;
+          if (!draft && searchBox.classList.contains('im-drafting')) return;
+          submit();
+        }, 120);
+      });
     }
 
     function ensurePhoneSearchUi() {
@@ -1348,49 +1446,9 @@
         searchBox.appendChild(btn);
       }
 
-      const input = searchBox.querySelector('input');
+      const input = searchBox.querySelector('input:not(.im-phone-draft)');
       if (input && input.dataset.imPred !== '1') {
-        input.dataset.imPred = '1';
-        const schedule = (alternatives) => {
-          hidePhoneSuggest();
-          if (!window.__imSearch || document.activeElement !== input) return;
-          window.__imSearch.schedule(input.value, alternatives, items => {
-            if (document.activeElement === input && input.isConnected) {
-              showPhoneSuggest(items, input, searchBox);
-            }
-          });
-        };
-        const commitVoiceDraft = () => {
-          if (input.dataset.imVoiceDraft !== '1') return;
-          delete input.dataset.imVoiceDraft;
-          setReactInputValue(input, input.value);
-        };
-        input._imLoadSuggest = schedule;
-        input.addEventListener('input', () => {
-          delete input.dataset.imVoiceDraft;
-          schedule();
-        });
-        input.addEventListener('focus', () => { if (input.value.trim().length >= 2) schedule(); });
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') {
-            hidePhoneSuggest();
-          } else if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Search') {
-            commitVoiceDraft();
-            hidePhoneSuggest();
-          }
-        });
-        input.addEventListener('search', () => {
-          commitVoiceDraft();
-          hidePhoneSuggest();
-        });
-        input.addEventListener('blur', () => {
-          setTimeout(() => {
-            if (document.activeElement !== input) {
-              commitVoiceDraft();
-              hidePhoneSuggest();
-            }
-          }, 120);
-        });
+        bindPhoneInput(input, searchBox);
         searchBox.addEventListener('click', (e) => {
           if (e.target && e.target.closest('button:not(.im-phone-voice)')) hidePhoneSuggest();
         }, true);
@@ -1414,15 +1472,25 @@
 
     window.__imVoiceSearch = (query, alternatives) => {
       hidePhoneSuggest();
-      const input = document.querySelector('.search-box input');
-      if (!input) return;
-      const val = String(query || '');
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, val);
-      input.dataset.imVoiceDraft = '1';
-      input.focus();
-      try { input.setSelectionRange(val.length, val.length); } catch (e) {}
-      if (input._imLoadSuggest) input._imLoadSuggest(alternatives || []);
+      if (window.__imSearch) window.__imSearch.cancelPoster();
+      const box = document.querySelector('.header-tools .search-box');
+      const original = box && box.querySelector('input:not(.im-phone-draft)');
+      if (!original) return;
+      let draft = box.querySelector('.im-phone-draft');
+      if (!draft) {
+        draft = document.createElement('input');
+        draft.type = 'search';
+        draft.className = 'im-phone-draft';
+        draft.placeholder = original.placeholder;
+        draft.setAttribute('aria-label', original.getAttribute('aria-label') || 'Search titles');
+        box.classList.add('im-drafting');
+        box.insertBefore(draft, original);
+        bindPhoneInput(draft, box);
+      }
+      draft.value = String(query || '').slice(0, 100);
+      draft.focus();
+      try { draft.setSelectionRange(draft.value.length, draft.value.length); } catch (e) {}
+      draft._imLoadSuggest(alternatives || []);
     };
 
     let phoneUiScheduled = false;

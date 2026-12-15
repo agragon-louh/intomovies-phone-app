@@ -11,6 +11,8 @@ const {
   tvOsdStep,
   TV_OSD_BUTTONS,
   preferredTrackMode,
+  activeTrackIndex,
+  reconcileTrackFocus,
   resetCinesrcSubPrefs,
   containsDeep
 } = require('../../main/assets/player.js');
@@ -45,11 +47,10 @@ test('shouldRelayOuter marks child frames as fullscreen for any fullscreen eleme
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
 });
 
-test('tvOsdStep wakes OSD first on any remote button without registering a command', () => {
+test('tvOsdStep wakes OSD first on navigation buttons without registering a command', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   for (const key of [
-    'ok', 'left', 'right', 'up', 'down', 'wake',
-    'media_toggle', 'media_play', 'media_pause', 'media_fwd', 'media_back'
+    'ok', 'left', 'right', 'up', 'down', 'wake'
   ]) {
     const res = tvOsdStep(hidden, key, 2);
     assert.strictEqual(res.state.visible, true, `key ${key} should show OSD`);
@@ -159,7 +160,7 @@ test('tvOsdStep activates highlighted prompt on OK when OSD is hidden, while arr
   assert.strictEqual(promptHit.action, 'activate_prompt');
   assert.strictEqual(promptHit.state.visible, false);
 
-  for (const key of ['left', 'right', 'up', 'down', 'media_toggle']) {
+  for (const key of ['left', 'right', 'up', 'down', 'wake']) {
     const wake = tvOsdStep(hidden, key, 2, true);
     assert.strictEqual(wake.action, null);
     assert.strictEqual(wake.state.visible, true);
@@ -273,4 +274,32 @@ test('containsDeep finds descendants across light and nested shadow-root boundar
   assert.strictEqual(containsDeep(fsHost, fsHost), true);
   assert.strictEqual(containsDeep(fsHost, video), true);
   assert.strictEqual(containsDeep(fsHost, outside), false);
+});
+
+test('dedicated transports act once even when subtitles just closed the controls', () => {
+  const menu = {visible:true, row:'buttons', index:3, ccOpen:true, ccIndex:1};
+  const hidden = tvOsdStep(menu, 'ok', 2).state;
+  const actions = {media_toggle:'toggle', media_play:'play', media_pause:'pause', media_fwd:'fwd15', media_back:'back15'};
+  for (const [key, action] of Object.entries(actions)) {
+    const result = tvOsdStep(hidden, key, 2, true);
+    assert.strictEqual(result.action, action);
+    assert.strictEqual(result.state.visible, true);
+  }
+});
+
+test('the visible native track takes precedence over a hidden track or remembered renderer', () => {
+  const mixed = [{mode:'hidden'}, {mode:'showing'}];
+  assert.strictEqual(activeTrackIndex(mixed), 2);
+  assert.strictEqual(preferredTrackMode(mixed, 'hidden'), 'showing');
+  assert.strictEqual(activeTrackIndex([{mode:'disabled'}, {mode:'hidden'}]), 2);
+  assert.strictEqual(activeTrackIndex([{mode:'disabled'}]), 0);
+});
+
+test('CC tracks follow their object through insertions and removals and reject a missing choice', () => {
+  const a = {label:'English',mode:'showing'}, b = {label:'English'}, c = {label:'French'};
+  assert.deepStrictEqual(reconcileTrackFocus([b,c], b), {index:1, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c,b], b), {index:3, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c], b), {index:1, lost:true});
+  assert.deepStrictEqual(reconcileTrackFocus([], b), {index:0, lost:true});
+  assert.deepStrictEqual(reconcileTrackFocus([a,b], null), {index:0, lost:false});
 });
