@@ -2089,6 +2089,10 @@
     if (!reportsState && e.data.imFsQuery !== true) return;
     const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
+      // Selection prefers playing frames. Apply this report before ranking
+      // siblings, since a provider may send only one notification per change.
+      if (e.data.imPlaying === true) playingChildren.add(e.source);
+      else if (e.data.imPlaying === false) playingChildren.delete(e.source);
       const active = reportsState ? playbackTarget(media) : null;
       if (e.data.imFsQuery === true) {
         if (pipMode !== 'off') {
@@ -2104,8 +2108,6 @@
         syncChildOsd(active);
       }
       if (typeof e.data.imPlaying === 'boolean') {
-        if (e.data.imPlaying) playingChildren.add(e.source);
-        else playingChildren.delete(e.source);
         syncPlaying(active);
         if (!isPlaying) checkPromptSoon();
       }

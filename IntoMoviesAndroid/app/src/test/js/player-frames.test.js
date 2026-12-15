@@ -464,6 +464,26 @@ test('a nested pause during a seek and source reset disarm Home after startup', 
   assert.deepEqual(e.reports, ['playing','idle','playing','idle']);
 });
 
+test('the first playing report from a smaller sibling frame enables Home after startup', () => {
+  const e = pipFixture();
+  const auxiliary = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:400,top:0,bottom:210})}));
+  const film = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:300,top:220,bottom:400})}));
+  e.document.elementsFromPoint = (x,y) => y < 210 ? [auxiliary] : [film];
+  const report = (source, imPlaying) => e.window.emit('message', {source:source.contentWindow,data:{imPlaying}});
+  report(auxiliary, false);
+  report(film, false);
+  e.paint();
+  report(film, true);
+  assert.deepEqual(e.reports, ['playing']);
+  report(auxiliary, true);
+  report(auxiliary, false);
+  assert.deepEqual(e.reports, ['playing']);
+  report(film, false);
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
 test('a larger preview cannot suppress watch-page playback or disarm PiP after a seek', () => {
   const e = pipFixture();
   e.mount(e.video(), false);
