@@ -577,6 +577,7 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && fullscreenView != null) setSystemBarsHidden(true);
         if (!hasFocus && fullscreenView != null) cancelFallbackAutoplay();
+        if (!hasFocus && touchUi != null) touchUi.cancelUnlockKey();
     }
 
     private void loadBlocklist() {
@@ -719,6 +720,10 @@ public class MainActivity extends Activity {
             cancelFallbackAutoplay();
         }
         boolean locked = isLocked();
+        if (locked && isOkKey(e.getKeyCode())) {
+            touchUi.handleLockedOk(e);
+            return true;
+        }
         if (isTv && fullscreenView != null && !locked) {
             String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
             if (MediaKeys.TV_POINTER.equals(tvKey)) return tvCursor.onKey(e);
@@ -1049,6 +1054,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(pollNav);
         nav.cancelHold();
         if (tvCursor != null) tvCursor.cancelActive();
+        if (touchUi != null) touchUi.cancelUnlockKey();
         if (!isInPictureInPictureMode() && web != null && !webPaused) {
             web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE), null);
             web.onPause();

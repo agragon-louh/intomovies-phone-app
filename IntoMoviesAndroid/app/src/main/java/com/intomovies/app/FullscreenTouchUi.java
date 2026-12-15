@@ -12,7 +12,7 @@ import android.os.Handler;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -40,6 +40,7 @@ final class FullscreenTouchUi {
     private static final long HOLD_CUTOFF_MS = 400;
     private static final long TAP_MAX_MS = 300;
     private static final long LOCK_TAP_DELAY_MS = 320;
+    private static final long UNLOCK_MS = 1000;
     private static final String PREF_HINTS = "swipeHintShown";
     private static final int HINT_TIMES = 3;
 
@@ -60,6 +61,7 @@ final class FullscreenTouchUi {
     private boolean fullscreen;
     private boolean locked;
     private boolean lockPressActive;
+    private final UnlockHold unlockHold = new UnlockHold();
     private int cutoutLeft, cutoutTop, cutoutRight;
 
     private int swipe = SW_NONE;
@@ -87,12 +89,9 @@ final class FullscreenTouchUi {
 
         lockShield = new View(act);
         lockShield.setVisibility(View.GONE);
-        lockShield.setClickable(true);
+        lockShield.setContentDescription("Show unlock button");
+        lockShield.setOnClickListener(v -> showLockButton());
         lockShield.setZ(4 * dp);
-        lockShield.setOnTouchListener((v, e) -> {
-            if (e.getAction() == MotionEvent.ACTION_UP) showLockButton();
-            return true;
-        });
         root.addView(lockShield, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -113,14 +112,25 @@ final class FullscreenTouchUi {
         hideLock = () -> lockButton.animate().alpha(0f).setDuration(200)
                 .withEndAction(() -> lockButton.setVisibility(View.GONE));
         unlockNow = () -> {
-            if (!lockPressActive || !locked) return;
+            if (lockPressActive && locked) lockButton.performLongClick();
+        };
+        lockButton.setOnClickListener(v -> {
+            if (locked) Toast.makeText(act, "Hold the lock to unlock", Toast.LENGTH_SHORT).show();
+            else setLocked(true);
+            showLockButton();
+        });
+        lockButton.setOnLongClickListener(v -> {
+            if (!locked) return false;
             lockPressActive = false;
+            ui.removeCallbacks(unlockNow);
             setLocked(false);
+            lockButton.animate().cancel();
             lockButton.setScaleX(1f);
             lockButton.setScaleY(1f);
-            lockButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             showLockButton();
-        };
+            return true;
+        });
+        lockButton.setLongClickable(false);
 
         lockButton.setOnTouchListener((v, e) -> {
             int action = e.getActionMasked();
@@ -130,8 +140,8 @@ final class FullscreenTouchUi {
                 lockButton.animate().cancel();
                 lockButton.setAlpha(1f);
                 if (locked) {
-                    lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(1000);
-                    ui.postDelayed(unlockNow, 1000);
+                    lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(UNLOCK_MS);
+                    ui.postDelayed(unlockNow, UNLOCK_MS);
                 }
                 return true;
             }
@@ -144,11 +154,8 @@ final class FullscreenTouchUi {
             lockButton.animate().cancel();
             lockButton.setScaleX(1f);
             lockButton.setScaleY(1f);
-            if (inside && action == MotionEvent.ACTION_UP) {
-                if (locked) Toast.makeText(act, "Hold the lock to unlock", Toast.LENGTH_SHORT).show();
-                else setLocked(true);
-            }
-            showLockButton();
+            if (inside && action == MotionEvent.ACTION_UP) v.performClick();
+            else showLockButton();
             return true;
         });
 
@@ -231,6 +238,36 @@ final class FullscreenTouchUi {
     }
 
     boolean isLocked() { return locked; }
+
+    static final class UnlockHold {
+        private long start = -1;
+        private int key;
+
+        void down(int code, long time) { key = code; start = time; }
+        void cancel() { start = -1; }
+        boolean up(int code, long time, boolean cancelled) {
+            boolean unlock = !cancelled && start >= 0 && key == code && time - start >= UNLOCK_MS;
+            cancel();
+            return unlock;
+        }
+    }
+
+    void cancelUnlockKey() { unlockHold.cancel(); }
+
+    // A controller can lock the screen with the pointer. Keep the pointer blocked
+    // while locked and accept a matching OK hold even after the button fades out.
+    void handleLockedOk(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            unlockHold.down(event.getKeyCode(), event.getEventTime());
+            showLockButton();
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            if (unlockHold.up(event.getKeyCode(), event.getEventTime(), event.isCanceled())) {
+                lockButton.performLongClick();
+            } else if (!event.isCanceled()) {
+                Toast.makeText(act, "Hold OK for 1 second to unlock", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
 
     static boolean continuesLockPress(boolean active, int action, float x, float y,
                                       int width, int height, int slop) {
@@ -315,7 +352,9 @@ final class FullscreenTouchUi {
     }
 
     private void setLocked(boolean on) {
+        cancelUnlockKey();
         locked = on;
+        lockButton.setLongClickable(on);
         lockButton.setImageResource(on ? R.drawable.ic_lock : R.drawable.ic_lock_open);
         lockButton.setContentDescription(on ? "Screen locked. Hold to unlock" : "Lock screen");
         lockShield.setVisibility(on ? View.VISIBLE : View.GONE);

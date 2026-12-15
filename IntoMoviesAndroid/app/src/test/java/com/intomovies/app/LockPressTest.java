@@ -25,4 +25,20 @@ public class LockPressTest {
         assertFalse(active(true, MotionEvent.ACTION_POINTER_DOWN, 20, 20));
         assertFalse(active(false, MotionEvent.ACTION_UP, 20, 20));
     }
+
+    @Test public void controllerUnlockNeedsOneFullSecondAndAMatchingRelease() {
+        FullscreenTouchUi.UnlockHold hold = new FullscreenTouchUi.UnlockHold();
+        hold.down(23, 50);
+        assertFalse(hold.up(23, 1049, false));
+        assertFalse(hold.up(23, 1050, false));
+        hold.down(23, 2000);
+        assertTrue(hold.up(23, 3000, false));
+        hold.down(23, 4000);
+        assertFalse(hold.up(66, 5200, false));
+        hold.down(23, 6000);
+        assertFalse(hold.up(23, 7500, true));
+        hold.down(23, 8000);
+        hold.cancel();
+        assertFalse(hold.up(23, 9500, false));
+    }
 }
