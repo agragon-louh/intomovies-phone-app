@@ -255,6 +255,44 @@ test('a phone stall clears as soon as playback advances or enters PiP', () => {
   }
 });
 
+test('a single clipped video with wrapper controls cannot keep Home armed', () => {
+  const e = pipFixture(), film = e.mount(e.video());
+  film.style.pointerEvents = 'none';
+  film.style.setProperty = (key,value) => { film.style.pointerEvents = value; };
+  film.getAttribute = () => 'pointer-events:none';
+  film.setAttribute = () => { film.style.pointerEvents = 'none'; };
+  let clipped = false;
+  e.document.elementsFromPoint = () => clipped || film.style.pointerEvents === 'none' ? [] : [film];
+  film.play();
+  e.document.emit('playing', {target:film});
+  clipped = true;
+  film.reportIntersection(0);
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle']);
+  assert.equal(film.style.pointerEvents, 'none');
+});
+
+test('Home waits for a frame before initial playback and after a source reset', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  const emit = type => e.document.emit(type, {type,target:v});
+  v.readyState = 0;
+  v.play();
+  emit('play');
+  e.changeStyle(v);
+  v.readyState = 1;
+  emit('seeked');
+  assert.deepEqual(e.reports, []);
+  v.readyState = 4;
+  emit('playing');
+  v.readyState = 1;
+  e.changeStyle(v);
+  assert.deepEqual(e.reports, ['playing']);
+  v.readyState = 0;
+  emit('emptied');
+  emit('play');
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
 test('page PiP follows active watch playback and excludes previews, pause and ended media', () => {
   const {document, video, mount, reports, nodes} = pipFixture();
   const preview = mount(video(), false);

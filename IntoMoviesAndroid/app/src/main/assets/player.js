@@ -457,7 +457,7 @@
     // styles before any input event or player command can be delivered.
     const restore = [];
     try {
-      if (includeFrames && media.length > 1) {
+      if (includeFrames) {
         for (const el of media) {
           if (el === fs || getComputedStyle(el).pointerEvents !== 'none' || !isPlayerMedia(el, fs)) continue;
           restore.push([el, el.getAttribute('style')]);
@@ -1796,10 +1796,14 @@
   }
 
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
+  const startedStreams = new WeakSet();
   function activePlaying(active) {
     if (!active) return false;
-    return active.tagName === 'IFRAME' ? playingChildren.has(active.contentWindow)
-      : !active.paused && !active.ended;
+    if (active.tagName === 'IFRAME') return playingChildren.has(active.contentWindow);
+    // play() clears paused before a frame exists. Preserve a started stream
+    // across temporary buffering, but never arm Home for an empty source.
+    if (!TV && (active.error || (active.readyState < 2 && !startedStreams.has(active)))) return false;
+    return !active.paused && !active.ended;
   }
   function playbackTarget(media = queryAllDeep('video, iframe')) {
     watchPipCandidates(media);
@@ -1824,7 +1828,9 @@
     }
   }
   function onMediaPlayEvent(e) {
-    if (e.target && e.target.tagName === 'VIDEO') syncPlaying();
+    if (!e.target || e.target.tagName !== 'VIDEO') return;
+    if (!TV && e.type === 'playing') startedStreams.add(e.target);
+    syncPlaying();
   }
   function onMediaPauseEvent(e) {
     if (stall && stall.video === e.target) clearStall();
@@ -1949,10 +1955,16 @@
     root.addEventListener('waiting', waiting, true);
     root.addEventListener('stalled', waiting, true);
     if (!TV) root.addEventListener('seeked', onMediaPlayEvent, true);
-    root.addEventListener('emptied', e => {
+    const reset = e => {
+      if (e.target.tagName !== 'VIDEO') return;
       if (stall && stall.video === e.target) clearStall();
-      if (!TV && e.target.tagName === 'VIDEO') syncPlaying();
-    }, true);
+      if (!TV) {
+        startedStreams.delete(e.target);
+        syncPlaying();
+      }
+    };
+    root.addEventListener('emptied', reset, true);
+    root.addEventListener('error', reset, true);
   }
   watchBuffering(document);
   window.addEventListener('pagehide', clearStall);
