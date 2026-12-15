@@ -2,6 +2,7 @@ package com.intomovies.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -25,10 +26,20 @@ public class VoiceBridgeTest {
     }
 
     @Test public void escapesSpecialCharactersInJsScript() {
-        String s = VoiceBridge.applyQueryScript("O'Brien\\<script>\"test\"");
+        String s = VoiceBridge.applyQueryScript(java.util.Arrays.asList("O'Brien\\<script>\"test\"", "it's\u2028a film"));
         assertEquals(
-                "window.__imVoiceSearch&&window.__imVoiceSearch('O\\'Brien\\\\\\u003Cscript\\u003E\\\"test\\\"')",
+                "window.__imVoiceSearch&&window.__imVoiceSearch('O\\'Brien\\\\\\u003Cscript\\u003E\\\"test\\\"',['it\\'s\\u2028a film'])",
                 s);
+    }
+
+    @Test public void keepsFirstUsableDraftAndTwoDistinctAlternativesInOrder() {
+        assertEquals("window.__imVoiceSearch&&window.__imVoiceSearch('Doon',['Dune','Dune 2'])",
+                VoiceBridge.applyQueryScript(java.util.Arrays.asList(
+                        null, " ", " Doon ", "DOON", "Dune", " Dune\n 2", "unrequested")));
+        assertEquals("window.__imVoiceSearch&&window.__imVoiceSearch('Up',[])",
+                VoiceBridge.applyQueryScript(java.util.Collections.singletonList("Up")));
+        assertNull(VoiceBridge.applyQueryScript(null));
+        assertNull(VoiceBridge.applyQueryScript(java.util.Arrays.asList(null, "\n ")));
     }
 
     @Test public void prefersGoogleSpeechServicesWhenInstalled() {

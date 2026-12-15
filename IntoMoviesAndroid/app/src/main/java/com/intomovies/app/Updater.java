@@ -58,10 +58,11 @@ final class Updater {
 
     /** The Updater of the live activity, so the install receiver can reset its banner. */
     private static WeakReference<Updater> active = new WeakReference<>(null);
+    private static Intent pendingConfirm;
 
-    private static final class Update {
+    static final class Update {
         int code;
-        String name, apk, notes;
+        String name, apk;
 
         static Update from(JSONObject o) throws org.json.JSONException {
             Update u = new Update();
@@ -69,14 +70,13 @@ final class Updater {
             String n = o.optString("versionName", String.valueOf(u.code));
             u.name = n.length() > 20 ? n.substring(0, 20) : n;   // from the repo: keep it short
             u.apk = o.getString("apk");
-            u.notes = o.optString("notes", "");
             return u;
         }
 
         String toJson() {
             try {
                 return new JSONObject().put("versionCode", code).put("versionName", name)
-                        .put("apk", apk).put("notes", notes).toString();
+                        .put("apk", apk).toString();
             } catch (org.json.JSONException e) {
                 return "{}";
             }
@@ -84,6 +84,14 @@ final class Updater {
 
         boolean usable() {
             return code > BuildConfig.VERSION_CODE && apk.startsWith(RemoteConfig.APK_PREFIX);
+        }
+
+        Update offerUnlessDismissed(int dismissed) {
+            return usable() && code > dismissed ? this : null;
+        }
+
+        boolean sameRelease(Update other) {
+            return other != null && code == other.code && apk.equals(other.apk);
         }
     }
 
@@ -96,10 +104,14 @@ final class Updater {
     private View banner;
     private TextView bannerText, closeButton;
     private Button updateButton;
+    private int updateBtnId, closeBtnId;
     private int state = HIDDEN;
     private boolean videoMode;
     private Update available;
-    private AtomicBoolean stop = new AtomicBoolean();   // cancel switch of the running download
+    private UpdateDownload currentDownload;
+    private final AtomicBoolean checking = new AtomicBoolean();
+    private AlertDialog permissionDialog;
+    private boolean resumed;
 
     Updater(Activity act, FrameLayout root, Executor bg, Handler ui, boolean isTv) {
         this.act = act;
@@ -138,9 +150,15 @@ final class Updater {
     }
 
     void onResume() {
+        resumed = true;
         active = new WeakReference<>(this);
+        launchPendingConfirm();
         continueAfterPermission();
         checkSoon();
+    }
+
+    void onPause() {
+        resumed = false;
     }
 
     /** Fullscreen video on or off: the banner stays out of the way of videos. */
@@ -150,7 +168,43 @@ final class Updater {
     }
 
     void onDestroy() {
-        stop.set(true);
+        resumed = false;
+        cancelDownload();
+        if (permissionDialog != null && permissionDialog.isShowing()) {
+            permissionDialog.dismiss();
+        }
+        permissionDialog = null;
+    }
+
+    private boolean cancelDownload() {
+        UpdateDownload download = currentDownload;
+        if (download == null || !download.cancel()) return false;
+        currentDownload = null;
+        HttpURLConnection c = download.connection.getAndSet(null);
+        if (c == null) return true;
+        Thread t = new Thread(() -> {
+            try { c.disconnect(); } catch (Exception ignored) { }
+        }, "im-dl-cancel");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private void launchPendingConfirm() {
+        Intent confirm = pendingConfirm;
+        if (confirm == null || gone()) return;
+        pendingConfirm = null;
+        if (!isSystemActivity(act, confirm)) {
+            restoreOffer();
+            toast("Update failed: Android's installer didn't open.");
+            return;
+        }
+        try {
+            act.startActivity(confirm);
+        } catch (Exception e) {
+            restoreOffer();
+            toast("Update failed: Android's installer didn't open.");
+        }
     }
 
     // ---- Looking for an update -------------------------------------------------------------
@@ -159,22 +213,33 @@ final class Updater {
         long now = System.currentTimeMillis();
         long last = prefs.getLong("lastCheck", 0);
         if (now >= last && now - last < CHECK_EVERY_MS) return;
+        if (!checking.compareAndSet(false, true)) return;
         bg.execute(() -> {
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
                 SharedPreferences.Editor e = prefs.edit().putLong("lastCheck", now);
                 if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
                 e.apply();
-                if (u.usable()) ui.post(() -> { if (!gone()) offer(u); });
+                // A successful check can withdraw a previously cached release.
+                ui.post(() -> { if (!gone()) offer(u); });
             } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try later
+            finally { checking.set(false); }
         });
     }
 
     private void offer(Update u) {
-        if (state == DOWNLOADING || state == INSTALLING) return;
-        if (prefs.getInt("dismissed", 0) >= u.code) return;   // user hid this version
-        available = u;
-        setState(AVAILABLE);
+        Update next = u.offerUnlessDismissed(prefs.getInt("dismissed", 0));
+        if (available != null && !available.sameRelease(next)) {
+            if (permissionDialog != null) permissionDialog.dismiss();
+            prefs.edit().remove("pending").remove("pendingAt").apply();
+            if (state == DOWNLOADING && next == null && cancelDownload()) setState(HIDDEN);
+        }
+        available = next;
+        if (state != DOWNLOADING && state != INSTALLING) restoreOffer();
+    }
+
+    private void restoreOffer() {
+        setState(available == null ? HIDDEN : AVAILABLE);
     }
 
     // ---- The banner ------------------------------------------------------------------------
@@ -200,6 +265,8 @@ final class Updater {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         updateButton = new Button(act, null, android.R.attr.borderlessButtonStyle);
+        updateBtnId = View.generateViewId();
+        updateButton.setId(updateBtnId);
         updateButton.setText("Update");
         updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 16 : 14);
         updateButton.setTextColor(0xFF8AB4F8);
@@ -208,6 +275,8 @@ final class Updater {
         frameOnFocus(updateButton, dp);
 
         closeButton = new TextView(act);
+        closeBtnId = View.generateViewId();
+        closeButton.setId(closeBtnId);
         closeButton.setText("✕");
         closeButton.setTextColor(0xB3FFFFFF);
         closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 20 : 18);
@@ -219,6 +288,11 @@ final class Updater {
         closeButton.setOnClickListener(v -> onCloseTapped());
         bar.addView(closeButton);
         frameOnFocus(closeButton, dp);
+
+        updateButton.setNextFocusLeftId(updateBtnId);
+        updateButton.setNextFocusRightId(closeBtnId);
+        closeButton.setNextFocusLeftId(updateBtnId);
+        closeButton.setNextFocusRightId(closeBtnId);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -234,18 +308,21 @@ final class Updater {
     }
 
     private void setState(int s) {
+        int prev = state;
         state = s;
         switch (s) {
             case AVAILABLE:
                 bannerText.setText("Version " + available.name + " is available");
                 updateButton.setVisibility(View.VISIBLE);
                 closeButton.setVisibility(View.VISIBLE);
+                closeButton.setNextFocusLeftId(updateBtnId);
                 closeButton.setContentDescription("Hide until the next version");
                 break;
             case DOWNLOADING:
                 bannerText.setText("Downloading update…");
                 updateButton.setVisibility(View.GONE);
                 closeButton.setVisibility(View.VISIBLE);
+                closeButton.setNextFocusLeftId(closeBtnId);
                 closeButton.setContentDescription("Cancel the download");
                 break;
             case INSTALLING:
@@ -254,7 +331,12 @@ final class Updater {
                 closeButton.setVisibility(View.GONE);
                 break;
         }
+        boolean wasShown = bannerShown;
         refreshBanner();
+        if (wasShown && bannerShown && bannerListener != null
+                && (s == DOWNLOADING || ((prev == DOWNLOADING || prev == INSTALLING) && s == AVAILABLE))) {
+            bannerListener.onBannerShown(true);
+        }
     }
 
     private void refreshBanner() {
@@ -314,26 +396,33 @@ final class Updater {
 
     private void onCloseTapped() {
         if (state == DOWNLOADING) {
-            stop.set(true);                  // the download thread puts the banner back
+            if (cancelDownload()) restoreOffer();
             return;
         }
+        if (state != AVAILABLE) return;
+        pendingConfirm = null;
         if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
+        available = null;
         setState(HIDDEN);
     }
 
     private void onUpdateTapped() {
         Update u = available;
-        if (u == null) return;
+        if (state != AVAILABLE || u == null) return;
         if (act.getPackageManager().canRequestPackageInstalls()) {
             download(u);
             return;
         }
-        new AlertDialog.Builder(act)
+        if (permissionDialog != null && permissionDialog.isShowing()) {
+            permissionDialog.dismiss();
+        }
+        permissionDialog = new AlertDialog.Builder(act)
                 .setTitle("Allow updates")
                 .setMessage("Android will now ask you to let IntoMovies install updates. Turn on "
                         + "\"Allow from this source\", then press Back to come back here. "
                         + "You only do this once.")
                 .setPositiveButton("Continue", (d, w) -> {
+                    if (!u.sameRelease(available)) return;
                     // commit(), not apply(): Android 11 may kill the app as soon as the setting
                     // is turned on, before a background write lands.
                     prefs.edit().putString("pending", u.toJson())
@@ -348,6 +437,7 @@ final class Updater {
                     }
                 })
                 .setNegativeButton("Cancel", null)
+                .setOnDismissListener(d -> permissionDialog = null)
                 .show();
     }
 
@@ -361,8 +451,7 @@ final class Updater {
         if (age < 0 || age > PENDING_MAX_AGE_MS) return;
         try {
             Update u = Update.from(new JSONObject(json));
-            if (!u.usable()) return;
-            available = u;
+            if (!u.sameRelease(available)) return;
             if (act.getPackageManager().canRequestPackageInstalls()) download(u);
             else toast("Update cancelled: IntoMovies isn't allowed to install updates.");
         } catch (org.json.JSONException ignored) { }
@@ -371,18 +460,21 @@ final class Updater {
     // ---- Download and install (only after the user tapped Update) --------------------------
 
     private void download(Update u) {
-        AtomicBoolean myStop = new AtomicBoolean();   // this download's own cancel switch
-        stop = myStop;
+        if (state == DOWNLOADING || state == INSTALLING) return;
+        UpdateDownload download = new UpdateDownload();
+        currentDownload = download;
+        pendingConfirm = null;
         setState(DOWNLOADING);
         Context app = act.getApplicationContext();
 
         bg.execute(() -> {
-            PackageInstaller installer = app.getPackageManager().getPackageInstaller();
+            PackageInstaller installer = null;
             PackageInstaller.Session session = null;
             int sessionId = -1;
-            HttpURLConnection c = null;
             try {
-                c = Net.open(u.apk);
+                installer = app.getPackageManager().getPackageInstaller();
+                HttpURLConnection c = Net.open(u.apk, download.connection, download.cancelled);
+                if (download.cancelled.get()) throw new IOException("cancelled");
                 long len = c.getContentLengthLong();
                 if (len > MAX_APK_BYTES) throw new Net.TooBigException();
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
@@ -402,7 +494,7 @@ final class Updater {
                     long done = 0;
                     int lastPct = -1;
                     for (int n; (n = in.read(buf)) > 0; ) {
-                        if (myStop.get()) throw new IOException("cancelled");
+                        if (download.cancelled.get()) throw new IOException("cancelled");
                         done += n;
                         if (done > MAX_APK_BYTES) throw new Net.TooBigException();
                         out.write(buf, 0, n);
@@ -411,26 +503,32 @@ final class Updater {
                             if (pct != lastPct) {
                                 lastPct = pct;
                                 ui.post(() -> {
-                                    if (state == DOWNLOADING) bannerText.setText("Downloading update… " + pct + "%");
+                                    if (!gone() && currentDownload == download && state == DOWNLOADING) {
+                                        bannerText.setText("Downloading update… " + pct + "%");
+                                    }
                                 });
                             }
                         }
                     }
                     session.fsync(out);
                 }
-                if (myStop.get()) throw new IOException("cancelled");
+                if (download.cancelled.get()) throw new IOException("cancelled");
 
                 // Android's answer goes to a receiver no other app can reach (not exported).
                 Intent status = new Intent(app, InstallReceiver.class);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT
                         | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
                 PendingIntent pi = PendingIntent.getBroadcast(app, 0, status, flags);
-                ui.post(() -> { if (!gone()) setState(INSTALLING); });
-                prefs.edit().remove("available").apply();
+                // Let the UI settle any pending Cancel and hide its button before committing.
+                boolean posted = ui.post(() -> {
+                    if (!gone() && currentDownload == download && state == DOWNLOADING) {
+                        download.allowCommit(() -> setState(INSTALLING));
+                    } else {
+                        download.cancel();
+                    }
+                });
+                if (!posted || !download.awaitCommit()) throw new IOException("cancelled");
                 session.commit(pi.getIntentSender());
-                session.close();
-                session = null;
-                sessionId = -1;
             } catch (Exception e) {
                 // Abandon by id too: openSession can fail after createSession made one.
                 if (session != null) {
@@ -438,15 +536,22 @@ final class Updater {
                 } else if (sessionId != -1) {
                     try { installer.abandonSession(sessionId); } catch (Exception ignored) { }
                 }
-                boolean cancelled = myStop.get();
-                String why = Net.plainReason(e);
-                ui.post(() -> {
-                    if (gone()) return;
-                    setState(AVAILABLE);
-                    if (!cancelled) toast("Update failed: " + why + ". Try again later.");
-                });
+                if (!download.cancelled.get()) {
+                    String why = Net.plainReason(e);
+                    ui.post(() -> {
+                        if (gone() || currentDownload != download) return;
+                        currentDownload = null;
+                        restoreOffer();
+                        toast("Update failed: " + why + ". Try again later.");
+                    });
+                }
             } finally {
-                if (c != null) c.disconnect();
+                HttpURLConnection c = download.connection.getAndSet(null);
+                try {
+                    if (session != null) session.close();
+                } finally {
+                    if (c != null) c.disconnect();
+                }
             }
         });
     }
@@ -454,21 +559,35 @@ final class Updater {
     /** Android's answer about the install (from {@link InstallReceiver}). */
     static void onInstallStatus(Context ctx, Intent i) {
         int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            new Handler(Looper.getMainLooper()).post(() -> pendingConfirm = null);
+        }
         if (status == PackageInstaller.STATUS_SUCCESS) return;   // the app is being replaced
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = Build.VERSION.SDK_INT >= 33
+            Intent rawConfirm = Build.VERSION.SDK_INT >= 33
                     ? i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
                     : legacyIntentExtra(i);
-            if (confirm != null && isSystemActivity(ctx, confirm)) {
-                confirm.setFlags((confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (rawConfirm != null && isSystemActivity(ctx, rawConfirm)) {
+                Intent confirm = new Intent(rawConfirm);
+                confirm.setFlags(confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION))
-                        | Intent.FLAG_ACTIVITY_NEW_TASK);
-                try {
-                    ctx.startActivity(confirm);
-                    return;
-                } catch (Exception ignored) { }
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    Updater u = active.get();
+                    if (u != null && !u.gone() && u.resumed) {
+                        pendingConfirm = null;
+                        try {
+                            u.act.startActivity(confirm);
+                        } catch (Exception ignored) {
+                            failed(ctx, "Update failed: Android's installer didn't open.");
+                        }
+                    } else {
+                        pendingConfirm = confirm;
+                        if (u != null && !u.gone()) u.restoreOffer();
+                    }
+                });
+                return;
             }
             failed(ctx, "Update failed: Android's installer didn't open.");
             return;
@@ -491,7 +610,7 @@ final class Updater {
         new Handler(Looper.getMainLooper()).post(() -> {
             if (message != null) Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
             Updater u = active.get();
-            if (u != null && !u.gone() && u.available != null) u.setState(AVAILABLE);
+            if (u != null && !u.gone()) u.restoreOffer();
         });
     }
 

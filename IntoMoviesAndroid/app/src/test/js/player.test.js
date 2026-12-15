@@ -5,16 +5,19 @@ const {
   shouldFixCinesrcLift,
   isInteractiveTarget,
   shouldRelayOuter,
+  isPlayerMedia,
+  childFrame,
   isSkipIntroLabel,
   isNextEpisodeLabel,
   isPromptButtonLabel,
   tvOsdStep,
   TV_OSD_BUTTONS,
-  normalizeSuggestions,
-  parseTmdbSuggestions,
-  parseAnimeSuggestions,
-  filterLocalTitles,
-  preferredTrackMode
+  preferredTrackMode,
+  activeTrackIndex,
+  trackFocus,
+  reconcileTrackFocus,
+  resetCinesrcSubPrefs,
+  containsDeep
 } = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
@@ -47,11 +50,39 @@ test('shouldRelayOuter marks child frames as fullscreen for any fullscreen eleme
   assert.strictEqual(shouldRelayOuter(false, { tagName: 'IFRAME' }), true);
 });
 
-test('tvOsdStep wakes OSD first on any remote button without registering a command', () => {
+test('only visible media in the fullscreen player receives TV controls', () => {
+  const section = {};
+  const frame = {parentNode:{host:section}, checkVisibility:() => true};
+  const preview = {parentNode:section, checkVisibility:options => !options.checkOpacity};
+  assert.equal(isPlayerMedia(frame, section), true);
+  assert.equal(isPlayerMedia(frame, frame), true);
+  assert.equal(isPlayerMedia(frame, null), true);
+  assert.equal(isPlayerMedia(frame, {}), false);
+  assert.equal(isPlayerMedia(preview, section), false);
+  assert.equal(isPlayerMedia(preview, null), false);
+});
+
+test('hidden player controls cannot hold Back after a server switch', () => {
+  const fs = {};
+  const frames = [true,false].map(visible => ({
+    tagName:'IFRAME', parentNode:fs, contentWindow:{}, visible,
+    checkVisibility() { return this.visible; }
+  }));
+  const [a,b] = frames;
+  const owner = source => childFrame(source, frames, true, fs);
+  assert.equal(owner(a.contentWindow), a);
+  a.visible = false;
+  b.visible = true;
+  assert.equal(owner(a.contentWindow), null);
+  assert.equal(owner(b.contentWindow), b);
+  assert.equal(childFrame(a.contentWindow, frames, false, fs), a);
+  assert.equal(childFrame(b.contentWindow, frames, true, {}), null);
+});
+
+test('tvOsdStep wakes OSD first on navigation buttons without registering a command', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   for (const key of [
-    'ok', 'left', 'right', 'up', 'down', 'wake',
-    'media_toggle', 'media_play', 'media_pause', 'media_fwd', 'media_back'
+    'ok', 'left', 'right', 'up', 'down', 'wake'
   ]) {
     const res = tvOsdStep(hidden, key, 2);
     assert.strictEqual(res.state.visible, true, `key ${key} should show OSD`);
@@ -76,7 +107,7 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
   const seekR = tvOsdStep(s, 'right', 2);
   assert.strictEqual(seekR.action, 'fwd15');
 
-  // Back down to buttons -> step right to CC -> pick track -> step to Exit Fullscreen
+  // Back down to buttons -> step right to CC -> pick track
   s = tvOsdStep(seekR.state, 'down', 2).state;
   assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
 
@@ -96,9 +127,14 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
 
   const pickCc = tvOsdStep(moveCc.state, 'ok', 2);
   assert.strictEqual(pickCc.state.ccOpen, false);
+  assert.strictEqual(pickCc.state.visible, false);
   assert.strictEqual(pickCc.action, 'cc_pick');
 
-  s = tvOsdStep(pickCc.state, 'right', 2).state; // speed
+  s = tvOsdStep(pickCc.state, 'ok', 2).state; // wake again
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+  s = tvOsdStep(s, 'right', 2).state;
+  s = tvOsdStep(s, 'right', 2).state;
+  s = tvOsdStep(s, 'right', 2).state; // speed
   s = tvOsdStep(s, 'right', 2).state; // exit_fs
   assert.strictEqual(TV_OSD_BUTTONS[s.index], 'exit_fs');
   const exitRes = tvOsdStep(s, 'ok', 2);
@@ -106,8 +142,19 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
   assert.strictEqual(exitRes.state.visible, false);
 
   // Moving down from buttons hides OSD
-  const hide = tvOsdStep(pickCc.state, 'down', 2);
+  const hide = tvOsdStep(s, 'down', 2);
   assert.strictEqual(hide.state.visible, false);
+});
+
+test('confirming Off, the current track or a new language returns directly to video', () => {
+  for (const ccIndex of [0, 1, 2]) {
+    const menu = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex };
+    const result = tvOsdStep(menu, 'ok', 2);
+    assert.strictEqual(result.action, 'cc_pick');
+    assert.strictEqual(result.state.ccIndex, ccIndex);
+    assert.ok(!result.state.visible && !result.state.ccOpen);
+    assert.strictEqual(tvOsdStep(result.state, 'ok', 2).action, null);
+  }
 });
 
 test('isPromptButtonLabel detects Skip Intro and Next Episode prompts and ignores others', () => {
@@ -145,7 +192,7 @@ test('tvOsdStep activates highlighted prompt on OK when OSD is hidden, while arr
   assert.strictEqual(promptHit.action, 'activate_prompt');
   assert.strictEqual(promptHit.state.visible, false);
 
-  for (const key of ['left', 'right', 'up', 'down', 'media_toggle']) {
+  for (const key of ['left', 'right', 'up', 'down', 'wake']) {
     const wake = tvOsdStep(hidden, key, 2, true);
     assert.strictEqual(wake.action, null);
     assert.strictEqual(wake.state.visible, true);
@@ -172,57 +219,137 @@ test('tvOsdStep back closes CC menu first, then hides OSD, then no-ops', () => {
   assert.strictEqual(noop.state.visible, false);
 });
 
-test('predictive search helpers normalize, parse TMDB/AniList, and rank local fallback', () => {
-  assert.deepStrictEqual(
-    parseTmdbSuggestions({
-      results: [
-        { media_type: 'person', name: 'Tom Hanks' },
-        { title: 'Inception', release_date: '2010-07-16' },
-        { media_type: 'tv', name: 'Arcane', first_air_date: '2021-11-06' },
-        { title: 'Inception', release_date: '2010-07-16' }
-      ]
-    }, 'movie', 6),
-    [
-      { title: 'Inception', meta: 'Movie · 2010' },
-      { title: 'Arcane', meta: 'TV · 2021' }
-    ]
-  );
-
-  assert.deepStrictEqual(
-    parseAnimeSuggestions({
-      data: { Page: { media: [{ title: { english: null, romaji: 'Bleach' }, startDate: { year: 2004 } }] } }
-    }, 6),
-    [{ title: 'Bleach', meta: 'Anime · 2004' }]
-  );
-
-  assert.deepStrictEqual(
-    filterLocalTitles(['Inside Out', 'Oppenheimer', 'Oprah'], 'op', 6),
-    [{ title: 'Oppenheimer', meta: '' }, { title: 'Oprah', meta: '' }]
-  );
-  assert.strictEqual(normalizeSuggestions([{ title: 'X' }, { title: 'Y' }], 1).length, 1);
-});
-
 test('preferredTrackMode preserves hidden mode so custom subtitle renderers do not duplicate captions', () => {
-  assert.strictEqual(preferredTrackMode([{ mode: 'hidden' }, { mode: 'disabled' }], undefined), 'hidden');
+  assert.strictEqual(preferredTrackMode([{ mode: 'hidden' }, { mode: 'disabled' }], undefined, true), 'hidden');
   assert.strictEqual(preferredTrackMode([{ mode: 'disabled' }], 'hidden'), 'hidden');
   assert.strictEqual(preferredTrackMode([{ mode: 'showing' }], undefined), 'showing');
   assert.strictEqual(preferredTrackMode([], undefined), 'showing');
 });
 
-test('tvOsdStep opens native subtitle menu when hasNativeCc is true even with 0 active tracks', () => {
-  const onCc = { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 0 };
+test('resetCinesrcSubPrefs clears stale non-English selections once and preserves user changes afterward', () => {
+  const map = new Map([
+    ['cinesrc-subtitle-preference', '{"language":"ar"}'],
+    ['cinesrc-subtitle-selection:123:movie:', '{"language":"es","id":"99"}'],
+    ['cinesrc_player_settings', JSON.stringify({ preferredQuality: '1080p', preferredSubtitleLanguage: 'Spanish', subtitlesEnabled: true })],
+    ['unrelated-key', 'keep']
+  ]);
+  const storage = {
+    get length() { return map.size; },
+    key: (i) => Array.from(map.keys())[i] || null,
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  };
 
-  const nativeZero = tvOsdStep(onCc, 'ok', 0, false, true);
-  assert.strictEqual(nativeZero.action, 'cc_native');
-  assert.strictEqual(nativeZero.state.visible, false);
-  assert.strictEqual(nativeZero.state.ccOpen, false);
+  assert.strictEqual(resetCinesrcSubPrefs(storage), true);
+  assert.strictEqual(map.get('im_cinesrc_sub_reset_v1'), '1');
+  assert.strictEqual(map.has('cinesrc-subtitle-preference'), false);
+  assert.strictEqual(map.has('cinesrc-subtitle-selection:123:movie:'), false);
+  assert.strictEqual(map.get('unrelated-key'), 'keep');
+  assert.deepStrictEqual(JSON.parse(map.get('cinesrc_player_settings')), {
+    preferredQuality: '1080p',
+    preferredSubtitleLanguage: 'English',
+    subtitlesEnabled: true
+  });
 
-  const noNativeZero = tvOsdStep(onCc, 'ok', 0, false, false);
-  assert.strictEqual(noNativeZero.action, null);
-  assert.strictEqual(noNativeZero.state.visible, true);
-  assert.strictEqual(noNativeZero.state.ccOpen, false);
+  // Subsequent user choices must not be overwritten on future loads.
+  map.set('cinesrc-subtitle-preference', '{"language":"fr"}');
+  assert.strictEqual(resetCinesrcSubPrefs(storage), false);
+  assert.strictEqual(map.get('cinesrc-subtitle-preference'), '{"language":"fr"}');
+});
 
-  const noNativeTracks = tvOsdStep(onCc, 'ok', 2, false, false);
-  assert.strictEqual(noNativeTracks.action, null);
-  assert.strictEqual(noNativeTracks.state.ccOpen, true);
+test('isInteractiveTarget checks shadow hosts and composedPath across shadow boundaries', () => {
+  const shadowHost = { closest: (sel) => (sel.includes('media-control-bar') ? shadowHost : null) };
+  const shadowEl = {
+    closest: () => null,
+    getRootNode: () => ({ host: shadowHost })
+  };
+  assert.strictEqual(isInteractiveTarget(shadowEl), true);
+
+  const plainShadowEl = {
+    closest: () => null,
+    getRootNode: () => ({ host: { closest: () => null } })
+  };
+  assert.strictEqual(isInteractiveTarget(plainShadowEl), false);
+
+  const composedEvt = {
+    composedPath: () => [
+      { matches: () => false, closest: () => null },
+      { matches: (sel) => sel.includes('media-control-bar'), closest: () => null }
+    ]
+  };
+  assert.strictEqual(isInteractiveTarget(composedEvt), true);
+});
+
+test('tvOsdStep clamps stale ccIndex when textTrack count shrinks while CC menu is open', () => {
+  const stale = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex: 5 };
+  const clamped = tvOsdStep(stale, 'ok', 2, false);
+  assert.deepStrictEqual(clamped, {
+    state: { visible: false, row: 'buttons', index: 3, ccOpen: false, ccIndex: 2 },
+    action: 'cc_pick'
+  });
+
+  const empty = tvOsdStep(stale, 'down', 0, false);
+  assert.deepStrictEqual(empty, {
+    state: { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 0 },
+    action: null
+  });
+});
+
+test('containsDeep finds descendants across light and nested shadow-root boundaries', () => {
+  const fsHost = {};
+  const shadow = { parentNode: null, host: fsHost };
+  const wrapper = { parentNode: shadow };
+  const video = { parentNode: wrapper };
+  const outside = { parentNode: { parentNode: null } };
+
+  assert.strictEqual(containsDeep(fsHost, fsHost), true);
+  assert.strictEqual(containsDeep(fsHost, video), true);
+  assert.strictEqual(containsDeep(fsHost, outside), false);
+});
+
+test('dedicated transports act once even when subtitles just closed the controls', () => {
+  const menu = {visible:true, row:'buttons', index:3, ccOpen:true, ccIndex:1};
+  const hidden = tvOsdStep(menu, 'ok', 2).state;
+  const actions = {media_toggle:'toggle', media_play:'play', media_pause:'pause', media_fwd:'fwd15', media_back:'back15'};
+  for (const [key, action] of Object.entries(actions)) {
+    const result = tvOsdStep(hidden, key, 2, true);
+    assert.strictEqual(result.action, action);
+    assert.strictEqual(result.state.visible, true);
+  }
+});
+
+test('the visible native track takes precedence over a hidden track or remembered renderer', () => {
+  const mixed = [{mode:'hidden'}, {mode:'showing'}];
+  assert.strictEqual(activeTrackIndex(mixed), 2);
+  assert.strictEqual(preferredTrackMode(mixed, 'hidden'), 'showing');
+  assert.strictEqual(activeTrackIndex([{mode:'disabled'}, {mode:'hidden'}], true), 2);
+  assert.strictEqual(activeTrackIndex([{mode:'disabled'}]), 0);
+});
+
+test('CC tracks follow their object through insertions and removals and reject a missing choice', () => {
+  const a = {label:'English',mode:'showing'}, b = {label:'English'}, c = {label:'French'};
+  const focus = trackFocus(b);
+  assert.deepStrictEqual(reconcileTrackFocus([b,c], focus), {index:1, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c,b], focus), {index:3, lost:false});
+  assert.deepStrictEqual(reconcileTrackFocus([a,c], focus), {index:1, lost:true});
+  assert.deepStrictEqual(reconcileTrackFocus([], focus), {index:0, lost:true});
+  assert.deepStrictEqual(reconcileTrackFocus([a,b], null), {index:0, lost:false});
+});
+
+test('a native track loaded in the background is not an active subtitle', () => {
+  const tracks = [{mode:'hidden'}, {mode:'disabled'}];
+  assert.equal(activeTrackIndex(tracks, false), 0);
+  assert.equal(preferredTrackMode(tracks, undefined, false), 'showing');
+  assert.equal(preferredTrackMode(tracks, undefined, true), 'hidden');
+});
+
+test('changing a track language in place invalidates the displayed choice', () => {
+  const track = {label:'French', language:'fr', mode:'disabled'};
+  const focus = trackFocus(track);
+  track.language = 'de';
+  assert.deepStrictEqual(reconcileTrackFocus([track], focus), {index:0, lost:true});
+  track.language = 'fr';
+  track.label = 'English';
+  assert.deepStrictEqual(reconcileTrackFocus([track], focus), {index:0, lost:true});
 });

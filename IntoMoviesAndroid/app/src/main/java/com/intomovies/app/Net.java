@@ -7,6 +7,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * HTTPS downloads from GitHub only. Redirects are followed by hand so every hop is checked:
@@ -51,7 +53,17 @@ final class Net {
 
     /** Opens a 200 OK connection to url, following up to 5 checked redirects. */
     static HttpURLConnection open(String url) throws IOException {
+        return open(url, null, null);
+    }
+
+    /**
+     * Opens a 200 OK connection to url, registering each in-flight connection in {@code connRef}
+     * before blocking so callers can cancel mid-handshake/redirect, and aborting if {@code stop} is set.
+     */
+    static HttpURLConnection open(String url, AtomicReference<HttpURLConnection> connRef,
+                                  AtomicBoolean stop) throws IOException {
         for (int hop = 0; hop < 6; hop++) {
+            if (stop != null && stop.get()) throw new IOException("cancelled");
             URL u = new URL(url);
             if (!"https".equals(u.getProtocol()) || !allowedHost(u.getHost())) {
                 throw new IOException("Not allowed: " + u.getHost());
@@ -62,15 +74,23 @@ final class Net {
             c.setReadTimeout(20_000);
             c.setUseCaches(false);
             c.setRequestProperty("User-Agent", "IntoMovies-Android");
+            if (connRef != null) connRef.set(c);
+            if (stop != null && stop.get()) {
+                if (connRef != null) connRef.compareAndSet(c, null);
+                c.disconnect();
+                throw new IOException("cancelled");
+            }
             int code = c.getResponseCode();
             if (code >= 300 && code < 400) {
                 String location = c.getHeaderField("Location");
+                if (connRef != null) connRef.compareAndSet(c, null);
                 c.disconnect();
                 if (location == null) throw new IOException("Redirect without a location");
                 url = new URL(u, location).toString();
                 continue;
             }
             if (code != HttpURLConnection.HTTP_OK) {
+                if (connRef != null) connRef.compareAndSet(c, null);
                 c.disconnect();
                 throw new HttpStatusException(code);
             }

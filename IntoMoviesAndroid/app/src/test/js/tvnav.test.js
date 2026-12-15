@@ -3,6 +3,100 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { pickNext, isPlayerFrame, isSiteTvClass } = require('../../main/assets/tvnav.js');
 
+test('document-start injection works before the html element exists and defers to site TV mode', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvnav.js'), 'utf8');
+  const ready = [];
+  const document = {
+    documentElement: null, readyState: 'loading',
+    createElement: () => ({}),
+    addEventListener: (type, cb) => { if (type === 'DOMContentLoaded') ready.push(cb); }
+  };
+  const window = {document, addEventListener() {}};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    document, window, location: { hostname: 'intomovies.vercel.app' },
+    setInterval() { assert.fail('fallback should not start when site TV mode is active'); }
+  });
+  document.documentElement = {className: 'tv-mode', appendChild() {}};
+  ready.forEach(callback => callback());
+  assert.strictEqual(window.__imNav.count(), -2);
+});
+
+test('fallback OK resolves the current player and drops the target when the player disappears', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvnav.js'), 'utf8');
+  const requests = [];
+  const attributes = new Map();
+  const rect = { left: 0, top: 0, right: 900, bottom: 500, width: 900, height: 500 };
+  const wrapper = {
+    getBoundingClientRect: () => rect, getClientRects: () => [rect],
+    hasAttribute: name => attributes.has(name), setAttribute: (name, value) => attributes.set(name, value),
+    removeAttribute: name => attributes.delete(name), closest: () => null,
+    querySelectorAll: () => frames
+  };
+  function makeFrame(name, bounds = rect) {
+    return {
+      closest: selector => selector.includes('.player') ? wrapper : null,
+      parentElement: wrapper, getBoundingClientRect: () => bounds, getClientRects: () => [bounds],
+      getAttribute: () => null,
+      requestFullscreen: () => requests.push(name)
+    };
+  }
+  let frames = [makeFrame('original')];
+  let frameStack = [];
+  const host = { appendChild() {}, classList: { add() {}, remove() {} } };
+  const document = {
+    documentElement: host, head: host, activeElement: wrapper,
+    addEventListener() {}, createElement: () => ({}),
+    elementsFromPoint: () => frameStack,
+    querySelectorAll(selector) {
+      if (selector === 'iframe') return frames;
+      if (selector === '[data-im-player]') return wrapper.hasAttribute('data-im-player') ? [wrapper] : [];
+      return wrapper.hasAttribute('data-im-player') || wrapper.hasAttribute('tabindex') ? [wrapper] : [];
+    }
+  };
+  let onKey;
+  const window = {
+    document, innerWidth: 1280, innerHeight: 720,
+    addEventListener(type, callback) { if (type === 'keydown') onKey = callback; }
+  };
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    document, window, location: { hostname: 'intomovies.vercel.app' },
+    setInterval: () => 1, clearInterval() {}, getComputedStyle: element => ({ opacity: element.opacity })
+  });
+  const ok = () => onKey({ key: 'Enter', preventDefault() {} });
+  assert.strictEqual(window.__imNav.count(), 1);
+  onKey({ key: 'Enter', isComposing: true, preventDefault: assert.fail });
+  onKey({ key: 'ArrowDown', keyCode: 229, preventDefault: assert.fail });
+  assert.deepStrictEqual(requests, []);
+  ok();
+  const ad = makeFrame('ad', { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 });
+  frames = [ad, { ...makeFrame('hidden'), hidden: true }, makeFrame('replacement')];
+  assert.strictEqual(window.__imNav.count(), 1);
+  ok();
+  const transparent = { ...makeFrame('transparent'), opacity: '0' };
+  const covered = makeFrame('covered');
+  const replacement = makeFrame('another replacement');
+  frames = [ad, transparent, covered, replacement];
+  frameStack = [transparent, replacement, covered];
+  ok();
+  frameStack = [];
+  frames = [ad];
+  assert.strictEqual(window.__imNav.count(), 0);
+  ok();
+  assert.strictEqual(wrapper.hasAttribute('data-im-player'), false);
+  assert.strictEqual(wrapper.hasAttribute('tabindex'), false);
+
+  wrapper.setAttribute('tabindex', '7');
+  frames = [makeFrame('restored')];
+  assert.strictEqual(window.__imNav.count(), 1);
+  frames = [];
+  ok();
+  assert.strictEqual(wrapper.hasAttribute('data-im-player'), false);
+  assert.strictEqual(attributes.get('tabindex'), '7');
+  assert.deepStrictEqual(requests, ['original', 'replacement', 'another replacement']);
+});
+
 const box = (l, t, w, h) => ({ l, t, r: l + w, b: t + h });
 // Two rows of three posters, and a tab bar above.
 const tabs = [box(0, 0, 80, 30), box(100, 0, 80, 30)];

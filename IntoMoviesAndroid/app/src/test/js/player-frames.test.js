@@ -1,0 +1,470 @@
+// Exercise the installed document listeners and frame relays using a small DOM fixture.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const src = require('node:fs').readFileSync(require.resolve('../../main/assets/player.js'), 'utf8');
+
+function el(tag, extra = {}) {
+  const handlers = {}, classes = new Set();
+  return Object.assign({
+    tagName: tag.toUpperCase(), style: {}, children: [],
+    classList: {
+      add: k => classes.add(k), contains: k => classes.has(k), remove: k => classes.delete(k),
+      toggle(k, on) { if (on) classes.add(k); else classes.delete(k); }
+    },
+    getAttribute: () => null, setAttribute() {}, checkVisibility: () => true,
+    closest: () => null, querySelector: () => null,
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); },
+    addEventListener(k, fn) { handlers[k] = fn; },
+    emit(k, event) { handlers[k]?.(event); },
+    getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
+    getClientRects: () => [{}]
+  }, extra);
+}
+
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example') {
+  const nodes = [];
+  const document = el('doc', {
+    body: el('body'), head: el('head'), documentElement: el('html'),
+    createElement: el, readyState: 'complete',
+    querySelectorAll(s) {
+      return nodes.filter(n => s === '*' || s.split(', ').includes(n.tagName.toLowerCase()));
+    }
+  });
+  const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
+  window.top = window.parent = parent || window;
+  if (phoneSearch) {
+    document.createElement = tag => {
+      const node = el(tag);
+      Object.defineProperty(node, 'innerHTML', {set(html) { if (!html) this.children = []; }});
+      node.focus = () => {
+        document.activeElement?.emit('blur');
+        document.activeElement = node;
+        node.emit('focus');
+      };
+      return node;
+    };
+    window.visualViewport = el('viewport',{width:720,height:100});
+    window.__imSearch = {cancel(){}, schedule(text, guesses, render){ render([{title:text}]); }};
+    const box = el('div', {isConnected:true, getBoundingClientRect:()=>({left:20,bottom:65,width:300})});
+    const input = Object.assign(document.createElement('input'),{dataset:{},value:'Matrix',isConnected:true});
+    box.querySelector = () => input;
+    document.activeElement = input;
+    document.querySelector = s => s === '.header-tools' ? {querySelector:()=>box} : null;
+  }
+  let t = 1000;
+  const timers = new Set();
+  function schedule(fn, ms, repeat) {
+    const timer = {fn, at:t+ms, repeat};
+    timers.add(timer);
+    return timer;
+  }
+  function advance(ms) {
+    const end = t + ms;
+    while (timers.size) {
+      const next = [...timers].sort((a,b) => a.at-b.at)[0];
+      if (next.at > end) break;
+      t = next.at;
+      if (next.repeat) next.at += next.repeat;
+      else timers.delete(next);
+      next.fn();
+    }
+    t = end;
+  }
+  vm.runInNewContext(src, {
+    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
+    MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
+    performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
+    clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
+    Event, getComputedStyle:() => ({opacity:'1', display:'block'})
+  });
+  const video = () => el('video', {
+    paused:true, currentTime:60, duration:300, playbackRate:1,
+    play() { this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; }
+  });
+  return {nodes, document, window, video, advance};
+}
+
+test('phone suggestions survive a cramped viewport but never reopen after dismissal', () => {
+  const {document,window} = make(false, null, true);
+  document.activeElement.emit('input', {});
+  const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+  const viewport = window.visualViewport;
+  const open = () => list.classList.contains('open');
+  function resize(height) { viewport.height = height; viewport.emit('resize'); }
+  assert.equal(open(), false);
+  resize(360);
+  assert.equal(open(), true);
+  assert.equal(list.children[0].children[0].textContent, 'Matrix');
+  resize(100);
+  assert.equal(open(), false);
+  resize(360);
+  assert.equal(open(), true);
+  window.emit('scroll');
+  resize(360);
+  assert.equal(open(), false);
+});
+
+test('phone keyboard focus can move into suggestions and out without a stale blur closing the list', () => {
+  const {document,window,advance} = make(false, null, true);
+  window.visualViewport.height = 360;
+  const input = document.activeElement;
+  input.emit('input', {});
+  const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+  const row = list.children[0];
+  row.focus();
+  advance(150);
+  assert.equal(list.classList.contains('open'), true);
+  input.focus();
+  input.emit('keydown', {key:'ArrowDown',keyCode:229,preventDefault:assert.fail});
+  assert.equal(document.activeElement, input);
+  input.emit('keydown', {key:'ArrowDown',preventDefault(){}});
+  advance(150);
+  assert.equal(document.activeElement, row);
+  assert.equal(list.classList.contains('open'), true);
+  document.createElement('button').focus();
+  advance(150);
+  assert.equal(list.classList.contains('open'), false);
+});
+
+for (const direction of ['ArrowUp', 'ArrowDown']) {
+  test(`phone keyboard shows late matches on ${direction} without replacing the focused result`, () => {
+    const {document,window,advance} = make(false, null, true);
+    window.visualViewport.height = 360;
+    const input = document.activeElement;
+    let publish;
+    window.__imSearch.schedule = (text,guesses,render) => { publish = render; };
+    input.emit('input', {});
+    publish([{title:'Matrix Reloaded'}]);
+    const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+    const key = key => document.activeElement.emit('keydown', {key,preventDefault(){}});
+    key('ArrowDown');
+    const focused = document.activeElement;
+    publish([{title:'The Matrix'}]);
+    advance(150);
+    assert.equal(document.activeElement, focused);
+    assert.equal(list.children[0], focused);
+    key(direction);
+    advance(150);
+    assert.equal(list.children[0].children[0].textContent,'The Matrix');
+    assert.equal(document.activeElement, direction === 'ArrowUp' ? input : list.children[0]);
+    assert.equal(list.classList.contains('open'),true);
+  });
+}
+
+function doubleTap(m, v) {
+  for (let i = 0; i < 2; i++) {
+    m.document.emit('touchstart', {touches:[{clientX:1500,clientY:500}], composedPath:() => [v]});
+    m.document.emit('touchend', {preventDefault(){}, stopPropagation(){}});
+    m.advance(130);
+  }
+}
+
+test('TV OK ignores an episode control outside the fullscreen subtree', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const button = el('button', {textContent:'Next Episode', click(){this.clicked = true}});
+  m.document.body.appendChild(button);
+  m.nodes.push(v, button);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  assert.deepEqual([!!button.clicked, m.document.documentElement.classList.contains('im-osd-open')], [false,true]);
+});
+
+test('TV OK ignores Skip Intro below the viewport', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const button = el('button', {textContent:'Skip Intro', click(){this.clicked = true},
+    getBoundingClientRect:()=>({top:1600,bottom:1670,width:300,height:70,left:0,right:300})});
+  box.appendChild(button);
+  m.nodes.push(v, button);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  assert.equal(!!button.clicked, false);
+});
+
+test('phone media keys play, seek and pause only the fullscreen frame', () => {
+  const top = make(false);
+  const frames = [true, false].map(visible => {
+    const child = make(false, {postMessage(){}});
+    const v = child.video();
+    child.nodes.push(v);
+    const frame = el('iframe',{checkVisibility:()=>visible, contentWindow:{postMessage(data){
+      child.window.emit('message',{source:child.window.parent,data});
+    }}});
+    top.nodes.push(frame);
+    return {frame,v};
+  });
+  top.document.fullscreenElement = frames[0].frame;
+  top.window.__imMedia('toggle');
+  top.window.__imMedia('fwd');
+  const actual = frames.map(({v})=>({playing:!v.paused,seconds:v.currentTime}));
+  frames[1].v.paused = false;
+  top.window.__imMedia('pauseActive');
+  assert.deepEqual(frames.map(({v}) => v.paused), [true,false]);
+  top.window.__imMedia('play');
+  assert.ok(frames.every(({v}) => !v.paused));
+  top.window.__imMedia('pause');
+  assert.ok(frames.every(({v}) => v.paused), 'background pause reaches every frame');
+  assert.deepEqual(actual,[{playing:true,seconds:75},{playing:false,seconds:60}]);
+});
+
+test('phone double tap seeks the film even with a larger hidden video', () => {
+  const m = make(false), v = m.video(), preview = m.video();
+  preview.checkVisibility = ()=>false;
+  preview.getBoundingClientRect = ()=>({width:2200,height:1300,left:0,top:0,bottom:1300,right:2200});
+  m.nodes.push(preview,v);
+  m.document.fullscreenElement = v;
+  doubleTap(m, v);
+  assert.deepEqual({film:v.currentTime,preview:preview.currentTime},{film:75,preview:60});
+});
+
+test('TV subtitle selection, Back, Off and transport keys', () => {
+  const m = make(), v = m.video(), box = el('section');
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  m.nodes.push(v);
+  const en = {label:'English',kind:'subtitles',language:'en',mode:'showing'};
+  const es = {label:'Spanish',kind:'subtitles',language:'es',mode:'disabled'};
+  v.textTracks = [en,es];
+  m.window.__imFs(true);
+  const press = (...keys)=>keys.forEach(k=>m.window.__imTvKey(k));
+  const menu = ()=>press('ok','right','right','ok');
+  menu();
+  press('down','ok');
+  assert.deepEqual([en.mode,es.mode,m.window.__imTvOsdBack()],['disabled','showing',false]);
+  menu();
+  press('up');
+  assert.deepEqual([m.window.__imTvOsdBack(),en.mode,es.mode],[true,'disabled','showing']);
+  m.window.__imTvOsdBack();
+  menu();
+  press('up','up','ok');
+  assert.deepEqual([en.mode,es.mode,m.window.__imTvOsdBack()],['disabled','disabled',false]);
+  press('media_play','media_fwd');
+  assert.deepEqual([v.paused,v.currentTime],[false,75]);
+});
+
+test('phone seek and hold badges use the fullscreen fallback and always dismiss', () => {
+  const m = make(false), v = m.video();
+  const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+  m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  m.window.__imFs(true);
+  doubleTap(m, v);
+  assert.equal(dialog.open, true);
+  assert.match(dialog.children[0].textContent, /15s/);
+  m.advance(700);
+  assert.equal(dialog.open, false);
+  for (const event of ['touchend','touchcancel']) {
+    m.document.emit('touchstart',{touches:[{clientX:1500,clientY:300}],composedPath:()=>[v]});
+    m.advance(500);
+    assert.equal(dialog.open, true);
+    assert.match(dialog.children[0].textContent, /2×/);
+    m.document.emit(event, {preventDefault(){},stopPropagation(){}});
+    assert.equal(dialog.open, false);
+    assert.equal(v.playbackRate, 1);
+  }
+});
+
+test('TV controls stay above a fullscreen video without popovers and release the dialog on Back', () => {
+  const m = make(), v = m.video();
+  const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+  m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+  m.document.fullscreenElement = v;
+  m.document.elementsFromPoint = () => dialog.open ? [dialog] : [v];
+  m.nodes.push(v);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  m.advance(1100);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.children[0].style.display, 'block');
+  assert.equal(m.window.__imTvOsdBack(), true);
+  assert.equal(dialog.open, false);
+  assert.equal(m.window.__imTvOsdBack(), false);
+});
+
+test('TV OK rechecks a highlighted shortcut and still clicks a visible replacement', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const clicks = [];
+  const old = box.appendChild(el('button', {textContent:'Next Episode', click(){ clicks.push('old'); }}));
+  m.nodes.push(v, old);
+  m.window.__imFs(true);
+  assert.ok(old.classList.contains('im-skip-hl'));
+  old.getBoundingClientRect = () => ({left:-210, right:-10, top:60, bottom:110, width:200, height:50});
+  m.window.__imTvKey('ok');
+  assert.deepEqual(clicks, []);
+  assert.equal(m.window.__imTvOsdBack(), true);
+  const button = box.appendChild(el('button', {textContent:'Skip Intro', click(){ clicks.push('current'); }}));
+  m.nodes.push(button);
+  m.window.__imTvKey('ok');
+  assert.deepEqual(clicks, ['current']);
+});
+
+test('double tap prefers the touched video over a larger visible sibling', () => {
+  const m = make(false), box = el('section');
+  const other = box.appendChild(m.video()), film = box.appendChild(m.video());
+  film.getBoundingClientRect = () => ({width:1600, height:900, left:0, top:0, bottom:900, right:1600});
+  m.document.fullscreenElement = box;
+  m.nodes.push(other, film);
+  doubleTap(m, film);
+  assert.deepEqual([film.currentTime, other.currentTime], [75, 60]);
+});
+
+test('TV keys follow one visible frame through translations, clipping and stacking', () => {
+  const m = make(), box = el('section'), sent = [];
+  m.document.fullscreenElement = box;
+  function player(name) {
+    const f = box.appendChild(el('iframe', {contentWindow:{postMessage(data) {
+      if (data.imTvKey) sent.push([name, data.imTvKey]);
+    }}}));
+    m.nodes.push(f);
+    return f;
+  }
+  const a = player('a'), b = player('b');
+  const original = a.getBoundingClientRect;
+  a.getBoundingClientRect = () => ({left:2100,right:4020,top:0,bottom:1080});
+  m.window.__imTvKey('ok');
+  a.getBoundingClientRect = original;
+  m.document.elementsFromPoint = () => [b, box]; // a is clipped away
+  m.window.__imTvKey('media_play');
+  m.document.elementsFromPoint = () => [b, a, box];
+  m.window.__imTvKey('media_fwd');
+  m.document.elementsFromPoint = () => [a, b, box];
+  m.window.__imTvKey('media_pause');
+  assert.deepEqual(sent, [['b','ok'],['b','media_play'],['b','media_fwd'],['a','media_pause']]);
+});
+
+test('TV clock, captions and transport stay with the same front video between presses', () => {
+  const m = make(), box = el('section');
+  const behind = box.appendChild(m.video()), film = box.appendChild(m.video());
+  m.document.fullscreenElement = box;
+  m.nodes.push(behind,film);
+  behind.currentTime = 600;
+  behind.textTracks = [{label:'French',mode:'showing'}];
+  film.textTracks = [{label:'English',mode:'showing'}];
+  film.getBoundingClientRect = () => ({left:100,top:30,right:1820,bottom:1050});
+  m.document.elementsFromPoint = () => [film,behind,box];
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)];
+  m.window.__imTvKey('ok');
+  assert.ok(labels(box).includes('1:00'));
+  m.advance(1000);
+  assert.ok(labels(box).includes('1:00'));
+  assert.ok(labels(box).includes('CC: English'));
+  m.window.__imTvKey('media_fwd');
+  m.advance(500);
+  assert.ok(labels(box).includes('1:15'));
+  assert.equal(behind.currentTime,600);
+});
+
+test('a hidden server cannot keep the picker hidden while the visible film is paused', () => {
+  const m = make(true, null, false, 'embedwave.cc');
+  let visible = 0;
+  const servers = [0,1].map(i => el('iframe', {contentWindow:{},checkVisibility:()=>visible===i}));
+  m.nodes.push(...servers);
+  const playing = (i,value) => m.window.emit('message',{source:servers[i].contentWindow,data:{imPlaying:value}});
+  const hidden = () => m.document.documentElement.classList.contains('im-playing');
+  playing(0,true);
+  assert.equal(hidden(),true);
+  playing(1,true);
+  playing(0,false);
+  assert.equal(hidden(),false);
+  playing(1,true);
+  assert.equal(hidden(),false);
+  visible = 1;
+  m.window.__imTvKey('wake');
+  assert.equal(hidden(),true);
+  playing(0,false);
+  assert.equal(hidden(),true);
+  visible = 0;
+  m.window.__imTvKey('wake');
+  assert.equal(hidden(),false);
+});
+
+test('Back follows the visible child even if its open controls were temporarily hidden', () => {
+  const m = make(), box = el('section'), sent = [];
+  const source = {postMessage(data){ if (data.imTvKey) sent.push(data.imTvKey); }};
+  const frame = box.appendChild(el('iframe',{contentWindow:source}));
+  m.document.fullscreenElement = box;
+  m.nodes.push(frame);
+  m.window.emit('message',{source,data:{imOsdOpen:true}});
+  frame.checkVisibility = () => false;
+  assert.equal(m.window.__imTvOsdBack(), false);
+  frame.checkVisibility = () => true;
+  assert.equal(m.window.__imTvOsdBack(), true);
+  assert.deepEqual(sent,['back']);
+  m.window.emit('message',{source,data:{imOsdOpen:false}});
+  assert.equal(m.window.__imTvOsdBack(), false);
+});
+
+test('double tap preserves playback when the provider toggles it on the first tap', () => {
+  for (const paused of [true, false]) {
+    const m = make(false), v = m.video();
+    v.paused = paused;
+    m.document.fullscreenElement = v;
+    m.nodes.push(v);
+    for (let i = 0; i < 2; i++) {
+      let prevented = false;
+      m.document.emit('touchstart', {touches:[{clientX:1500,clientY:500}], composedPath:() => [v]});
+      m.document.emit('touchend', {preventDefault(){prevented = true;}, stopPropagation(){}});
+      if (!prevented) v.paused = !v.paused;
+      m.advance(120);
+    }
+    assert.equal(v.currentTime,75);
+    assert.equal(v.paused,paused);
+  }
+});
+
+test('a replacement stream on the same element never inherits taps or the old hold speed', () => {
+  const m = make(false), v = m.video();
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  const down = () => m.document.emit('touchstart',{touches:[{clientX:1500,clientY:300}],composedPath:()=>[v]});
+  const up = () => m.document.emit('touchend',{preventDefault(){},stopPropagation(){}});
+  v.currentSrc = 'film-one';
+  v.paused = false;
+  down(); up(); m.advance(120);
+  v.currentSrc = 'film-two';
+  v.currentTime = 0;
+  v.paused = true;
+  down(); up();
+  assert.deepEqual([v.currentTime,v.paused],[0,true]);
+  v.playbackRate = 1.5;
+  down(); m.advance(500);
+  assert.equal(v.playbackRate,2);
+  v.currentSrc = 'film-three';
+  v.playbackRate = 1;
+  up();
+  assert.equal(v.playbackRate,1);
+  down();
+  m.document.emit('emptied',{target:v});
+  m.document.emit('loadstart',{target:v});
+  m.advance(500);
+  assert.equal(v.playbackRate,1);
+});
+
+test('cancel discards rewind, restores speed and separates taps without breaking normal holds', () => {
+  const m = make(false), v = m.video();
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  const down = x => m.document.emit('touchstart',{touches:[{clientX:x,clientY:300}],composedPath:()=>[v]});
+  const up = () => m.document.emit('touchend',{preventDefault(){},stopPropagation(){}});
+  const cancel = () => m.document.emit('touchcancel');
+  down(100); m.advance(1100); cancel();
+  assert.equal(v.currentTime,60);
+  down(100); m.advance(1100); up();
+  assert.equal(v.currentTime,57);
+  v.playbackRate = 1.25;
+  down(1500); m.advance(500);
+  assert.equal(v.playbackRate,2);
+  cancel();
+  assert.equal(v.playbackRate,1.25);
+  down(1500); up(); m.advance(70); down(1500); cancel(); m.advance(70); down(1500); up();
+  assert.equal(v.currentTime,57);
+});

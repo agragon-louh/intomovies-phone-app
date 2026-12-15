@@ -10,7 +10,7 @@
  * fallback for a page without the site's TV mode. count() then answers SITE_TV (-2) so the app
  * knows the site is in charge.
  */
-(function (root) {
+(function () {
   'use strict';
 
   // ---- Pure maths (unit tested with Node) --------------------------------------------------
@@ -84,7 +84,7 @@
 
   function rootEl() { return doc.documentElement; }
 
-  function siteTv() { return isSiteTvClass(rootEl().className); }
+  function siteTv() { return isSiteTvClass(rootEl() && rootEl().className); }
 
   // The site's TV mode came on after we had started: undo everything we put on the page, once.
   var steppedAside = false;
@@ -132,17 +132,58 @@
 
   // Give each big player frame a focusable box (focusing the frame itself would send the
   // keys into the other site's page, out of our reach).
+  function playerBox(frame) {
+    if (!isPlayerFrame(rectOf(frame), window.innerWidth, window.innerHeight) || !isUsable(frame)) return null;
+    for (var el = frame; el; el = el.parentElement) {
+      if (getComputedStyle(el).opacity === '0') return null;
+    }
+    return frame.closest('.player-frame, .player') || frame.parentElement;
+  }
+
+  function playerFrames(box) {
+    var frames = box.querySelectorAll('iframe'), eligible = [];
+    for (var i = 0; i < frames.length; i++) if (playerBox(frames[i]) === box) eligible.push(frames[i]);
+    return eligible;
+  }
+
+  function playerFrame(box) {
+    var frames = playerFrames(box);
+    // A server switch can leave overlapping frames in the same box. Use their painted order.
+    if (frames.length > 1 && doc.elementsFromPoint) {
+      for (var i = 0; i < frames.length; i++) {
+        var r = rectOf(frames[i]);
+        var left = Math.max(0, r.l), right = Math.min(window.innerWidth, r.r);
+        var top = Math.max(0, r.t), bottom = Math.min(window.innerHeight, r.b);
+        if (left >= right || top >= bottom) continue;
+        var stack = doc.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+        for (var j = 0; j < stack.length; j++) if (frames.indexOf(stack[j]) !== -1) return stack[j];
+      }
+    }
+    return frames[0] || null;
+  }
+
+  function unmarkPlayer(box) {
+    if (box.hasAttribute('data-im-tab')) {
+      box.removeAttribute('tabindex');
+      box.removeAttribute('data-im-tab');
+    }
+    box.removeAttribute('data-im-player');
+    box.removeAttribute('data-im-hl');
+  }
+
   function markPlayers() {
     var frames = doc.querySelectorAll('iframe');
+    var boxes = new Set();
     for (var i = 0; i < frames.length; i++) {
-      var f = frames[i], r = f.getBoundingClientRect();
-      if (!isPlayerFrame({ l: r.left, t: r.top, r: r.right, b: r.bottom }, window.innerWidth, window.innerHeight)) continue;
-      var box = f.closest('.player-frame, .player') || f.parentElement;
-      if (!box || box.hasAttribute('data-im-player')) continue;
+      var box = playerBox(frames[i]);
+      if (!box) continue;
+      boxes.add(box);
+      if (box.hasAttribute('data-im-player')) continue;
       box.setAttribute('data-im-player', '1');
       if (!box.hasAttribute('tabindex')) { box.setAttribute('tabindex', '0'); box.setAttribute('data-im-tab', '1'); }
-      box.__imFrame = f;
     }
+    var marked = doc.querySelectorAll('[data-im-player]');
+    for (var j = 0; j < marked.length; j++) if (!boxes.has(marked[j])) unmarkPlayer(marked[j]);
   }
 
   function candidates() {
@@ -206,7 +247,9 @@
 
   function current() {
     var a = doc.activeElement;
-    return a && a !== doc.body && a !== rootEl() && doc.contains(a) && isStop(a) && isUsable(a) ? a : null;
+    if (!a || a === doc.body || a === rootEl() || !doc.contains(a)) return null;
+    if (a.hasAttribute('data-im-player') && !playerFrames(a).length) unmarkPlayer(a);
+    return isStop(a) && isUsable(a) ? a : null;
   }
 
   function firstUseful() {
@@ -235,8 +278,9 @@
     if (dir === 'down' || dir === 'up') {
       var before = window.scrollY;
       window.scrollBy(0, (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6);
-      // Already at the end: the app reads this stamp to let Down reach its update banner.
+      // Already at the edge: the app reads these stamps to let Up/Down reach its update banner.
       if (window.scrollY === before && dir === 'down') window.__imNavEdge = Date.now();
+      if (window.scrollY === before && dir === 'up') window.__imNavTop = Date.now();
     }
   }
 
@@ -244,7 +288,8 @@
 
   window.addEventListener('keydown', function (e) {
     if (siteTv()) { stepAside(); return; }
-    if (!active || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!active || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+        e.altKey || e.ctrlKey || e.metaKey) return;
     var a = doc.activeElement;
     var dir = DIRS[e.key];
     if (dir) {
@@ -260,14 +305,18 @@
       move(dir);
       return;
     }
-    if (e.key === 'Enter' && a && a.__imFrame && a.hasAttribute('data-im-player')) {
+    if (e.key === 'Enter' && a && a.hasAttribute('data-im-player')) {
       // OK on the player: the whole frame goes fullscreen from here (its own button is out of reach).
       e.preventDefault();
-      var f = a.__imFrame, req = f.requestFullscreen || f.webkitRequestFullscreen;
+      var f = playerFrame(a);
+      if (!f) { unmarkPlayer(a); return; }
+      var req = f.requestFullscreen || f.webkitRequestFullscreen;
       if (req) {
-        window.__imTvFs = Date.now();    // the app reads this to start playback once fullscreen is up
-        try { var p = req.call(f); if (p && p.catch) p.catch(function () { window.__imTvFs = 0; }); }
-        catch (x) { window.__imTvFs = 0; }
+        var request = { at: Date.now(), frame: f, src: f.getAttribute('src') };
+        window.__imTvFs = request;    // the app reads this to start playback once fullscreen is up
+        var clearRequest = function () { if (window.__imTvFs === request) window.__imTvFs = null; };
+        try { var p = req.call(f); if (p && p.catch) p.catch(clearRequest); }
+        catch (x) { clearRequest(); }
       }
       return;
     }
@@ -291,15 +340,15 @@
     var changed = location.href !== lastHref;
     if (changed) { lastHref = location.href; settleAt = Date.now() + 500; if (doc.activeElement && doc.activeElement.blur) doc.activeElement.blur(); }
     if (Date.now() < settleAt || doc.readyState === 'loading') return;
-    if (changed || !current()) {
-      var f = firstUseful();
-      if (f && !(current())) { rootEl().classList.add('im-keys'); focusEl(f); }
-    }
     var c = current();
+    if (changed || !c) {
+      var f = firstUseful();
+      c = current();
+      if (f && !c) { rootEl().classList.add('im-keys'); focusEl(f); }
+    }
     if (c && !c.hasAttribute('data-im-hl')) c.setAttribute('data-im-hl', '1');
   }
   function startWatch() { if (watchId === null) watchId = setInterval(watchTick, 400); }
-  if (!siteTv()) startWatch();
 
   window.__imNav = {
     SITE_TV: -2,
@@ -317,5 +366,12 @@
       }
     }
   };
-  if (!siteTv()) rootEl().classList.add('im-keys');
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+  // WebView can inject this script before the parser has created <html>.
+  function startFallback() {
+    if (!active || siteTv()) return;
+    startWatch();
+    rootEl().classList.add('im-keys');
+  }
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', startFallback);
+  else startFallback();
+})();

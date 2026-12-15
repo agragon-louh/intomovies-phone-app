@@ -35,6 +35,8 @@ final class TvCursor {
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
     private int scrollGen;                  // bumped on hide/cancel to abort pending edgeScroll steps
+    private Runnable pendingTapUp;
+    private Runnable pendingTapCancel;
     private float dragLastX, dragLastY;
     private long dragDownTime;
     private boolean videoMode;              // a fullscreen video is up: hide when idle
@@ -83,6 +85,7 @@ final class TvCursor {
         videoMode = on;
         ui.removeCallbacks(idleCheck);
         if (on) armIdle();
+        else cancelTapCenter();
     }
 
     private void armIdle() {
@@ -100,8 +103,18 @@ final class TvCursor {
     }
 
     void cancelActive() {
+        cancelTapCenter();
         cancelScroll();
         cancelPress();
+    }
+
+    void cancelTapCenter() {
+        if (pendingTapUp == null) return;
+        ui.removeCallbacks(pendingTapUp);
+        Runnable cancel = pendingTapCancel;
+        pendingTapUp = null;
+        pendingTapCancel = null;
+        cancel.run();
     }
 
     void hide() {
@@ -118,7 +131,8 @@ final class TvCursor {
                 || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT;
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
                 || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
-        if (!arrow && !(ok && isShown())) return false;   // Enter while hidden: normal typing
+        // On older TV WebViews the first OK after idle must wake the player pointer.
+        if (!arrow && !(ok && (isShown() || (isTv && videoMode)))) return false;
         // A full keyboard on a phone or tablet: arrows and Enter are for typing, not the pointer.
         if (!isTv && isFullKeyboard(e)) return false;
         if (idle != null) idle.activity(SystemClock.uptimeMillis());
@@ -127,7 +141,8 @@ final class TvCursor {
             if (arrow) move(k, e.getRepeatCount());
             else if (e.getRepeatCount() == 0) press();
         } else if (e.getAction() == KeyEvent.ACTION_UP && ok) {
-            release();
+            if (e.isCanceled()) cancelPress();
+            else release();
         }
         return true;
     }
@@ -219,11 +234,20 @@ final class TvCursor {
     /** One tap in the middle of the screen (starts a player the highlight just put fullscreen). */
     void tapCenter() {
         View t = target.get();
-        if (t == null) return;
+        if (!videoMode || t == null || !t.isAttachedToWindow()) return;
+        cancelTapCenter();
         float cx = root.getWidth() / 2f, cy = root.getHeight() / 2f;
         long down = SystemClock.uptimeMillis();
+        pendingTapCancel = () -> send(t, down, MotionEvent.ACTION_CANCEL, cx, cy);
+        pendingTapUp = () -> {
+            pendingTapUp = null;
+            pendingTapCancel = null;
+            if (t.isAttachedToWindow()) {
+                send(t, down, MotionEvent.ACTION_UP, cx, cy);
+            }
+        };
+        ui.postDelayed(pendingTapUp, 60);
         send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
-        ui.postDelayed(() -> send(t, down, MotionEvent.ACTION_UP, cx, cy), 60);
     }
 
     private void press() {

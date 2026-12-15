@@ -6,10 +6,6 @@ const {
   viewportContent,
   nextWatchIndex,
   shouldAutoFullscreen,
-  normalizeSuggestions,
-  parseTmdbSuggestions,
-  parseAnimeSuggestions,
-  filterLocalTitles,
   stripSearchSuffix
 } = require('../../main/assets/tvboot.js');
 
@@ -61,44 +57,6 @@ test('shouldAutoFullscreen fires only inside the click window when toggle exists
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, false, true), false);
 });
 
-test('predictive search helpers parse TMDB, AniList, and local fallback titles', () => {
-  const tmdb = parseTmdbSuggestions({
-    results: [
-      { media_type: 'person', name: 'Keanu Reeves' },
-      { media_type: 'movie', title: 'Dune', release_date: '2021-10-22' },
-      { media_type: 'movie', title: 'Dune', release_date: '2021-10-22' },
-      { media_type: 'tv', name: 'Dark', first_air_date: '2017-12-01' },
-      { title: 'Fallout', first_air_date: '2024-04-10' }
-    ]
-  }, 'tv', 6);
-  assert.deepStrictEqual(tmdb, [
-    { title: 'Dune', meta: 'Movie · 2021' },
-    { title: 'Dark', meta: 'TV · 2017' },
-    { title: 'Fallout', meta: 'TV · 2024' }
-  ]);
-
-  const anime = parseAnimeSuggestions({
-    data: {
-      Page: {
-        media: [
-          { title: { english: 'Attack on Titan', romaji: 'Shingeki no Kyojin' }, startDate: { year: 2013 } },
-          { title: { english: null, romaji: 'Frieren' }, startDate: { year: 2023 } }
-        ]
-      }
-    }
-  }, 6);
-  assert.deepStrictEqual(anime, [
-    { title: 'Attack on Titan', meta: 'Anime · 2013' },
-    { title: 'Frieren', meta: 'Anime · 2023' }
-  ]);
-
-  assert.deepStrictEqual(
-    filterLocalTitles(['The Batman', 'Batman Begins', 'batMAN begins', 'Superman'], 'bat', 6),
-    [{ title: 'Batman Begins', meta: '' }, { title: 'The Batman', meta: '' }]
-  );
-  assert.strictEqual(normalizeSuggestions([{ title: 'A' }, { title: 'B' }, { title: 'C' }], 2).length, 2);
-});
-
 test('stripSearchSuffix removes permanent Search: query text while leaving plain label intact', () => {
   assert.strictEqual(stripSearchSuffix(': batman'), '');
   assert.strictEqual(stripSearchSuffix(' : dune part 2'), '');
@@ -106,3 +64,126 @@ test('stripSearchSuffix removes permanent Search: query text while leaving plain
   assert.strictEqual(stripSearchSuffix('Search'), 'Search');
   assert.strictEqual(stripSearchSuffix(''), '');
 });
+
+for (const interruption of ['Clear and type', 'type', 'dictate', 'compose']) {
+  const description = interruption === 'compose' ? 'TV search lets the keyboard confirm a candidate before navigating'
+    : `can ${interruption} while a TV suggestion is being submitted`;
+  test(description, () => {
+    const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+    const selectedTitle = 'The Lord of the Rings The Fellowship of the Ring';
+    const nextText = 'Matrix';
+    let closed = false;
+    const followed = [];
+
+    function element(className = '') {
+      const listeners = {};
+      const classes = new Set();
+      return {
+        className, children: [], value: '', textContent: '',
+        classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) },
+        get isConnected() { return !closed; },
+        set innerHTML(value) { assert.strictEqual(value, ''); this.children = []; },
+        setAttribute() {},
+        appendChild(child) { this.children.push(child); },
+        insertBefore(child) { this.appendChild(child); },
+        querySelector(selector) { return this.children.find(child => child.className === selector.slice(1)) || null; },
+        querySelectorAll(selector) { return this.children.filter(child => child.className === selector.slice(1)); },
+        addEventListener(name, callback) { listeners[name] = callback; },
+        dispatchEvent(event) { listeners[event.type]?.(event); },
+        click() { this.dispatchEvent({ type: 'click' }); },
+        focus() { document.activeElement = this; },
+        contains(child) { return this.children.includes(child); }
+      };
+    }
+
+    const dialog = element(), backdrop = element(), siteValue = element(), siteClear = element();
+    dialog.appendChild(element('tv-key-grid'));
+    dialog.closest = () => backdrop;
+    siteValue.addEventListener('keydown', ({ key }) => { siteValue.textContent += key; });
+    siteClear.textContent = 'Clear';
+    siteClear.addEventListener('click', () => { siteValue.textContent = ''; });
+    const document = {
+      documentElement: element(), readyState: 'complete',
+      createElement: () => element(), addEventListener() {},
+      querySelectorAll: selector => selector === '.tv-search-actions button' ? [siteClear] : [],
+      querySelector(selector) {
+        if (closed) return null;
+        if (selector === '.tv-dialog') return dialog;
+        if (selector === '.tv-search-value') return siteValue;
+        if (selector === '.tv-dialog-backdrop.im-search-bar .tv-dialog-close') return { click() { closed = true; } };
+        if (selector === '.im-search-input') return dialog.querySelector('.im-search-row')?.querySelector(selector);
+        return dialog.querySelector(selector);
+      }
+    };
+    const timers = new Map();
+    let lastId = 0;
+    function runTimer() {
+      const [id, callback] = timers.entries().next().value;
+      timers.delete(id);
+      callback();
+    }
+    const window = {
+      document, addEventListener() {},
+      __imSearch: {
+        cancel() {}, cancelPoster() {}, followSelection: choice => followed.push(choice.title),
+        schedule(text, alternatives, render) { render([{ title: text === 'The' ? selectedTitle : nextText }]); }
+      }
+    };
+    window.top = window;
+    require('node:vm').runInNewContext(source, {
+      document, window, location: { hostname: 'intomovies.vercel.app' },
+      MutationObserver: class { observe() {} },
+      KeyboardEvent: class { constructor(type, { key }) { Object.assign(this, { type, key }); } },
+      requestAnimationFrame: callback => callback(),
+      setTimeout(callback) { timers.set(++lastId, callback); return lastId; },
+      clearTimeout: id => timers.delete(id)
+    });
+
+    const input = document.querySelector('.im-search-input');
+    const list = document.querySelector('.im-suggest-list');
+    function type(text) { input.value = text; input.dispatchEvent({ type: 'input' }); }
+    type('The');
+    while (timers.size) runTimer();
+    if (interruption === 'compose') {
+      input.focus();
+      function press(key, flags) {
+        let prevented = false;
+        input.dispatchEvent({ type: 'keydown', key, ...flags, stopPropagation() {}, preventDefault() { prevented = true; } });
+        return prevented;
+      }
+      for (const flags of [{isComposing:true}, {keyCode:229}]) {
+        for (const key of ['Enter', 'ArrowDown', 'ArrowUp']) {
+          assert.strictEqual(press(key, flags), false);
+          assert.strictEqual(document.activeElement, input);
+        }
+      }
+      assert.strictEqual(press('Enter'), true);
+      assert.strictEqual(document.activeElement, list.querySelector('.im-suggest-item'));
+      return;
+    }
+    list.querySelector('.im-suggest-item').click();
+    runTimer();
+    assert.strictEqual(siteValue.textContent, 'The ');
+    if (interruption === 'dictate') {
+      window.__imVoiceSearch(nextText);
+    } else {
+      if (interruption === 'Clear and type') {
+        dialog.querySelector('.im-search-row').querySelector('.secondary-button').click();
+        assert.strictEqual(siteValue.textContent, '');
+      }
+      type(nextText);
+    }
+    while (timers.size) runTimer();
+    assert.strictEqual(closed, false);
+    assert.deepStrictEqual(followed, []);
+    assert.strictEqual(input.value, nextText);
+    assert.strictEqual(siteValue.textContent, interruption === 'dictate' ? 'The ' : nextText);
+    assert.strictEqual(list.classList.contains('open'), true);
+    const newSuggestion = list.querySelector('.im-suggest-item');
+    assert.strictEqual(newSuggestion.children[0].textContent, nextText);
+    newSuggestion.click();
+    while (timers.size) runTimer();
+    assert.strictEqual(closed, true);
+    assert.deepStrictEqual(followed, [nextText]);
+  });
+}
