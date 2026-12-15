@@ -11,14 +11,37 @@ or dismiss the movie. No second player or overlay permission is needed.
 
 | User action | Expected result |
 | --- | --- |
-| Go Home while playing fullscreen | One floating video continues with uninterrupted sound. Hide app controls, lock button, badges and update prompts. |
-| Expand the window | Return to the same fullscreen session with controls and the previous lock state restored. No reload or second audio track. |
+| Go Home while playing fullscreen | One floating video continues with uninterrupted sound. Hide subtitles, app controls, lock button, badges and update prompts. |
+| Expand the window | Return to the same session and original view. Restore the selected subtitles immediately. Off stays off. No reload or second audio track. |
 | Close or swipe away the window | All frames fall silent. Reopening the app must not unexpectedly restart playback. |
-| Go Home while paused, ended, browsing or watching inline | No floating window. Pause any background media. |
+| Go Home during eligible page-view playback (proposed second phase) | Show the film alone. Expand back to the watch page at the same scroll position. |
+| Go Home while paused, ended, browsing or playing a preview | No floating window. Pause any background media. |
 | Go Home on TV, with PiP disabled or on an unsupported device | Leave normally and silence playback. No prompt or crash. |
 | Press Back | Keep the current controls and fullscreen exit behavior. |
 
-## Work in order
+## First priority — hide subtitles only in PiP
+
+The viewer wants a clean mini-player. Keep the selected language, track and
+provider preferences intact. No new setting is needed. Apply the same rule to
+fullscreen and any future page-view entry.
+
+1. Send PiP mode changes from `MainActivity.onPictureInPictureModeChanged`
+   to `player.js`, including nested player frames. Sync newly loaded frames
+   and replacement players while PiP is active. Clear temporary overrides on
+   expansion, dismissal and navigation, including a return after closing PiP.
+2. Hide custom caption layers with PiP-only styles scoped to the player
+   (CineSrc, JW, Plyr and Video.js). For native text tracks, first test cue
+   styling. If necessary, temporarily switch only showing subtitle or caption
+   tracks to hidden. Restore only tracks changed by the app on the same
+   media. Leave hidden provider tracks, metadata and stored preferences alone.
+   Text permanently embedded in the video pixels cannot be hidden separately.
+3. Test with a long cue spanning both transitions, then with new cues while
+   minimized. Check native and custom captions, Off, a replaced frame, repeated
+   entry and dismissal. Pass when no selectable captions appear in PiP and
+   expansion shows the current cue in the original language without a delay
+   until the next line, duplicate captions or a playback restart.
+
+## Existing fullscreen behavior and follow-up checks
 
 1. **Check the released app first.** On the A56, try a real embedded movie with
    PiP allowed. Record whether the video reaches native fullscreen, enters PiP,
@@ -63,11 +86,17 @@ or dismiss the movie. No second player or overlay permission is needed.
    Mark untested combinations explicitly. Update the README with verified
    behavior and any fallback.
 
-## Separate decision for inline video
+## Second phase recommendation — support page view
 
-If Home should also work before the viewer taps fullscreen, first prototype
-isolating the active embedded video from the watch page. A successful prototype
-shows only the film, preserves playback and restores the page and scroll
-position on expansion. Simply removing the fullscreen check risks shrinking
-the entire website. Defer custom playback buttons and in-app floating video
-while browsing to separate requests.
+Let viewers go straight Home while watching a movie or episode. Require an
+intentional play or title selection, a visible primary watch-page player and
+confirmed ongoing playback. Exclude trailers, autoplay previews, hidden
+servers and ambiguous playback. Keep the fullscreen-only fallback on providers
+where the app cannot reliably isolate the player.
+
+Prototype a temporary video-only layout across the active frame chain. Test
+that the transition never shows the whole website, forces landscape or reloads
+the stream. On expansion restore the watch page, scroll position and captions.
+If isolation fails, skip PiP and pause. Verify on the A56 with direct and
+nested players before enabling this by default. This recommendation is pending
+owner approval.
