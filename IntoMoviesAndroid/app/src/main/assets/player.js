@@ -1196,6 +1196,7 @@
     } else if (active) {
       if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
       else if (cmd === 'play') v.play().catch(() => {});
+      else if (cmd === 'pauseActive') v.pause();
       else if (cmd === 'fwd' || cmd === 'back') {
         const dur = isFinite(v.duration) ? v.duration : Infinity;
         v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (cmd === 'fwd' ? SEEK : -SEEK)));

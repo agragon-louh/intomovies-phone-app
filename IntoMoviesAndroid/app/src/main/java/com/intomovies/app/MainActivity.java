@@ -1056,7 +1056,7 @@ public class MainActivity extends Activity {
         if (tvCursor != null) tvCursor.cancelActive();
         if (touchUi != null) touchUi.cancelUnlockKey();
         if (!isInPictureInPictureMode() && web != null && !webPaused) {
-            web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE), null);
+            web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE_ALL), null);
             web.onPause();
             webPaused = true;
         }
@@ -1068,7 +1068,7 @@ public class MainActivity extends Activity {
         cancelFallbackAutoplay();
         super.onStop();
         if (web != null && !webPaused) {
-            web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE), null);
+            web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE_ALL), null);
             web.onPause();
             webPaused = true;
         }

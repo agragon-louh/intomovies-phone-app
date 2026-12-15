@@ -4,7 +4,8 @@ import android.view.KeyEvent;
 
 /** Maps remote-control media keys to the command words player.js understands. */
 final class MediaKeys {
-    static final String TOGGLE = "toggle", PLAY = "play", PAUSE = "pause", FORWARD = "fwd", BACK = "back";
+    static final String TOGGLE = "toggle", PLAY = "play", PAUSE_ACTIVE = "pauseActive", FORWARD = "fwd", BACK = "back";
+    static final String PAUSE_ALL = "pause"; // Lifecycle only, including inactive frames.
     static final String TV_OK = "ok", TV_LEFT = "left", TV_RIGHT = "right", TV_UP = "up", TV_DOWN = "down",
             TV_WAKE = "wake";
     static final String TV_MEDIA_TOGGLE = "media_toggle", TV_MEDIA_PLAY = "media_play",
@@ -17,7 +18,7 @@ final class MediaKeys {
         switch (keyCode) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return TOGGLE;
             case KeyEvent.KEYCODE_MEDIA_PLAY: return PLAY;
-            case KeyEvent.KEYCODE_MEDIA_PAUSE: return PAUSE;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE: return PAUSE_ACTIVE;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: return FORWARD;
             case KeyEvent.KEYCODE_MEDIA_REWIND: return BACK;
             default: return null;
@@ -59,7 +60,7 @@ final class MediaKeys {
         }
     }
 
-    /** The JavaScript to run in the main frame; player.js relays it down to every frame. */
+    /** player.js routes keys to the active player and background pause to every frame. */
     static String script(String command) {
         return "window.__imMedia&&window.__imMedia('" + command + "')";
     }

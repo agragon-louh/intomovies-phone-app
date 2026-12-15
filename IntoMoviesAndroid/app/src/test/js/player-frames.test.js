@@ -161,7 +161,7 @@ test('TV OK ignores Skip Intro below the viewport', () => {
   assert.equal(!!button.clicked, false);
 });
 
-test('phone media keys play and seek only the fullscreen frame', () => {
+test('phone media keys play, seek and pause only the fullscreen frame', () => {
   const top = make(false);
   const frames = [true, false].map(visible => {
     const child = make(false, {postMessage(){}});
@@ -178,6 +178,10 @@ test('phone media keys play and seek only the fullscreen frame', () => {
   top.window.__imMedia('fwd');
   const actual = frames.map(({v})=>({playing:!v.paused,seconds:v.currentTime}));
   frames[1].v.paused = false;
+  top.window.__imMedia('pauseActive');
+  assert.deepEqual(frames.map(({v}) => v.paused), [true,false]);
+  top.window.__imMedia('play');
+  assert.ok(frames.every(({v}) => !v.paused));
   top.window.__imMedia('pause');
   assert.ok(frames.every(({v}) => v.paused), 'background pause reaches every frame');
   assert.deepEqual(actual,[{playing:true,seconds:75},{playing:false,seconds:60}]);

@@ -10,7 +10,8 @@ public class MediaKeysTest {
     @Test public void mapsMediaKeys() {
         assertEquals("toggle", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         assertEquals("play", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_PLAY));
-        assertEquals("pause", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_PAUSE));
+        assertEquals("pauseActive", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_PAUSE));
+        assertEquals("pause", MediaKeys.PAUSE_ALL);
         assertEquals("fwd", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD));
         assertEquals("back", MediaKeys.commandFor(KeyEvent.KEYCODE_MEDIA_REWIND));
     }
