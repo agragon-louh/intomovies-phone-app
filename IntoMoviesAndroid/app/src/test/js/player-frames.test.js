@@ -329,6 +329,36 @@ test('a nested pause during a seek and source reset disarm Home after startup', 
   assert.deepEqual(e.reports, ['playing','idle','playing','idle']);
 });
 
+test('a larger preview cannot suppress watch-page playback or disarm PiP after a seek', () => {
+  const e = pipFixture();
+  e.mount(e.video(), false);
+  const film = e.mount(e.video());
+  film.getBoundingClientRect = () => ({left:0,right:360,top:0,bottom:210});
+  film.play();
+  e.document.emit('playing', {target:film});
+  assert.deepEqual(e.reports, ['playing']);
+  e.changeStyle(film);
+  e.document.emit('seeked', {target:film});
+  assert.deepEqual(e.reports, ['playing']);
+  film.pause();
+  e.document.emit('pause', {target:film});
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
+test('a tiny auxiliary frame cannot steal PiP from the film after viewport shrink', () => {
+  const e = pipFixture({postMessage(){}});
+  const film = e.mount(e.video());
+  film.getBoundingClientRect = () => ({left:0,right:360,top:250,bottom:450});
+  const aux = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:1,top:0,bottom:1})}));
+  film.play();
+  e.document.emit('playing', {target:film});
+  e.window.innerHeight = 190;
+  e.window.emit('message', {source:e.window.parent, data:{imPip:'inline'}});
+  assert.ok(film.attrs.has('data-im-pip-media'));
+  assert.equal(aux.attrs.size, 0);
+});
+
 test('retained server switch stays visible when PiP shrinks past the original player', () => {
   const e = pipFixture();
   const a = e.mount(e.video()), b = e.mount(e.video());

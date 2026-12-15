@@ -1654,13 +1654,18 @@
   function inlineTarget(media) {
     const candidates = window === window.top ? media.filter(inWatchPlayer) : media;
     const visible = largestPlayerMedia(candidates, true);
-    if (visible) return visible;
-    // A resize can place the original player outside the smaller viewport.
+    if (visible && (visible === pipMedia || activePlaying(visible))) return visible;
+    // A resize can leave only a provider's auxiliary iframe in the viewport.
+    // Preserve an offscreen film, but never promote an occluded server over
+    // the player that actually covers it.
     const eligible = candidates.filter(el => isPlayerMedia(el, null));
-    if (eligible.length === 1) return eligible[0];
     const playing = eligible.filter(activePlaying);
-    if (playing.length === 1) return playing[0];
-    return eligible.includes(pipMedia) ? pipMedia : null;
+    const film = playing.length === 1 ? playing[0] : eligible.includes(pipMedia) ? pipMedia : null;
+    if (visible && film) {
+      const r = film.getBoundingClientRect();
+      if (r.top >= window.innerHeight || r.bottom <= 0 || r.left >= window.innerWidth || r.right <= 0) return film;
+    }
+    return visible || film || (eligible.length === 1 ? eligible[0] : null);
   }
 
   function stylePipRoot(root) {
@@ -1722,9 +1727,9 @@
 
   function refreshInlinePip(active) {
     if (TV || pipMode !== 'off') return;
-    if (active === undefined) {
+    if (active === undefined || (window === window.top && active && !inWatchPlayer(active))) {
       const player = document.querySelector('.watch-page .player');
-      active = player ? largestPlayerMedia(queryAllDeep('video, iframe', player), true) : null;
+      active = player ? largestPlayerMedia(queryAllDeep('video, iframe', player).filter(inWatchPlayer), true) : null;
     }
     // Retain the last playing element across a transient zero-size resize,
     // but disarm Android whenever the film is no longer visible.
