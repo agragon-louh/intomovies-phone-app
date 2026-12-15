@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -35,13 +36,11 @@ import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Updates, the user's way: the app only *looks* for a new version (a tiny update.json, at most
- * every 6 hours). If there is one, a slim banner at the bottom says so: "Version 1.2 is
- * available  [Update]  [x]". Nothing is downloaded until the user taps Update; x hides the
- * banner for that version. The banner never shows during a fullscreen video.
+ * Check the release manifest on launch and on return after five minutes.
+ * A banner offers the update outside fullscreen. Only tapping Update downloads
+ * the APK. Dismissing the banner hides it for that version.
  *
  * After the tap, the APK is downloaded straight into Android's installer. On Android 12+ the
  * app asks to install without a second prompt (the user already said yes); Android decides,
@@ -50,7 +49,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class Updater {
 
-    private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
     private static final long PENDING_MAX_AGE_MS = 60L * 60 * 1000;
     private static final long MAX_APK_BYTES = 100L * 1024 * 1024;
 
@@ -109,7 +107,7 @@ final class Updater {
     private boolean videoMode;
     private Update available;
     private UpdateDownload currentDownload;
-    private final AtomicBoolean checking = new AtomicBoolean();
+    private final CheckSchedule checks = new CheckSchedule();
     private AlertDialog permissionDialog;
     private boolean savingPermission;
     private boolean resumed;
@@ -147,15 +145,14 @@ final class Updater {
                 prefs.edit().remove("available").apply();
             }
         }
-        checkSoon();
     }
 
     void onResume() {
         resumed = true;
         active = new WeakReference<>(this);
-        launchPendingConfirm();
-        continueAfterPermission();
-        checkSoon();
+        resumeUpdateUi();
+        // The first resume is the launch check. Creating the activity only restores cached data.
+        checkOnResume();
     }
 
     void onPause() {
@@ -166,6 +163,13 @@ final class Updater {
     void setVideoMode(boolean on) {
         videoMode = on;
         refreshBanner();
+        if (!on) resumeUpdateUi();
+    }
+
+    private void resumeUpdateUi() {
+        if (!resumed || videoMode || gone()) return;
+        launchPendingConfirm();
+        continueAfterPermission();
     }
 
     void onDestroy() {
@@ -210,21 +214,38 @@ final class Updater {
 
     // ---- Looking for an update -------------------------------------------------------------
 
-    private void checkSoon() {
-        long now = System.currentTimeMillis();
-        long last = prefs.getLong("lastCheck", 0);
-        if (now >= last && now - last < CHECK_EVERY_MS) return;
-        if (!checking.compareAndSet(false, true)) return;
+    /** Each launch gets a new schedule. Elapsed time includes sleep and ignores clock changes. */
+    static final class CheckSchedule {
+        private static final long COOLDOWN_MS = 5L * 60 * 1000;
+        private long nextCheck;
+        private boolean checking;
+
+        synchronized boolean start(long now) {
+            if (checking || now < nextCheck) return false;
+            checking = true;
+            return true;
+        }
+
+        synchronized void finish(boolean success, long now) {
+            if (success) nextCheck = now + COOLDOWN_MS;
+            checking = false;
+        }
+    }
+
+    private void checkOnResume() {
+        if (!checks.start(SystemClock.elapsedRealtime())) return;
         bg.execute(() -> {
+            boolean success = false;
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
-                SharedPreferences.Editor e = prefs.edit().putLong("lastCheck", now);
+                SharedPreferences.Editor e = prefs.edit();
                 if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
                 e.apply();
+                success = true;
                 // A successful check can withdraw a previously cached release.
                 ui.post(() -> { if (!gone()) offer(u); });
             } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try later
-            finally { checking.set(false); }
+            finally { checks.finish(success, SystemClock.elapsedRealtime()); }
         });
     }
 
@@ -589,7 +610,7 @@ final class Updater {
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
                 new Handler(Looper.getMainLooper()).post(() -> {
                     Updater u = active.get();
-                    if (u != null && !u.gone() && u.resumed) {
+                    if (u != null && !u.gone() && u.resumed && !u.videoMode) {
                         pendingConfirm = null;
                         try {
                             u.act.startActivity(confirm);
