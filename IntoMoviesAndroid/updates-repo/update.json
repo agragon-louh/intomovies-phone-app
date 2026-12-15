@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "1.2.5",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.5/IntoMovies.apk",
-  "notes": "IntoMovies checks for updates on every fresh launch and when you return at least five minutes after the last successful check. Update prompts wait until you leave fullscreen."
+  "versionCode": 9,
+  "versionName": "1.2.6",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.6/IntoMovies.apk",
+  "notes": "The lock icon follows supported player controls. Improved TV remote focus, subtitles and Back after switching servers. Voice search and interrupted updates recover more reliably."
 }
