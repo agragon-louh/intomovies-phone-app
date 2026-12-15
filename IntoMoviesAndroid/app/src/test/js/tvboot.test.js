@@ -93,6 +93,32 @@ test('only the last unmoved Up at the top can transfer focus to the banner', () 
   assert.strictEqual(window.__imNavTop, 0);
 });
 
+test('a late TV dialog only acknowledges a voice result after the draft is filled', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  let now = 0, opens = 0, focused = 0;
+  const input = {focus(){ focused++; }};
+  const document = {
+    readyState:'loading', documentElement:{appendChild(){}},
+    querySelector(selector) {
+      if (selector === '.tv-search') return {click(){ opens++; }};
+      if (selector === '.im-search-input' && now >= 700) return input;
+      return null;
+    },
+    querySelectorAll:()=>[], createElement:()=>({}), addEventListener(){}
+  };
+  const window = {document, addEventListener(){}};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app'}, Date:{now:()=>now},
+    MutationObserver:class { observe() {} }, requestAnimationFrame:fn=>fn()
+  });
+  for (now = 0; now < 700; now += 250) assert.strictEqual(window.__imVoiceSearch('Dune'), false);
+  assert.strictEqual(window.__imVoiceSearch('Dune'), true);
+  assert.strictEqual(input.value, 'Dune');
+  assert.strictEqual(opens, 1);
+  assert.strictEqual(focused, 1);
+});
+
 for (const interruption of ['Clear and type', 'type', 'dictate', 'compose']) {
   const description = interruption === 'compose' ? 'TV search lets the keyboard confirm a candidate before navigating'
     : `can ${interruption} while a TV suggestion is being submitted`;

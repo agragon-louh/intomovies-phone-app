@@ -572,6 +572,7 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            pendingVoice = null;
             if (isTv) nav.invalidateFocus();
             if (fullscreenView != null) cancelFallbackAutoplay();
             if (tvCursor != null && tvCursor.isShown()) tvCursor.hide();
@@ -684,6 +685,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        pendingVoice = null;
         nav.invalidateFocus();
         if (fullscreenView != null) cancelFallbackAutoplay();
         if (backPending) return;
@@ -779,6 +781,11 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (pendingVoice != null && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            int key = e.getKeyCode();
+            if (isOkKey(key) || e.isPrintingKey() || (key >= android.view.KeyEvent.KEYCODE_DPAD_UP
+                    && key <= android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) pendingVoice = null;
+        }
         if (isTv && e.getAction() == android.view.KeyEvent.ACTION_DOWN) nav.invalidateFocus();
         if (fullscreenView != null && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             cancelFallbackAutoplay();
@@ -877,7 +884,7 @@ public class MainActivity extends Activity {
             toastMode("I didn't catch that. Try saying the title again.");
         } else {
             // The recognizer may have outlived the activity and its WebView.
-            pendingVoice = VoiceBridge.whenReady(script, isTv);
+            pendingVoice = VoiceBridge.whenReady(script);
             voiceDeadline = android.os.SystemClock.elapsedRealtime() + 30_000;
             deliverVoice();
         }

@@ -10,12 +10,8 @@ import org.junit.Test;
 public class VoiceBridgeTest {
     @Test public void waitForTheCorrectSearchUiBeforeDeliveringSpeech() {
         String script = VoiceBridge.applyQueryScript(java.util.Collections.singletonList("Matrix"));
-        for (boolean tv : new boolean[]{true, false}) {
-            String wrapped = VoiceBridge.whenReady(script, tv);
-            assertTrue(wrapped.contains("location.origin!=='https://intomovies.vercel.app'"));
-            assertTrue(wrapped.contains(tv ? ".im-search-input,.tv-search" : ".header-tools .search-box input"));
-            assertTrue(wrapped.contains("return false;" + script + ";return true"));
-        }
+        assertEquals("location.origin==='https://intomovies.vercel.app'&&!!(" + script + ")",
+                VoiceBridge.whenReady(script));
     }
 
     @Test public void allowsOnlyTopHttpsSiteWithMicCommand() {

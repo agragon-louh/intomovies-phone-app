@@ -2057,6 +2057,7 @@
       draft.focus();
       try { draft.setSelectionRange(draft.value.length, draft.value.length); } catch (e) {}
       draft._imLoadSuggest(typed ? undefined : (alternatives || []));
+      return true;
     }
     window.__imVoiceSearch = (query, alternatives) => startPhoneDraft(query, alternatives, false);
 
