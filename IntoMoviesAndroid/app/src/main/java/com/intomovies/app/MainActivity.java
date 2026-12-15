@@ -419,6 +419,7 @@ public class MainActivity extends Activity {
             if (!isTv && hasVoice) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
+            if (!isTv) installLockVisibility(siteOrigins);
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
             if (!isTv) classifiesSwipeTarget = installFullscreenSwipeTarget(siteOrigins);
@@ -522,6 +523,24 @@ public class MainActivity extends Activity {
     private static WebResourceResponse blockedResponse() {
         return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked",
                 null, new ByteArrayInputStream(new byte[0]));
+    }
+
+    private void installLockVisibility(Set<String> siteOrigins) {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        String script = readAsset("lock.js");
+        if (script == null) return;
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, "imLockVisibility", siteOrigins,
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (view == web && isMainFrame && isAllowedTop(sourceOrigin)
+                            && fullscreenView != null && touchUi != null) {
+                        touchUi.onPlayerControls(message.getData());
+                    }
+                });
+        androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                web, script, java.util.Collections.singleton("*"));
     }
 
     private boolean installFullscreenSwipeTarget(Set<String> siteOrigins) {

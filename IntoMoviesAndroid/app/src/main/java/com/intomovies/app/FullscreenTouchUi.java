@@ -63,6 +63,7 @@ final class FullscreenTouchUi {
     private boolean fullscreen;
     private boolean locked;
     private boolean lockPressActive;
+    private LockMode lockMode = LockMode.FALLBACK;
     private final UnlockHold unlockHold = new UnlockHold();
     private int cutoutLeft, cutoutTop, cutoutRight;
 
@@ -183,9 +184,7 @@ final class FullscreenTouchUi {
             int shown = p.getInt(PREF_HINTS, 0);
             if (shown >= HINT_TIMES) return;
             p.edit().putInt(PREF_HINTS, shown + 1).apply();
-            ui.removeCallbacks(hideLock);
-            lockButton.animate().cancel();
-            lockButton.setVisibility(View.GONE);
+            if (lockMode == LockMode.FALLBACK) hideLockNow();
             swipeHint.animate().cancel();
             swipeHint.setAlpha(0f);
             swipeHint.setVisibility(View.VISIBLE);
@@ -314,6 +313,7 @@ final class FullscreenTouchUi {
 
     void onExitFullscreen() {
         fullscreen = false;
+        lockMode = LockMode.FALLBACK;
         lockPressActive = false;
         ui.removeCallbacks(showLockDelayed);
         ui.removeCallbacks(unlockNow);
@@ -353,15 +353,49 @@ final class FullscreenTouchUi {
 
     void onExitPip() {
         if (fullscreen && videoBrightness >= 0) setWindowBrightness(videoBrightness);
+        if (fullscreen && lockMode == LockMode.SHOWN) showLockButton();
+    }
+
+    // The player owns only the unlocked icon. The shield and long press stay native.
+    enum LockMode {
+        FALLBACK, SHOWN, HIDDEN;
+
+        LockMode effective(boolean locked) { return locked ? FALLBACK : this; }
+    }
+
+    void onPlayerControls(String state) {
+        if (!fullscreen) return;
+        if ("shown".equals(state)) lockMode = LockMode.SHOWN;
+        else if ("hidden".equals(state)) lockMode = LockMode.HIDDEN;
+        else if ("unknown".equals(state)) {
+            if (lockMode == LockMode.FALLBACK) return;
+            lockMode = LockMode.FALLBACK;
+        } else return;
+        ui.removeCallbacks(showLockDelayed);
+        lastTapUpTime = 0;
+        if (locked || lockPressActive || act.isInPictureInPictureMode()) return;
+        if (lockMode == LockMode.SHOWN) showLockButton();
+        else hideLockNow();
+    }
+
+    private void hideLockNow() {
+        ui.removeCallbacks(hideLock);
+        lockButton.animate().cancel();
+        lockButton.setVisibility(View.GONE);
     }
 
     void showLockButton() {
         if (!fullscreen || act.isInPictureInPictureMode()) return;
+        LockMode mode = lockMode.effective(locked);
+        if (mode == LockMode.HIDDEN) {
+            hideLockNow();
+            return;
+        }
         lockButton.animate().cancel();
         lockButton.setAlpha(1f);
         lockButton.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideLock);
-        ui.postDelayed(hideLock, 3000);
+        if (mode == LockMode.FALLBACK) ui.postDelayed(hideLock, 3000);
     }
 
     private void setLocked(boolean on) {
@@ -472,16 +506,15 @@ final class FullscreenTouchUi {
                 case MotionEvent.ACTION_UP:
                     clearSwipe();
                     int h = root.getHeight();
-                    if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
+                    if (lockMode == LockMode.FALLBACK && !movedBeyondSlop
+                            && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
                             && downY >= h * 0.15f && downY <= h * 0.85f) {
                         long now = e.getEventTime();
                         LockTap tap = lockTap(lockPressActive, lockButton.getVisibility() == View.VISIBLE,
                                 now - lastTapUpTime);
                         if (!lockPressActive) lastTapUpTime = now;
                         if (tap == LockTap.HIDE) {
-                            ui.removeCallbacks(hideLock);
-                            lockButton.animate().cancel();
-                            lockButton.setVisibility(View.GONE);
+                            hideLockNow();
                         } else if (tap == LockTap.SHOW_AFTER_DELAY) {
                             ui.postDelayed(showLockDelayed, LOCK_TAP_DELAY_MS);
                         }

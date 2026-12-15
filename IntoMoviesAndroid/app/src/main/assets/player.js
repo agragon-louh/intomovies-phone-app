@@ -1527,6 +1527,9 @@
     for (let i = 0; i < frames.length; i++) {
       try { frames[i].contentWindow.postMessage({ imFs: inFullscreen }, '*'); } catch (e) {}
     }
+    if (!TV && window.__imLockSync) {
+      window.__imLockSync(inFullscreen ? () => largestPlayerMedia(queryAllDeep('video, iframe'), true) : null);
+    }
   }
   window.__imFs = setFullscreen;
 

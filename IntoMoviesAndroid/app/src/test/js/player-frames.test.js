@@ -314,6 +314,19 @@ test('phone media keys play, seek and pause only the fullscreen frame', () => {
   assert.deepEqual(actual,[{playing:true,seconds:75},{playing:false,seconds:60}]);
 });
 
+test('the phone lock follows the fullscreen film and disconnects on exit, TV does not use it', () => {
+  for (const tv of [false, true]) {
+    const m = make(tv), film = m.video(), preview = m.video();
+    m.nodes.push(preview, film);
+    m.document.fullscreenElement = film;
+    const controls = [];
+    m.window.__imLockSync = resolve => controls.push(resolve && resolve());
+    m.window.__imFs(true);
+    m.window.__imFs(false);
+    assert.deepEqual(controls, tv ? [] : [film, null]);
+  }
+});
+
 test('phone double tap seeks the film even with a larger hidden video', () => {
   const m = make(false), v = m.video(), preview = m.video();
   preview.checkVisibility = ()=>false;
