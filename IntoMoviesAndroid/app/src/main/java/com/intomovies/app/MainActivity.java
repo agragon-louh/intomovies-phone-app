@@ -990,10 +990,12 @@ public class MainActivity extends Activity {
         // -2: the site's TV mode is on (it drives the highlight); -1: no script; else item count.
         web.evaluateJavascript("(document.documentElement.classList.contains('tv-mode')?"
                 + NavMode.SITE_TV + ":(window.__imNav?window.__imNav.count():-1))", v -> {
+            if (fullscreenView != null || webPaused || isInPictureInPictureMode()
+                    || (offline != null && offline.isVisible())) return;
             int count;
             try { count = Integer.parseInt(v.trim()); } catch (Exception ex) { count = -1; }
             NavMode.Poll r = nav.onPoll(count);
-            if (r == NavMode.Poll.NONE || fullscreenView != null) return;
+            if (r == NavMode.Poll.NONE) return;
             applyMode();
             toastMode(r == NavMode.Poll.TO_POINTER
                     ? "Nothing to highlight here, so the pointer is on. Hold OK for 1 second to switch."

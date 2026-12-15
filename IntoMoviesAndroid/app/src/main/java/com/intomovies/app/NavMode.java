@@ -68,13 +68,11 @@ final class NavMode {
 
     /** count: items the page can highlight; 0 for none, -1 when the script isn't there. */
     Poll onPoll(int count) {
+        // Keep down and up in the same mode. Only an intentional hold can
+        // switch modes mid-press, and its release is never replayed as a tap.
+        if (downAt >= 0) return Poll.NONE;
         siteTv = count == SITE_TV;
-        if (siteTv) {
-            empty = 0;
-            if (mode == Mode.POINTER && auto) { mode = Mode.HIGHLIGHT; auto = false; return Poll.TO_HIGHLIGHT; }
-            return Poll.NONE;
-        }
-        if (count > 0) {
+        if (siteTv || count > 0) {
             empty = 0;
             if (mode == Mode.POINTER && auto) { mode = Mode.HIGHLIGHT; auto = false; return Poll.TO_HIGHLIGHT; }
             return Poll.NONE;

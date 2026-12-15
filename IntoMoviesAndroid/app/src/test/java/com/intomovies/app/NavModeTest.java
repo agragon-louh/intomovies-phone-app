@@ -121,6 +121,28 @@ public class NavModeTest {
         assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
     }
 
+    @Test public void automaticPointerKeepsThePressUntilReleaseWhenItemsAppear() {
+        for (int count : new int[]{4, NavMode.SITE_TV}) {
+            NavMode m = new NavMode();
+            m.onPoll(0); m.onPoll(0); m.onPoll(0);
+            m.okDown(100);
+            assertEquals(NavMode.Poll.NONE, m.onPoll(count));
+            assertEquals(NavMode.Mode.POINTER, m.mode());
+            assertEquals(NavMode.OkUp.TAP, m.okUp());
+            assertEquals(NavMode.Poll.TO_HIGHLIGHT, m.onPoll(count));
+        }
+    }
+
+    @Test public void automaticFallbackCannotStealAHighlightPress() {
+        NavMode m = new NavMode();
+        m.onPoll(0); m.onPoll(0);
+        m.okDown(100);
+        assertEquals(NavMode.Poll.NONE, m.onPoll(0));
+        assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
+        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(0));
+    }
+
     @Test public void aModeChosenByHandIsNotOverriddenByPolls() {
         NavMode m = new NavMode();
         m.okDown(0); m.tick(1000); m.okUp();             // viewer chose the pointer
