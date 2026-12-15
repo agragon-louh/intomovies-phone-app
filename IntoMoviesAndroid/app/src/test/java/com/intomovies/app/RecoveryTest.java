@@ -5,6 +5,40 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class RecoveryTest {
+    @Test public void reconnectBeforeTheErrorKeepsOneRetryForTheFailedLoad() {
+        OfflineOverlay.Reconnect recovery = new OfflineOverlay.Reconnect();
+        recovery.startLoad();
+        recovery.network(true, false);
+        assertFalse(recovery.canRetry(false, true));
+        assertTrue(recovery.canRetry(true, true));
+        recovery.retry();
+        recovery.network(true, true);
+        assertFalse(recovery.canRetry(true, true));
+    }
+
+    @Test public void reconnectDuringManualRetryWaitsForTheResult() {
+        OfflineOverlay.Reconnect recovery = new OfflineOverlay.Reconnect();
+        recovery.retry();
+        recovery.network(true, true);
+        recovery.startLoad();
+        assertFalse(recovery.canRetry(true, false));
+        assertTrue(recovery.canRetry(true, true));
+        recovery.success();
+        assertFalse(recovery.canRetry(true, true));
+    }
+
+    @Test public void retryIsCancelledOnNetworkLossAndDoesNotCarryOverFromIdle() {
+        OfflineOverlay.Reconnect recovery = new OfflineOverlay.Reconnect();
+        recovery.network(true, false);
+        recovery.startLoad();
+        assertFalse(recovery.canRetry(true, true));
+        recovery.network(false, true);
+        recovery.network(true, true);
+        assertTrue(recovery.canRetry(true, true));
+        recovery.network(false, true);
+        assertFalse(recovery.canRetry(true, true));
+    }
+
     @Test public void retryOnlySiteDocumentOutages() {
         assertTrue(OfflineOverlay.retryHttpError(true, "GET", 500));
         assertTrue(OfflineOverlay.retryHttpError(true, "GET", 503));

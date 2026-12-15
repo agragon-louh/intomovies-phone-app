@@ -237,6 +237,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 cancelFallbackAutoplay();
+                if (offline != null) offline.onLoadStarted();
                 loadFailed = false;
                 nav.pageStarted();
                 if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);

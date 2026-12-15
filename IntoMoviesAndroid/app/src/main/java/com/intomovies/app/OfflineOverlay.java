@@ -36,14 +36,45 @@ final class OfflineOverlay {
     private final Button retryButton;
 
     private ConnectivityManager.NetworkCallback netCallback;
-    private boolean netValidated;
+    private final Reconnect reconnect = new Reconnect();
     private volatile boolean destroyed;
 
     private final Runnable autoRetry = this::maybeAutoRetry;
 
+    // Network validation and WebView failures arrive independently. A timer firing
+    // before the error view is ready must not spend the retry for this connection.
+    static final class Reconnect {
+        private boolean validated, loading, pending;
+
+        void startLoad() { loading = true; }
+        void retry() { pending = false; loading = true; }
+        void success() { pending = false; loading = false; }
+
+        boolean network(boolean online, boolean errorVisible) {
+            if (online == validated) return false;
+            if (!online) pending = false;
+            else pending = loading || errorVisible;
+            validated = online;
+            return true;
+        }
+
+        boolean canRetry(boolean visible, boolean enabled) {
+            return pending && visible && enabled;
+        }
+    }
+
+    void onLoadStarted() { reconnect.startLoad(); }
+
+    private void scheduleRetryIfReady() {
+        ui.removeCallbacks(autoRetry);
+        if (reconnect.canRetry(isVisible(), retryButton.isEnabled())) {
+            ui.postDelayed(autoRetry, 500);
+        }
+    }
+
     private void maybeAutoRetry() {
         if (destroyed || act.isFinishing() || act.isDestroyed()) return;
-        if (isVisible() && retryButton.isEnabled()) retry();
+        if (reconnect.canRetry(isVisible(), retryButton.isEnabled())) retry();
     }
 
     OfflineOverlay(Activity act, FrameLayout root, Handler ui, boolean isTv, Listener listener) {
@@ -110,6 +141,7 @@ final class OfflineOverlay {
 
     void show() {
         boolean offline = !isOnline();
+        if (offline) reconnect.network(false, true);
         errorTitle.setText(offline ? "No internet connection" : "Can't reach IntoMovies");
         errorText.setText(offline
                 ? "Check your Wi-Fi or mobile data. The page reloads by itself when you're back online."
@@ -118,9 +150,12 @@ final class OfflineOverlay {
         retryButton.setText("Try again");
         errorView.setVisibility(View.VISIBLE);
         listener.onShown();
+        scheduleRetryIfReady();
     }
 
     void hide() {
+        reconnect.success();
+        ui.removeCallbacks(autoRetry);
         if (errorView.getVisibility() == View.VISIBLE) {
             errorView.setVisibility(View.GONE);
             listener.onHidden();
@@ -129,6 +164,8 @@ final class OfflineOverlay {
 
     /** Keeps the message up while loading, so the WebView's own error page never flashes. */
     void retry() {
+        reconnect.retry();
+        ui.removeCallbacks(autoRetry);
         retryButton.setEnabled(false);
         retryButton.setText("Loading…");
         listener.onRetry();
@@ -146,18 +183,14 @@ final class OfflineOverlay {
     void watchNetwork() {
         ConnectivityManager cm = act.getSystemService(ConnectivityManager.class);
         if (cm == null) return;
-        netValidated = isOnline();
+        reconnect.network(isOnline(), false);
         netCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
                 boolean ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
                 ui.post(() -> {
                     if (destroyed || act.isFinishing() || act.isDestroyed()) return;
-                    if (ok && !netValidated) {
-                        ui.removeCallbacks(autoRetry);
-                        ui.postDelayed(autoRetry, 500);
-                    }
-                    netValidated = ok;
+                    if (reconnect.network(ok, isVisible())) scheduleRetryIfReady();
                 });
             }
 
@@ -165,7 +198,8 @@ final class OfflineOverlay {
             public void onLost(Network network) {
                 ui.post(() -> {
                     if (destroyed || act.isFinishing() || act.isDestroyed()) return;
-                    netValidated = false;
+                    reconnect.network(false, isVisible());
+                    ui.removeCallbacks(autoRetry);
                 });
             }
         };
