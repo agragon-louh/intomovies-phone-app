@@ -77,7 +77,10 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
-    Event, getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
+    Event, KeyboardEvent:class extends Event {
+      constructor(type, init) { super(type, init); this.key = init.key; }
+    },
+    getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
   });
   const video = () => el('video', {
     paused:true, currentTime:60, duration:300, playbackRate:1,
@@ -86,6 +89,103 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   });
   return {nodes, document, window, video, advance};
 }
+
+test('phone player entry survives the watch page TV handler, while real exits still propagate', () => {
+  const site = 'intomovies.vercel.app';
+  const frame = el('iframe', {closest: s => s === '.player' ? {} : null});
+  function reachesPage(env, target, webkit = false) {
+    const key = webkit ? 'webkitFullscreenElement' : 'fullscreenElement';
+    env.document[key] = target;
+    let propagated = true;
+    env.window.emit(webkit ? 'webkitfullscreenchange' : 'fullscreenchange',
+      {stopPropagation(){ propagated = false; }});
+    env.document[key] = null;
+    return propagated;
+  }
+  const phone = make(false, null, false, site);
+  for (const webkit of [false, true]) {
+    assert.equal(reachesPage(phone, frame, webkit), false);
+    assert.equal(reachesPage(phone, null, webkit), true);
+  }
+  assert.equal(reachesPage(phone, el('iframe')), true);
+  assert.equal(reachesPage(phone, el('section')), true);
+  assert.equal(reachesPage(make(true, null, false, site), frame), true);
+  assert.equal(reachesPage(make(false, phone.window, false, site), frame), true);
+  assert.equal(reachesPage(make(false, phone.window), frame), true);
+});
+
+test('CineSrc closes only after a phone viewer picks a track, a single language or Off', () => {
+  const {document, advance} = make(false, null, false, 'cinesrc.st');
+  const events = [];
+  const menu = el('div', {dispatchEvent(e) { events.push([e.type, e.key, e.bubbles]); }});
+  let hidden = false;
+  const panel = el('div', {querySelector:s => s === 'input[type="file"]' ? {} : null});
+  const list = menu.appendChild(el('div', {parentElement:panel}));
+  function tap(kind) {
+    const parentElement = kind === 'language' ? list : {parentElement:list};
+    const button = list.appendChild(el('button', {
+      isConnected:true, parentElement,
+      closest(s) {
+        if (s === 'button') return this;
+        if (s === '.notflix-settings-menu') return menu;
+        if (s === '[data-lenis-prevent]') return list;
+        return hidden && s.includes('[inert]') ? panel : null;
+      },
+      matches:() => kind === 'track',
+      querySelector:() => kind === 'track' ? {} : null
+    }));
+    document.emit('click', {composedPath:() => [button]});
+    return button;
+  }
+  tap('language');
+  hidden = true; // The player switched panels to show multiple tracks.
+  advance(1);
+  hidden = false;
+  tap('vote');
+  tap('track').isConnected = false;
+  advance(1);
+  assert.deepEqual(events, []);
+  tap('track');
+  assert.deepEqual(events, []); // The player's own click handler gets to apply it first.
+  advance(1);
+  tap('language');
+  advance(1);
+  assert.deepEqual(events, [['keydown','Escape',true], ['keydown','Escape',true]]);
+});
+
+test('JW and Plyr phone menus close once for captions and leave unrelated settings alone', () => {
+  for (const jw of [false, true]) {
+    const {document, advance} = make(false);
+    let open = true, captions = false, clicks = 0;
+    const menu = el('div', {isConnected:true, querySelector(s) {
+      if (!open || !s.includes('aria-expanded="true"')) return null;
+      if (!s.includes(jw ? '.jw-settings-close' : 'data-plyr="settings"')) return null;
+      return {click(){ clicks++; open = false; }};
+    }});
+    const button = el('button', {
+      getAttribute:key => key === 'role' ? 'menuitemradio' : null,
+      matches:s => jw && captions && s.includes('.jw-settings-submenu-captions'),
+      closest(s) {
+        if (s === 'button') return this;
+        if (s === (jw ? '.jw-settings-menu' : '.plyr__menu')) return menu;
+        return !jw && captions && s === '[id$="-captions"]' ? {} : null;
+      }
+    });
+    const tap = () => document.emit('click', {target:button});
+    tap();
+    advance(1);
+    assert.equal(clicks, 0);
+    captions = true;
+    tap();
+    open = false; // Already closed by the player.
+    advance(1);
+    assert.equal(clicks, 0);
+    open = true;
+    tap();
+    advance(1);
+    assert.equal(clicks, 1);
+  }
+});
 
 test('phone suggestions survive a cramped viewport but never reopen after dismissal', () => {
   const {document,window} = make(false, null, true);

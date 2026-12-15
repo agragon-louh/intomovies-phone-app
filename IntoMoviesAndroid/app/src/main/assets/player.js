@@ -281,6 +281,17 @@
     hideCss.textContent +=
       '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}' +
       'html.im-fs .server-bar{display:none!important}';
+    if (!TV && window === window.top) {
+      // The site's TV handler exits fullscreen if its own toggle didn't initiate it.
+      // Only shield entry from the embedded player. The player still receives its
+      // own events, and normal exits (including Android Back) reach the page.
+      const keepPlayerFullscreen = event => {
+        const fs = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fs && fs.tagName === 'IFRAME' && fs.closest('.player')) event.stopPropagation();
+      };
+      window.addEventListener('fullscreenchange', keepPlayerFullscreen, true);
+      window.addEventListener('webkitfullscreenchange', keepPlayerFullscreen, true);
+    }
   }
   // Wave's server picker floats over the top of the player: move below in portrait,
   // and hide whenever the video is playing or fullscreen.
@@ -611,6 +622,54 @@
     lastTapTime = -Infinity;
     lastSide = null;
     seekTotal = 0;
+  }
+
+  // CineSrc keeps all settings panels mounted. A language with several tracks
+  // opens another panel, while a single track or Off applies in the current one.
+  function finishCineSrcChoice(button, menu) {
+    const list = button.closest('[data-lenis-prevent]');
+    if (!list || !menu.contains(list)) return;
+    const panel = list.parentElement;
+    const language = button.parentElement === list && panel.querySelector('input[type="file"]');
+    const track = button.parentElement.parentElement === list &&
+      button.matches('button[aria-pressed]:not([aria-label])') && button.querySelector('span[title]');
+    if (!language && !track) return;
+
+    // Let the player apply the selection first. Its dropdown handles Escape
+    // at any depth, without navigating back through each settings panel.
+    setTimeout(() => {
+      if (!button.isConnected || button.closest('[inert], [aria-hidden="true"], [data-closed]')) return;
+      menu.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
+      }));
+    }, 0);
+  }
+
+  if (!TV && host !== 'intomovies.vercel.app') {
+    document.addEventListener('click', e => {
+      const target = e.composedPath ? e.composedPath()[0] : e.target;
+      const button = target && target.closest && target.closest('button');
+      if (!button || button.disabled) return;
+      const menu = button.closest('.notflix-settings-menu');
+      if (menu) {
+        finishCineSrcChoice(button, menu);
+        return;
+      }
+      // Other providers share player libraries. Use their own controls only
+      // if the caption list hasn't already dismissed itself after selection.
+      if (button.getAttribute('role') !== 'menuitemradio') return;
+      const jw = button.matches('.jw-settings-submenu-captions .jw-settings-content-item');
+      if (!jw && !button.closest('[id$="-captions"]')) return;
+      const settings = button.closest(jw ? '.jw-settings-menu' : '.plyr__menu');
+      if (!settings) return;
+      setTimeout(() => {
+        if (!settings.isConnected) return;
+        const close = settings.querySelector(jw
+          ? ':scope[aria-expanded="true"] .jw-settings-close'
+          : '[data-plyr="settings"][aria-expanded="true"]');
+        if (close) close.click();
+      }, 0);
+    }, true);
   }
 
   // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
