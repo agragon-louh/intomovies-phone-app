@@ -1528,7 +1528,7 @@
         else hidePhoneSuggest();
       };
       input.addEventListener('keydown', (e) => {
-        if (e.isComposing) return;
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'ArrowDown' && activeSearchBox === searchBox &&
             suggestDrop.classList.contains('open') && suggestDrop.children.length) {
           e.preventDefault();

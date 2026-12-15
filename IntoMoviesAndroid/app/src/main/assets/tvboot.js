@@ -655,6 +655,11 @@
     }
 
     input.addEventListener('keydown', function (e) {
+      // Let the keyboard navigate and confirm candidates without moving TV focus.
+      if (e.isComposing || e.keyCode === 229) {
+        e.stopPropagation();
+        return;
+      }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         e.stopPropagation();

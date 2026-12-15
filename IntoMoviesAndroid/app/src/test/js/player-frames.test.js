@@ -117,6 +117,8 @@ test('phone keyboard focus can move into suggestions and out without a stale blu
   advance(150);
   assert.equal(list.classList.contains('open'), true);
   input.focus();
+  input.emit('keydown', {key:'ArrowDown',keyCode:229,preventDefault:assert.fail});
+  assert.equal(document.activeElement, input);
   input.emit('keydown', {key:'ArrowDown',preventDefault(){}});
   advance(150);
   assert.equal(document.activeElement, row);

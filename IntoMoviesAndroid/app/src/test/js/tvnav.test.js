@@ -66,6 +66,9 @@ test('fallback OK resolves the current player and drops the target when the play
   });
   const ok = () => onKey({ key: 'Enter', preventDefault() {} });
   assert.strictEqual(window.__imNav.count(), 1);
+  onKey({ key: 'Enter', isComposing: true, preventDefault: assert.fail });
+  onKey({ key: 'ArrowDown', keyCode: 229, preventDefault: assert.fail });
+  assert.deepStrictEqual(requests, []);
   ok();
   const ad = makeFrame('ad', { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 });
   frames = [ad, { ...makeFrame('hidden'), hidden: true }, makeFrame('replacement')];

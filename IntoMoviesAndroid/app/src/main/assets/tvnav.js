@@ -288,7 +288,8 @@
 
   window.addEventListener('keydown', function (e) {
     if (siteTv()) { stepAside(); return; }
-    if (!active || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!active || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+        e.altKey || e.ctrlKey || e.metaKey) return;
     var a = doc.activeElement;
     var dir = DIRS[e.key];
     if (dir) {

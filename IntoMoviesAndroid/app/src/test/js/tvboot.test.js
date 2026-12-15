@@ -65,8 +65,10 @@ test('stripSearchSuffix removes permanent Search: query text while leaving plain
   assert.strictEqual(stripSearchSuffix(''), '');
 });
 
-for (const interruption of ['Clear and type', 'type', 'dictate']) {
-  test(`can ${interruption} while a TV suggestion is being submitted`, () => {
+for (const interruption of ['Clear and type', 'type', 'dictate', 'compose']) {
+  const description = interruption === 'compose' ? 'TV search lets the keyboard confirm a candidate before navigating'
+    : `can ${interruption} while a TV suggestion is being submitted`;
+  test(description, () => {
     const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
     const selectedTitle = 'The Lord of the Rings The Fellowship of the Ring';
     const nextText = 'Matrix';
@@ -85,6 +87,7 @@ for (const interruption of ['Clear and type', 'type', 'dictate']) {
         appendChild(child) { this.children.push(child); },
         insertBefore(child) { this.appendChild(child); },
         querySelector(selector) { return this.children.find(child => child.className === selector.slice(1)) || null; },
+        querySelectorAll(selector) { return this.children.filter(child => child.className === selector.slice(1)); },
         addEventListener(name, callback) { listeners[name] = callback; },
         dispatchEvent(event) { listeners[event.type]?.(event); },
         click() { this.dispatchEvent({ type: 'click' }); },
@@ -141,6 +144,23 @@ for (const interruption of ['Clear and type', 'type', 'dictate']) {
     function type(text) { input.value = text; input.dispatchEvent({ type: 'input' }); }
     type('The');
     while (timers.size) runTimer();
+    if (interruption === 'compose') {
+      input.focus();
+      function press(key, flags) {
+        let prevented = false;
+        input.dispatchEvent({ type: 'keydown', key, ...flags, stopPropagation() {}, preventDefault() { prevented = true; } });
+        return prevented;
+      }
+      for (const flags of [{isComposing:true}, {keyCode:229}]) {
+        for (const key of ['Enter', 'ArrowDown', 'ArrowUp']) {
+          assert.strictEqual(press(key, flags), false);
+          assert.strictEqual(document.activeElement, input);
+        }
+      }
+      assert.strictEqual(press('Enter'), true);
+      assert.strictEqual(document.activeElement, list.querySelector('.im-suggest-item'));
+      return;
+    }
     list.querySelector('.im-suggest-item').click();
     runTimer();
     assert.strictEqual(siteValue.textContent, 'The ');
