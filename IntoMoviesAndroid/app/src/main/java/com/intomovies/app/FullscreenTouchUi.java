@@ -19,7 +19,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -52,7 +52,7 @@ final class FullscreenTouchUi {
     private final AudioManager audio;
 
     private final View lockShield;
-    private final ImageView lockButton;
+    private final LockButton lockButton;
     private final TextView levelBadge;
     private final View swipeHint;
     private final FrameLayout leftHintHalf;
@@ -95,7 +95,7 @@ final class FullscreenTouchUi {
         root.addView(lockShield, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        lockButton = new ImageView(act);
+        lockButton = new LockButton(act);
         lockButton.setImageResource(R.drawable.ic_lock_open);
         lockButton.setBackgroundResource(R.drawable.lock_bg);
         int pad = (int) (12 * dp);
@@ -131,33 +131,6 @@ final class FullscreenTouchUi {
             return true;
         });
         lockButton.setLongClickable(false);
-
-        lockButton.setOnTouchListener((v, e) -> {
-            int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                lockPressActive = true;
-                ui.removeCallbacks(hideLock);
-                lockButton.animate().cancel();
-                lockButton.setAlpha(1f);
-                if (locked) {
-                    lockButton.animate().scaleX(1.3f).scaleY(1.3f).setDuration(UNLOCK_MS);
-                    ui.postDelayed(unlockNow, UNLOCK_MS);
-                }
-                return true;
-            }
-            if (!lockPressActive) return true;
-            boolean inside = continuesLockPress(lockPressActive, action, e.getX(), e.getY(),
-                    v.getWidth(), v.getHeight(), touchSlop);
-            if (inside && action == MotionEvent.ACTION_MOVE) return true;
-            lockPressActive = false;
-            ui.removeCallbacks(unlockNow);
-            lockButton.animate().cancel();
-            lockButton.setScaleX(1f);
-            lockButton.setScaleY(1f);
-            if (inside && action == MotionEvent.ACTION_UP) v.performClick();
-            else showLockButton();
-            return true;
-        });
 
         levelBadge = new TextView(act);
         levelBadge.setTextColor(Color.WHITE);
@@ -215,6 +188,42 @@ final class FullscreenTouchUi {
             swipeHint.animate().alpha(1f).setDuration(250);
             ui.postDelayed(hideHintSlowly, 4000);
         };
+    }
+
+    /** Touch and accessibility activation share the standard button click actions. */
+    private final class LockButton extends ImageButton {
+        LockButton(Activity context) { super(context); }
+
+        @Override public boolean performClick() {
+            return isEnabled() && isShown() && super.performClick();
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                lockPressActive = true;
+                ui.removeCallbacks(hideLock);
+                animate().cancel();
+                setAlpha(1f);
+                if (locked) {
+                    animate().scaleX(1.3f).scaleY(1.3f).setDuration(UNLOCK_MS);
+                    ui.postDelayed(unlockNow, UNLOCK_MS);
+                }
+                return true;
+            }
+            if (!lockPressActive) return true;
+            boolean inside = continuesLockPress(lockPressActive, action, e.getX(), e.getY(),
+                    getWidth(), getHeight(), touchSlop);
+            if (inside && action == MotionEvent.ACTION_MOVE) return true;
+            lockPressActive = false;
+            ui.removeCallbacks(unlockNow);
+            animate().cancel();
+            setScaleX(1f);
+            setScaleY(1f);
+            if (inside && action == MotionEvent.ACTION_UP) performClick();
+            else showLockButton();
+            return true;
+        }
     }
 
     private FrameLayout hintHalf(int iconRes, String text) {
@@ -532,10 +541,8 @@ final class FullscreenTouchUi {
             int raw = Settings.System.getInt(act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
             int mode = Settings.System.getInt(act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
                     Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
-            int max = 0;
-            int id = act.getResources().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
-            if (id != 0) max = act.getResources().getInteger(id);
-            return normalizeBrightness(raw, max, mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+            // Infer extended vendor ranges without looking up private framework resources.
+            return normalizeBrightness(raw, 0, mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
         } catch (Exception e) {
             return 0.5f;
         }

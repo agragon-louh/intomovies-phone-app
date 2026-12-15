@@ -25,6 +25,7 @@ Direct download (always points to the latest release):
 - **Search on phones and TV:** Edit a voice result, choose another phrase the recognizer heard, or pick a suggested title. Year and type help distinguish remakes and TV series.
 - **More TV controls:** D-pad navigation, Skip Intro and Next Episode shortcuts, a bottom search keyboard, and double-Back to exit.
 - **Phones and tablets** — In fullscreen, double-tap to seek, hold the left side to rewind or the right side for 2× speed, and swipe vertically for brightness on the left or volume on the right. To unlock the screen, hold the lock icon or hold OK on a controller for one second.
+- **Older WebViews** — If double-tap and hold gestures are unavailable in an embedded player, use its playback controls. On TV, move the pointer with the arrows and press OK to tap. Updating Android System WebView can restore gesture support.
 - **Picture-in-Picture** — On supported phones and tablets, put the video in fullscreen before going Home to keep watching in a small window.
 - **Offline recovery and updates** — The app retries a failed page when the connection returns. After a successful GitHub release check, the app waits six hours before checking again. A failed check can retry when you return to the app. See [blocklist updates](IntoMoviesAndroid/updates-repo/README.md) for the daily ad-domain list.
 

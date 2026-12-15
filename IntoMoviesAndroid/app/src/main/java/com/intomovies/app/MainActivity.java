@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
     private final FallbackAutoplay fallbackAutoplay = new FallbackAutoplay(ui::postDelayed);
     private static final int REQ_VOICE = 701;
     private boolean docStartScripts;
+    private boolean shownLegacyPlayerTip;
     private boolean hasVoice;
     private String playerJs;
     private String searchJs;
@@ -310,6 +312,7 @@ public class MainActivity extends Activity {
                 if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
                 fullscreenView = v;
                 fullscreenCallback = cb;
+                if (!isTv) v.addOnLayoutChangeListener(pipLayoutListener);
                 v.setZ(dp);
                 root.addView(v, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -337,6 +340,9 @@ public class MainActivity extends Activity {
                 if (isTv && !docStartScripts) {
                     tvCursor.show();
                     toastMode("Use the arrows to move the pointer and OK to tap the video controls.");
+                } else if (!docStartScripts && !shownLegacyPlayerTip) {
+                    shownLegacyPlayerTip = true;
+                    toastMode(getString(R.string.legacy_player_tip));
                 }
                 updatePipParams();
                 setSystemBarsHidden(true);
@@ -347,6 +353,7 @@ public class MainActivity extends Activity {
                 if (fullscreenView == null) return;
                 cancelFallbackAutoplay();
                 if (touchUi != null) touchUi.onExitFullscreen();
+                fullscreenView.removeOnLayoutChangeListener(pipLayoutListener);
                 root.removeView(fullscreenView);
                 fullscreenView = null;
                 web.setVisibility(View.VISIBLE);
@@ -375,37 +382,22 @@ public class MainActivity extends Activity {
         playerJs = readAsset("player.js");
         // The page can't tell a TV from a phone; player.js reads this flag (TV OSD and subtitle lift).
         if (playerJs != null && isTv) playerJs = "window.__imTv=true;\n" + playerJs;
-        if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            if (searchJs != null) {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        web, searchJs, java.util.Collections.singleton("https://" + HOME_HOST));
-            }
-            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                    web, playerJs, java.util.Collections.singleton("*"));
-            docStartScripts = true;
-        }
-
+        Set<String> siteOrigins = java.util.Collections.singleton("https://" + HOME_HOST);
         // Voice search: only exposed to the top frame of https://intomovies.vercel.app.
-        hasVoice = voiceIntent().resolveActivity(getPackageManager()) != null
+        if (voiceIntent().resolveActivity(getPackageManager()) != null
                 && androidx.webkit.WebViewFeature.isFeatureSupported(
-                        androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER);
-        if (hasVoice) {
+                        androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
             androidx.webkit.WebViewCompat.addWebMessageListener(
                     web,
                     VoiceBridge.JS_OBJECT,
-                    java.util.Collections.singleton("https://" + HOME_HOST),
+                    siteOrigins,
                     (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                         if (VoiceBridge.isAllowed(sourceOrigin.getScheme(), sourceOrigin.getHost(),
                                 isMainFrame, message.getData())) {
                             ui.post(this::startVoiceSearch);
                         }
                     });
-            if (!isTv && docStartScripts) {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        web, "window.__imHasVoice=true;",
-                        java.util.Collections.singleton("https://" + HOME_HOST));
-            }
+            hasVoice = true;
         }
 
         // TV: the highlight script, only for the main frame of the site itself.
@@ -417,15 +409,27 @@ public class MainActivity extends Activity {
                         + (hasVoice ? "window.__imHasVoice=true;\n" : "")
                         + tvBootJs;
             }
-            // The boot script goes first so the site reads its saved TV choice after we set it.
-            if (tvBootJs != null && docStartScripts) {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        web, tvBootJs, java.util.Collections.singleton("https://" + HOME_HOST));
+        }
+        if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (searchJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, searchJs, siteOrigins);
             }
-            if (tvNavJs != null && docStartScripts) {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        web, tvNavJs, java.util.Collections.singleton("https://" + HOME_HOST));
+            if (!isTv && hasVoice) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    web, playerJs, java.util.Collections.singleton("*"));
+            // Boot precedes navigation so the site sees its saved TV choice on startup.
+            if (tvBootJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, tvBootJs, siteOrigins);
+            }
+            if (tvNavJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, tvNavJs, siteOrigins);
+            }
+            docStartScripts = true;
+        }
+        if (isTv) {
             if (android.os.Build.VERSION.SDK_INT < 30 && web instanceof KeyboardWebView) {
                 ((KeyboardWebView) web).setOnImeBack(() -> ui.postDelayed(() -> {
                     if (fullscreenView == null && web != null) {
@@ -1013,9 +1017,17 @@ public class MainActivity extends Activity {
                 android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
+    private final View.OnLayoutChangeListener pipLayoutListener = (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+        if (view == fullscreenView && !isInPictureInPictureMode()) updatePipParams();
+    };
+
     private android.app.PictureInPictureParams pipParams() {
         android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
                 .setAspectRatio(new android.util.Rational(16, 9));
+        if (fullscreenView != null) {
+            Rect source = new Rect();
+            if (fullscreenView.getGlobalVisibleRect(source) && !source.isEmpty()) b.setSourceRectHint(source);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(fullscreenView != null);
         return b.build();
     }

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="legacy_player_tip">Use the video controls to seek. Your WebView may not support gestures in embedded players.</string>
+
+    <string name="offline_retry">Try again</string>
+    <string name="offline_loading">Loading…</string>
+    <string name="offline_network_title">No internet connection</string>
+    <string name="offline_network_message">Check your Wi-Fi or mobile data. The page reloads by itself when you\'re back online.</string>
+    <string name="offline_site_title">Can\'t reach IntoMovies</string>
+    <string name="offline_site_message">The site isn\'t answering right now. Try again in a moment.</string>
+
+    <string name="update_action">Update</string>
+    <string name="update_close_symbol" translatable="false">✕</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_hide">Hide until the next version</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_progress">Downloading update… %1$d%%</string>
+    <string name="update_cancel_download">Cancel the download</string>
+    <string name="update_installing">Installing. IntoMovies will close to update; open it again after.</string>
+    <string name="update_installed">IntoMovies is updated to %1$s.</string>
+    <string name="update_permission_title">Allow updates</string>
+    <string name="update_permission_message">Android will now ask you to let IntoMovies install updates. Turn on \"Allow from this source\", then press Back to come back here. You only do this once.</string>
+    <string name="update_permission_continue">Continue</string>
+    <string name="update_permission_cancel">Cancel</string>
+    <string name="update_save_failed">Couldn\'t save the update request. Please try again.</string>
+    <string name="update_permission_unavailable">Couldn\'t open the setting. In Android settings, allow IntoMovies to install unknown apps, then try again.</string>
+    <string name="update_permission_denied">Update cancelled: IntoMovies isn\'t allowed to install updates.</string>
+    <string name="update_download_failed">Update failed: %1$s. Try again later.</string>
+    <string name="update_installer_unavailable">Update failed: Android\'s installer didn\'t open.</string>
+    <string name="update_verification_failed">This update couldn\'t be verified, so it wasn\'t installed.</string>
+    <string name="update_storage_failed">Update failed: not enough storage space on this device.</string>
+    <string name="update_install_failed">Update failed. Try again later.</string>
+</resources>

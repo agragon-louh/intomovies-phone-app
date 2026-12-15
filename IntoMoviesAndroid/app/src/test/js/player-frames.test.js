@@ -77,7 +77,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
-    Event, getComputedStyle:() => ({opacity:'1', display:'block'})
+    Event, getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
   });
   const video = () => el('video', {
     paused:true, currentTime:60, duration:300, playbackRate:1,
@@ -288,6 +288,35 @@ test('TV controls stay above a fullscreen video without popovers and release the
   assert.equal(m.window.__imTvOsdBack(), false);
 });
 
+for (const tv of [true, false]) {
+  test(`${tv ? 'TV controls' : 'Phone seek badges'} follow the actual fullscreen video inside shadow roots`, () => {
+    const m = make(tv), video = m.video();
+    const dialog = el('dialog', {showModal(){ this.open = true; }, close(){ this.open = false; }});
+    m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+    let target = video;
+    for (let depth = 0; depth < 2; depth++) {
+      const child = target;
+      const host = el('custom-player');
+      host.shadowRoot = el('shadow-root', {
+        host, fullscreenElement:child,
+        querySelectorAll: selector => selector === '*' || selector.split(', ').includes(child.tagName.toLowerCase()) ? [child] : []
+      });
+      host.shadowRoot.appendChild(child);
+      target = host;
+    }
+    m.document.fullscreenElement = target;
+    m.nodes.push(target);
+    m.window.__imFs(true);
+    if (tv) m.window.__imTvKey('ok');
+    else doubleTap(m, video);
+    assert.equal(dialog.open, true);
+    assert.equal(dialog.parentNode, m.document.body);
+    if (tv) assert.equal(m.window.__imTvOsdBack(), true);
+    else m.advance(700);
+    assert.equal(dialog.open, false);
+  });
+}
+
 test('TV OK rechecks a highlighted shortcut and still clicks a visible replacement', () => {
   const m = make(), box = el('section'), v = m.video();
   m.document.fullscreenElement = box;
@@ -340,6 +369,27 @@ test('TV keys follow one visible frame through translations, clipping and stacki
   m.window.__imTvKey('media_pause');
   assert.deepEqual(sent, [['b','ok'],['b','media_play'],['b','media_fwd'],['a','media_pause']]);
 });
+
+for (const tv of [true,false]) {
+  test(`${tv ? 'TV' : 'Phone'} targets the visible film when the wrapper handles pointer events`, () => {
+    const m = make(tv), box = el('section');
+    const back = box.appendChild(m.video()), film = box.appendChild(m.video());
+    m.document.fullscreenElement = box;
+    m.nodes.push(back,film);
+    film.style.pointerEvents = 'none';
+    film.style.setProperty = (key,value) => { film.style.pointerEvents = value; };
+    film.getAttribute = () => 'pointer-events:none!important';
+    film.setAttribute = (key,style) => {
+      assert.equal(style,'pointer-events:none!important');
+      film.style.pointerEvents = 'none';
+    };
+    m.document.elementsFromPoint = () => film.style.pointerEvents === 'none' ? [back,box] : [film,back,box];
+    if (tv) m.window.__imTvKey('media_play');
+    else m.window.__imMedia('play');
+    assert.deepEqual([film.paused,back.paused],[false,true]);
+    assert.equal(film.style.pointerEvents,'none');
+  });
+}
 
 test('TV clock, captions and transport stay with the same front video between presses', () => {
   const m = make(), box = el('section');
