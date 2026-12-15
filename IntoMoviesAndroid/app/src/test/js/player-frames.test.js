@@ -77,7 +77,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
-    Event, getComputedStyle:() => ({opacity:'1', display:'block'})
+    Event, getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
   });
   const video = () => el('video', {
     paused:true, currentTime:60, duration:300, playbackRate:1,
@@ -369,6 +369,27 @@ test('TV keys follow one visible frame through translations, clipping and stacki
   m.window.__imTvKey('media_pause');
   assert.deepEqual(sent, [['b','ok'],['b','media_play'],['b','media_fwd'],['a','media_pause']]);
 });
+
+for (const tv of [true,false]) {
+  test(`${tv ? 'TV' : 'Phone'} targets the visible film when the wrapper handles pointer events`, () => {
+    const m = make(tv), box = el('section');
+    const back = box.appendChild(m.video()), film = box.appendChild(m.video());
+    m.document.fullscreenElement = box;
+    m.nodes.push(back,film);
+    film.style.pointerEvents = 'none';
+    film.style.setProperty = (key,value) => { film.style.pointerEvents = value; };
+    film.getAttribute = () => 'pointer-events:none!important';
+    film.setAttribute = (key,style) => {
+      assert.equal(style,'pointer-events:none!important');
+      film.style.pointerEvents = 'none';
+    };
+    m.document.elementsFromPoint = () => film.style.pointerEvents === 'none' ? [back,box] : [film,back,box];
+    if (tv) m.window.__imTvKey('media_play');
+    else m.window.__imMedia('play');
+    assert.deepEqual([film.paused,back.paused],[false,true]);
+    assert.equal(film.style.pointerEvents,'none');
+  });
+}
 
 test('TV clock, captions and transport stay with the same front video between presses', () => {
   const m = make(), box = el('section');

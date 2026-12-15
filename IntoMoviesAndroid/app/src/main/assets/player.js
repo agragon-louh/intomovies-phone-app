@@ -433,8 +433,30 @@
   }
 
   function largestPlayerMedia(media, includeFrames) {
-    let best = null, area = 0;
     const fs = fullscreenTarget();
+    // Providers sometimes put all input on a wrapper. Include those videos in
+    // the browser's stacking and clipping test, then restore the exact inline
+    // styles before any input event or player command can be delivered.
+    const restore = [];
+    try {
+      if (includeFrames && media.length > 1) {
+        for (const el of media) {
+          if (el === fs || getComputedStyle(el).pointerEvents !== 'none' || !isPlayerMedia(el, fs)) continue;
+          restore.push([el, el.getAttribute('style')]);
+          el.style.setProperty('pointer-events', 'auto', 'important');
+        }
+      }
+      return pickPlayerMedia(media, includeFrames, fs);
+    } finally {
+      for (const [el, style] of restore) {
+        if (style === null) el.removeAttribute('style');
+        else el.setAttribute('style', style);
+      }
+    }
+  }
+
+  function pickPlayerMedia(media, includeFrames, fs) {
+    let best = null, area = 0;
     for (const v of media) {
       if (v.tagName !== 'VIDEO' && !(includeFrames && v.tagName === 'IFRAME')) continue;
       if (!isPlayerMedia(v, fs)) continue;
@@ -1191,8 +1213,18 @@
     const startEmbWatch = () => {
       syncEmbedWaveUi();
       if (document.body) {
-        new MutationObserver(scheduleEmbUi).observe(document.body, {
-          childList: true, subtree: true, attributeFilter: ['style', 'class', 'hidden']
+        new MutationObserver(changes => {
+          // A temporary hit test restores its styles in the same task. Ignore
+          // batches with no net style change to avoid scheduling another probe.
+          const seen = new Set();
+          for (const change of changes) {
+            if (change.attributeName !== 'style') return scheduleEmbUi();
+            if (seen.has(change.target)) continue;
+            seen.add(change.target);
+            if (change.oldValue !== change.target.getAttribute('style')) return scheduleEmbUi();
+          }
+        }).observe(document.body, {
+          childList: true, subtree: true, attributeOldValue: true, attributeFilter: ['style', 'class', 'hidden']
         });
       }
     };
