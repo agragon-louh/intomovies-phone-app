@@ -3,6 +3,25 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { pickNext, isPlayerFrame, isSiteTvClass } = require('../../main/assets/tvnav.js');
 
+test('document-start injection works before the html element exists and defers to site TV mode', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvnav.js'), 'utf8');
+  const ready = [];
+  const document = {
+    documentElement: null, readyState: 'loading',
+    createElement: () => ({}),
+    addEventListener: (type, cb) => { if (type === 'DOMContentLoaded') ready.push(cb); }
+  };
+  const window = {document, addEventListener() {}};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    document, window, location: { hostname: 'intomovies.vercel.app' },
+    setInterval() { assert.fail('fallback should not start when site TV mode is active'); }
+  });
+  document.documentElement = {className: 'tv-mode', appendChild() {}};
+  ready.forEach(callback => callback());
+  assert.strictEqual(window.__imNav.count(), -2);
+});
+
 const box = (l, t, w, h) => ({ l, t, r: l + w, b: t + h });
 // Two rows of three posters, and a tab bar above.
 const tabs = [box(0, 0, 80, 30), box(100, 0, 80, 30)];

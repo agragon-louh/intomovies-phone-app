@@ -10,10 +10,6 @@ const {
   isPromptButtonLabel,
   tvOsdStep,
   TV_OSD_BUTTONS,
-  normalizeSuggestions,
-  parseTmdbSuggestions,
-  parseAnimeSuggestions,
-  filterLocalTitles,
   preferredTrackMode,
   resetCinesrcSubPrefs,
   containsDeep
@@ -78,7 +74,7 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
   const seekR = tvOsdStep(s, 'right', 2);
   assert.strictEqual(seekR.action, 'fwd15');
 
-  // Back down to buttons -> step right to CC -> pick track -> step to Exit Fullscreen
+  // Back down to buttons -> step right to CC -> pick track
   s = tvOsdStep(seekR.state, 'down', 2).state;
   assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
 
@@ -98,9 +94,14 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
 
   const pickCc = tvOsdStep(moveCc.state, 'ok', 2);
   assert.strictEqual(pickCc.state.ccOpen, false);
+  assert.strictEqual(pickCc.state.visible, false);
   assert.strictEqual(pickCc.action, 'cc_pick');
 
-  s = tvOsdStep(pickCc.state, 'right', 2).state; // speed
+  s = tvOsdStep(pickCc.state, 'ok', 2).state; // wake again
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+  s = tvOsdStep(s, 'right', 2).state;
+  s = tvOsdStep(s, 'right', 2).state;
+  s = tvOsdStep(s, 'right', 2).state; // speed
   s = tvOsdStep(s, 'right', 2).state; // exit_fs
   assert.strictEqual(TV_OSD_BUTTONS[s.index], 'exit_fs');
   const exitRes = tvOsdStep(s, 'ok', 2);
@@ -108,8 +109,19 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
   assert.strictEqual(exitRes.state.visible, false);
 
   // Moving down from buttons hides OSD
-  const hide = tvOsdStep(pickCc.state, 'down', 2);
+  const hide = tvOsdStep(s, 'down', 2);
   assert.strictEqual(hide.state.visible, false);
+});
+
+test('confirming Off, the current track or a new language returns directly to video', () => {
+  for (const ccIndex of [0, 1, 2]) {
+    const menu = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex };
+    const result = tvOsdStep(menu, 'ok', 2);
+    assert.strictEqual(result.action, 'cc_pick');
+    assert.strictEqual(result.state.ccIndex, ccIndex);
+    assert.ok(!result.state.visible && !result.state.ccOpen);
+    assert.strictEqual(tvOsdStep(result.state, 'ok', 2).action, null);
+  }
 });
 
 test('isPromptButtonLabel detects Skip Intro and Next Episode prompts and ignores others', () => {
@@ -172,36 +184,6 @@ test('tvOsdStep back closes CC menu first, then hides OSD, then no-ops', () => {
   const noop = tvOsdStep(closeOsd.state, 'back', 2);
   assert.strictEqual(noop.action, null);
   assert.strictEqual(noop.state.visible, false);
-});
-
-test('predictive search helpers normalize, parse TMDB/AniList, and rank local fallback', () => {
-  assert.deepStrictEqual(
-    parseTmdbSuggestions({
-      results: [
-        { media_type: 'person', name: 'Tom Hanks' },
-        { title: 'Inception', release_date: '2010-07-16' },
-        { media_type: 'tv', name: 'Arcane', first_air_date: '2021-11-06' },
-        { title: 'Inception', release_date: '2010-07-16' }
-      ]
-    }, 'movie', 6),
-    [
-      { title: 'Inception', meta: 'Movie · 2010' },
-      { title: 'Arcane', meta: 'TV · 2021' }
-    ]
-  );
-
-  assert.deepStrictEqual(
-    parseAnimeSuggestions({
-      data: { Page: { media: [{ title: { english: null, romaji: 'Bleach' }, startDate: { year: 2004 } }] } }
-    }, 6),
-    [{ title: 'Bleach', meta: 'Anime · 2004' }]
-  );
-
-  assert.deepStrictEqual(
-    filterLocalTitles(['Inside Out', 'Oppenheimer', 'Oprah'], 'op', 6),
-    [{ title: 'Oppenheimer', meta: '' }, { title: 'Oprah', meta: '' }]
-  );
-  assert.strictEqual(normalizeSuggestions([{ title: 'X' }, { title: 'Y' }], 1).length, 1);
 });
 
 test('preferredTrackMode preserves hidden mode so custom subtitle renderers do not duplicate captions', () => {
@@ -270,7 +252,7 @@ test('tvOsdStep clamps stale ccIndex when textTrack count shrinks while CC menu 
   const stale = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex: 5 };
   const clamped = tvOsdStep(stale, 'ok', 2, false);
   assert.deepStrictEqual(clamped, {
-    state: { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 2 },
+    state: { visible: false, row: 'buttons', index: 3, ccOpen: false, ccIndex: 2 },
     action: 'cc_pick'
   });
 

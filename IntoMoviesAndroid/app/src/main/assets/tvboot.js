@@ -33,72 +33,6 @@
     return !inFs && !hasDialog && !!hasToggle && until > 0 && now <= until;
   }
 
-  function normalizeSuggestions(items, limit) {
-    var cap = Math.max(1, Number(limit) || 6);
-    var out = [];
-    var seen = {};
-    for (var i = 0; i < (items ? items.length : 0); i++) {
-      var it = items[i];
-      if (!it) continue;
-      var title = String(it.title || '').replace(/\s+/g, ' ').trim();
-      if (!title) continue;
-      var meta = String(it.meta || '').replace(/\s+/g, ' ').trim();
-      var key = title.toLowerCase() + '|' + meta.toLowerCase();
-      if (seen[key]) continue;
-      seen[key] = true;
-      out.push({ title: title, meta: meta });
-      if (out.length >= cap) break;
-    }
-    return out;
-  }
-
-  function parseTmdbSuggestions(data, fallbackType, limit) {
-    var raw = data && Array.isArray(data.results) ? data.results : [];
-    var mapped = [];
-    for (var i = 0; i < raw.length; i++) {
-      var r = raw[i];
-      if (!r || (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv')) continue;
-      var title = String(r.title || r.name || '').trim();
-      if (!title) continue;
-      var isTvItem = r.media_type === 'tv' || (!r.media_type && fallbackType === 'tv');
-      var year = String(r.release_date || r.first_air_date || '').slice(0, 4);
-      var meta = (isTvItem ? 'TV' : 'Movie') + (/^\d{4}$/.test(year) ? ' · ' + year : '');
-      mapped.push({ title: title, meta: meta });
-    }
-    return normalizeSuggestions(mapped, limit);
-  }
-
-  function parseAnimeSuggestions(data, limit) {
-    var media = data && data.data && data.data.Page && Array.isArray(data.data.Page.media)
-      ? data.data.Page.media : [];
-    var mapped = [];
-    for (var i = 0; i < media.length; i++) {
-      var m = media[i];
-      if (!m) continue;
-      var title = String((m.title && (m.title.english || m.title.romaji)) || '').trim();
-      if (!title) continue;
-      var yr = m.startDate && m.startDate.year ? String(m.startDate.year) : '';
-      var meta = 'Anime' + (/^\d{4}$/.test(yr) ? ' · ' + yr : '');
-      mapped.push({ title: title, meta: meta });
-    }
-    return normalizeSuggestions(mapped, limit);
-  }
-
-  function filterLocalTitles(titles, query, limit) {
-    var q = String(query || '').trim().toLowerCase();
-    if (!q) return [];
-    var prefix = [];
-    var sub = [];
-    for (var i = 0; i < (titles ? titles.length : 0); i++) {
-      var t = String(titles[i] || '').replace(/\s+/g, ' ').trim();
-      if (!t) continue;
-      var lo = t.toLowerCase();
-      if (lo.indexOf(q) === 0) prefix.push({ title: t, meta: '' });
-      else if (lo.indexOf(q) > 0) sub.push({ title: t, meta: '' });
-    }
-    return normalizeSuggestions(prefix.concat(sub), limit);
-  }
-
   function stripSearchSuffix(text) {
     var s = String(text || '');
     if (/^\s*:/.test(s)) return '';
@@ -111,10 +45,6 @@
       viewportContent: viewportContent,
       nextWatchIndex: nextWatchIndex,
       shouldAutoFullscreen: shouldAutoFullscreen,
-      normalizeSuggestions: normalizeSuggestions,
-      parseTmdbSuggestions: parseTmdbSuggestions,
-      parseAnimeSuggestions: parseAnimeSuggestions,
-      filterLocalTitles: filterLocalTitles,
       stripSearchSuffix: stripSearchSuffix
     };
   }
@@ -141,11 +71,12 @@
     '.im-search-row{display:flex;align-items:center;gap:12px}' +
     '.im-search-input{flex:1;min-width:0;min-height:54px;padding:10px 18px;border-radius:12px;border:2px solid rgba(255,255,255,0.22);background:#000;color:#fff;font-size:1.1rem}' +
     '.im-voice-btn{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}' +
-    '.im-suggest-list{display:none;margin-top:10px;border-top:1px solid rgba(255,255,255,0.14);padding-top:8px;max-height:38vh;overflow-y:auto}' +
+    '.im-suggest-list{display:none;margin-top:10px;border-top:1px solid rgba(255,255,255,0.14);padding:8px;max-height:38vh;overflow-y:auto}' +
     '.im-suggest-list.open{display:flex;flex-direction:column;gap:4px}' +
     '.im-suggest-item{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding:10px 16px;border-radius:10px;border:2px solid transparent;background:rgba(255,255,255,0.06);color:#f5f5f7;font-size:1.02rem;text-align:left;cursor:pointer}' +
     '.im-suggest-item:focus{background:#fff;color:#111;border-color:#fff;outline:none}' +
     '.im-suggest-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}' +
+    '.im-suggest-item:focus .im-suggest-title{white-space:normal;overflow-wrap:anywhere}' +
     '.im-suggest-meta{flex-shrink:0;font-size:0.86rem;opacity:0.72}' +
     '.im-suggest-hint{font-size:0.82rem;color:rgba(245,245,247,0.6);padding:2px 6px 4px}';
 
@@ -395,81 +326,16 @@
 
   var focusResultGen = 0;
   var suppressSearchFocus = false;
-  var tvSuggestCache = {};
-  var tvSuggestKeys = [];
-  var tvSuggestTimer = null;
-  var tvSuggestAbort = null;
-  var tvSuggestGen = 0;
 
   function cancelFocusFirstResult() { focusResultGen++; }
 
   window.addEventListener('keydown', function () {
     if (focusResultGen) cancelFocusFirstResult();
   }, true);
-
-  function activeTvTab() {
-    var btn = document.querySelector('.nav-links button.active');
-    var txt = btn ? btn.textContent || '' : '';
-    if (/anime/i.test(txt)) return 'anime';
-    if (/tv/i.test(txt)) return 'tv';
-    if (/movie/i.test(txt)) return 'movie';
-    return 'multi';
-  }
-
-  function localTvTitles() {
-    var els = document.querySelectorAll('.poster-button[aria-label]');
-    var out = [];
-    for (var i = 0; i < els.length; i++) {
-      out.push((els[i].getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim());
-    }
-    return out;
-  }
-
-  function fetchTvSuggestions(query, tab, signal) {
-    var key = tab + '|' + query.toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(tvSuggestCache, key)) {
-      return Promise.resolve(tvSuggestCache[key]);
-    }
-    var req;
-    if (tab === 'anime') {
-      req = fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          query: 'query($search:String){Page(page:1,perPage:6){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){title{english romaji}startDate{year}}}}',
-          variables: { search: query }
-        }),
-        signal: signal
-      }).then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { return d ? parseAnimeSuggestions(d, 6) : []; });
-    } else {
-      var path = 'search/' + (tab === 'tv' ? 'tv' : tab === 'movie' ? 'movie' : 'multi');
-      var qs = new URLSearchParams({ path: path, page: '1', query: query }).toString();
-      req = fetch('/api/tmdb?' + qs, { signal: signal })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { return d ? parseTmdbSuggestions(d, tab, 6) : []; });
-    }
-    return req.catch(function (err) {
-      if (err && err.name === 'AbortError') throw err;
-      return [];
-    }).then(function (items) {
-      if (!items.length) items = filterLocalTitles(localTvTitles(), query, 6);
-      if (items.length) {
-        if (tvSuggestKeys.length >= 40) {
-          var oldest = tvSuggestKeys.shift();
-          delete tvSuggestCache[oldest];
-        }
-        tvSuggestKeys.push(key);
-        tvSuggestCache[key] = items;
-      }
-      return items;
-    });
-  }
+  window.addEventListener('pointerdown', cancelFocusFirstResult, true);
 
   function clearTvSuggest() {
-    tvSuggestGen++;
-    if (tvSuggestTimer) { clearTimeout(tvSuggestTimer); tvSuggestTimer = null; }
-    if (tvSuggestAbort) { try { tvSuggestAbort.abort(); } catch (e) {} tvSuggestAbort = null; }
+    if (window.__imSearch) window.__imSearch.cancel();
     var list = document.querySelector('.im-suggest-list');
     if (list) {
       list.classList.remove('open');
@@ -480,14 +346,16 @@
   function focusFirstResult(preferredTitle) {
     var myGen = ++focusResultGen;
     var prevFirst = document.querySelector('.movie-grid .poster-button');
-    var delays = [120, 320, 650, 1000];
+    var delays = [120, 400, 700, 1100, 1800];
     var want = preferredTitle ? ('view ' + String(preferredTitle).trim().toLowerCase()) : '';
     function attempt(isLast) {
       if (myGen !== focusResultGen) return;
       if (!document.documentElement.classList.contains('tv-mode')) return;
       if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
       var active = document.activeElement;
+      // The site restores focus to the current tab when the search dialog closes.
       var safeToMove = !active || active === document.body
+        || (active.matches && active.matches('.nav-pills [aria-current="page"]'))
         || (active.classList && (active.classList.contains('tv-search') || active.classList.contains('im-voice-btn')));
       if (!safeToMove) return;
       var posters = document.querySelectorAll('.movie-grid .poster-button');
@@ -499,7 +367,7 @@
         }
       }
       if (!poster) {
-        var first = document.querySelector('.movie-grid .poster-button') || document.querySelector('.poster-button');
+        var first = posters[0];
         if (first && (first !== prevFirst || isLast)) {
           poster = first;
         } else if (!isLast) {
@@ -649,13 +517,15 @@
     var input = document.createElement('input');
     input.type = 'search';
     input.className = 'im-search-input';
-    input.placeholder = 'Type movie, TV show, or anime…';
+    input.placeholder = 'Search movies, TV shows or anime';
+    input.maxLength = 100;
     input.value = readSiteSearch();
     input.setAttribute('aria-label', 'Search titles');
 
     var suggestList = document.createElement('div');
     suggestList.className = 'im-suggest-list';
-    suggestList.setAttribute('role', 'listbox');
+    suggestList.setAttribute('role', 'group');
+    suggestList.setAttribute('aria-label', 'Search suggestions');
 
     function pickSuggestion(it) {
       suppressSearchFocus = true;
@@ -683,7 +553,7 @@
       }
       var hint = document.createElement('div');
       hint.className = 'im-suggest-hint';
-      hint.textContent = 'Press Down, Enter, or Back from box to pick a recommendation (Right for Done)';
+      hint.textContent = '↓ Browse suggestions · OK to choose · Done searches your text';
       suggestList.appendChild(hint);
       var rowEls = [];
       for (var i = 0; i < items.length; i++) {
@@ -739,24 +609,17 @@
       suggestList.classList.add('open');
     }
 
-    function scheduleTvSuggest(text) {
-      var q = String(text || '').trim();
-      if (q.length < 2) { clearTvSuggest(); return; }
-      var gen = ++tvSuggestGen;
-      if (tvSuggestTimer) clearTimeout(tvSuggestTimer);
-      if (tvSuggestAbort) { try { tvSuggestAbort.abort(); } catch (e) {} tvSuggestAbort = null; }
-      tvSuggestTimer = setTimeout(function () {
-        if (gen !== tvSuggestGen) return;
-        var ac = typeof AbortController === 'function' ? new AbortController() : null;
-        tvSuggestAbort = ac;
-        fetchTvSuggestions(q, activeTvTab(), ac ? ac.signal : undefined).then(function (items) {
-          if (gen === tvSuggestGen && dialog.isConnected && !suppressSearchFocus) {
-            renderTvSuggest(items);
-          }
-        }, function () {});
-      }, 180);
+    function scheduleTvSuggest(text, alternatives) {
+      clearTvSuggest();
+      if (!window.__imSearch) return;
+      window.__imSearch.schedule(text, alternatives, function (items) {
+        // Never remove a highlighted suggestion when a slower lookup completes.
+        if (dialog.isConnected && !suppressSearchFocus && !suggestList.contains(document.activeElement)) {
+          renderTvSuggest(items);
+        }
+      });
     }
-    input._imLoadSuggest = function () { scheduleTvSuggest(input.value); };
+    input._imLoadSuggest = function (alternatives) { scheduleTvSuggest(input.value, alternatives); };
 
     input.addEventListener('input', function () {
       syncSearchValue(input.value, false);
@@ -855,22 +718,22 @@
     requestAnimationFrame(function () { if (!suppressSearchFocus) input.focus(); });
   }
 
-  function applyVoiceDraft(input, q) {
+  function applyVoiceDraft(input, q, alternatives) {
     suppressSearchFocus = false;
     input.value = q;
-    if (input._imLoadSuggest) input._imLoadSuggest();
+    if (input._imLoadSuggest) input._imLoadSuggest(alternatives || []);
     requestAnimationFrame(function () {
       input.focus();
       try { input.setSelectionRange(q.length, q.length); } catch (e) {}
     });
   }
 
-  window.__imVoiceSearch = function (query) {
+  window.__imVoiceSearch = function (query, alternatives) {
     var q = String(query || '').slice(0, 100);
     clearTvSuggest();
     var openInput = document.querySelector('.im-search-input');
     if (openInput) {
-      applyVoiceDraft(openInput, q);
+      applyVoiceDraft(openInput, q, alternatives);
       return;
     }
     var searchBtn = document.querySelector('.tv-search');
@@ -881,7 +744,7 @@
       if (document.querySelector('.tv-search-value')) {
         enhanceSearchDialog();
         var input = document.querySelector('.im-search-input');
-        if (input) applyVoiceDraft(input, q);
+        if (input) applyVoiceDraft(input, q, alternatives);
         return;
       }
       if (++tries < 25) {

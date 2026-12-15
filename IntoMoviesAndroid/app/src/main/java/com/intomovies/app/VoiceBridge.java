@@ -9,6 +9,7 @@ final class VoiceBridge {
 
     static final String JS_OBJECT = "imVoice";
     static final String CMD_MIC = "mic";
+    static final int MAX_RESULTS = 3;
     static final String PREFERRED_PACKAGE = "com.google.android.tts";
     private static final String ALLOWED_HOST = "intomovies.vercel.app";
     private static final int MAX_QUERY_LEN = 100;
@@ -38,8 +39,27 @@ final class VoiceBridge {
         return cleaned.length() > MAX_QUERY_LEN ? cleaned.substring(0, MAX_QUERY_LEN) : cleaned;
     }
 
-    static String applyQueryScript(String raw) {
-        return "window.__imVoiceSearch&&window.__imVoiceSearch(" + jsQuote(sanitizeQuery(raw)) + ")";
+    static String applyQueryScript(java.util.List<String> results) {
+        if (results == null) return null;
+        java.util.List<String> choices = new java.util.ArrayList<>(MAX_RESULTS);
+        for (String raw : results) {
+            String cleaned = sanitizeQuery(raw);
+            if (cleaned.isEmpty()) continue;
+            boolean duplicate = false;
+            for (String choice : choices) {
+                if (cleaned.equalsIgnoreCase(choice)) duplicate = true;
+            }
+            if (!duplicate) choices.add(cleaned);
+            if (choices.size() == MAX_RESULTS) break;
+        }
+        if (choices.isEmpty()) return null;
+        StringBuilder script = new StringBuilder("window.__imVoiceSearch&&window.__imVoiceSearch(")
+                .append(jsQuote(choices.get(0))).append(",[");
+        for (int i = 1; i < choices.size(); i++) {
+            if (i > 1) script.append(',');
+            script.append(jsQuote(choices.get(i)));
+        }
+        return script.append("])").toString();
     }
 
     static String jsQuote(String s) {

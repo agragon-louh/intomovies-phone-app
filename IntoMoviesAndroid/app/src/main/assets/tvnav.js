@@ -84,7 +84,7 @@
 
   function rootEl() { return doc.documentElement; }
 
-  function siteTv() { return isSiteTvClass(rootEl().className); }
+  function siteTv() { return isSiteTvClass(rootEl() && rootEl().className); }
 
   // The site's TV mode came on after we had started: undo everything we put on the page, once.
   var steppedAside = false;
@@ -300,7 +300,6 @@
     if (c && !c.hasAttribute('data-im-hl')) c.setAttribute('data-im-hl', '1');
   }
   function startWatch() { if (watchId === null) watchId = setInterval(watchTick, 400); }
-  if (!siteTv()) startWatch();
 
   window.__imNav = {
     SITE_TV: -2,
@@ -318,5 +317,12 @@
       }
     }
   };
-  if (!siteTv()) rootEl().classList.add('im-keys');
+  // WebView can inject this script before the parser has created <html>.
+  function startFallback() {
+    if (!active || siteTv()) return;
+    startWatch();
+    rootEl().classList.add('im-keys');
+  }
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', startFallback);
+  else startFallback();
 })();

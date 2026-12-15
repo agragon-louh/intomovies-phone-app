@@ -8,35 +8,43 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- **Version:** 1.2.1 (versionCode 4).
-- **Current branch:** `main` (local commit ahead of `origin` after `v1.2.1`; not pushed or released yet). `origin` is a **public** GitHub repo.
-- **Plan:** `IntoMoviesAndroid/ROADMAP-v1.2.md`. Read the section "Revised after the TV test"
-  first; it replaces the older items below it.
-- **Rule for v1.2:** the site has its own TV mode now. The site drives the TV experience; the
-  app only helps it.
+- Version 1.2.1 (versionCode 4). Working on `tv-subtitle-and-review-fixes` based on `ab61393`.
+  The subtitle and search changes are local. No version change, push, merge, tag or publication.
+- The Android project is in `IntoMoviesAndroid/`. The current plan is the section "Revised after
+  the TV test" of `IntoMoviesAndroid/ROADMAP-v1.2.md`. Keep the site's own TV navigation in charge.
+- In the TV fullscreen CC picker, OK applies the selected track or Off and immediately clears
+  the picker and controls. Back cancels to the controls. Playback keeps its play/pause state.
+  Long focused labels wrap and the rows are reused when moving the highlight.
+- Phone and TV now share `search.js`, loaded only on the site. The first speech result stays
+  editable. Up to two alternatives help rank titles locally or appear as "Also heard".
+  The app checks recent posters, cached suggestions and the current tab's search provider.
+  It can retry once with a shorter part of the original query. Corrections are optional.
+- The search field expands on narrow phones. TV search focuses the chosen result and no
+  longer replaces a suggestion under the highlight. TV navigation now waits for the page
+  root when WebView injects scripts early.
 
-## In progress
-- **Subtitle & blind-review hardening committed locally on `main` (11 clean-slate blind review passes -> 0 issues):**
-  - Watch-page D-pad order (`tvboot.js`): opens on Middle Play (`.big-play`), Down from `.back-button` or header jumps straight to `.big-play` (then Down steps through Season → Episode → Bottom Play → My List, and Up from `.big-play` returns to `.back-button`). Pressing Up from top of page (and from TV update banner in site `tv-mode`) moves cleanly between the update banner and page content (`__imNavTop`). Clicking Play on TV now auto-enters fullscreen cleanly; Back returns to the watch page, restores focus cleanly (`applyMode` yields to active TV banner), and double-Back within 2 seconds exits (`BackKeys.shouldExit`).
-  - Server bar hidden while playing & fullscreen (`player.js`): hydration-proof `MutationObserver` in `<head>` + `syncEmbedWaveUi()` forces `.emb-bar` / `.emb-badge` hidden on `play`/`playing` and fullscreen, resets `im-playing` cleanly on child `pagehide` / detach (`pruneChildSources`), and preserves active `imPlaying` state across `imFsQuery` retries.
-  - Netflix-style TV fullscreen player & built-in `CC` subtitle selection (`player.js`, `MainActivity`, `MediaKeys`): restored the built-in TV OSD `CC` track picker (`osdCcPanel`, clamping `ccIndex` if track counts change and scrolling after layout) so selecting `CC` never traps TV remote keys in third-party embed panels, plus a one-time TV migration (`resetCinesrcSubPrefs`) clearing stray `cinesrc-subtitle-preference` / `cinesrc-subtitle-selection:*` keys and resetting `cinesrc_player_settings.preferredSubtitleLanguage` to `'English'`. **Any** remote navigation/media/Menu/Info/Captions press while the OSD is hidden wakes the OSD first with Play highlighted (no accidental side effects), while visible **Skip Intro** / **Next Episode** prompts (including Shadow DOM and video-less wrapper prompts synced by a fullscreen-only `MutationObserver`) are highlighted and activated on OK; Back closes `CC` / OSD before leaving fullscreen. Full Shadow DOM support (`queryAllDeep`, `containsDeep`, `hookShadowRoot`, `composedPath`, Popover Top-Layer fallback when `<video>` itself fullscreens).
-  - Bottom-keyboard, voice & predictive search (`tvboot.js`, `player.js`, `MainActivity`, `KeyboardWebView`, `VoiceBridge`): TV search shows `.im-search-bar` + bottom keyboard, allows leaving the keyboard via Up/Down/Enter/IME dismiss to predictive TMDB/AniList suggestions, commits `imVoiceDraft` on phone blur/Enter/Search, pushes `refresh` below TV update banners, and preserves Search/dialog/IME focus when background update checks finish.
-  - Offline overlay, pointer & updater reliability (`Updater.java`, `Net.java`, `OfflineOverlay.java`, `TvCursor.java`, `AndroidManifest.xml`, `MainActivity.java`): `OfflineOverlay` traps D-pad inside the overlay and uses `WeakReference`/destroyed guards; `Updater` supports immediate mid-handshake/download HTTP cancellation (`AtomicReference` in `Net.open`), tracks permission dialogs cleanly on teardown, declares `CONFIRM_INSTALL` / `INSTALL_PACKAGE` `<queries>` for Android 11+, persists `"available"` until actual install, and defers `PackageInstaller` confirmation intents (`pendingConfirm`) across background/resume so Android 10+ background-launch blocks don't leave the banner stuck on `INSTALLING`; `TvCursor.tapCenter()` ignores stale cancelled `ACTION_UP` events (`tapGen`).
-- **Waiting on the owner:** test the updated `app-release.apk` on TCL TV and phone (or say when ready to bump/push a release).
+## Verification
+- `gradlew.bat test assembleRelease --offline --no-daemon` passed with 38 JVM tests.
+  `node --test app/src/test/js/*.test.js` passed with 51 tests.
+- Headless Chrome on the live homepage with simulated speech results, in 1920 × 1080 TV and
+  360 × 740 phone layouts. Checked the mic button, editable text, typo suggestions, choosing
+  Stranger Things and TV poster focus. The real Android recognizer and keyboard still need a device.
+- Local Chrome video fixture with 40 subtitle tracks. Moving down 20 times went from 820 new
+  rows to zero and from 60 full-page scans to 20. Verified selection, Off and Back while paused
+  and with a playing test stream. These counts measure menu work. Video frame rate on the TCL
+  has not been measured with this build.
+- The new build is `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk`.
+  Verified its IntoMovies V2 signature and all four packaged JavaScript files (406,699 bytes total APK).
+  The tracked `IntoMovies-test.apk` at the repo root is the earlier build.
+- No Android device was connected for this pass. The previous TCL 55C6K playback check was on
+  v1.1. It had slight judder on some 24 fps films.
 
 ## Next
-1. Owner tests `app-release.apk` on the TCL TV and phone (`CC` subtitle selection, OSD highlight, Skip Intro/Next Episode, Search/Voice, Offline/Updater).
-2. Security look at `VoiceBridge` (`imVoice`) + add a verification test for K11-13 (the main-frame block itself landed in `f52881f`).
-3. Owner tries the Google TV phone app as a remote (V12-06, no code).
-4. Held for v1.3: own phone remote, native video player, the remaining K11 items.
-
-## Tested and not tested
-- **Passing on `main`:** `gradlew.bat testDebugUnitTest assembleRelease --no-daemon` (37 JVM unit tests, 0 skipped, 0 failures) and 39 Node tests (`node --test app/src/test/js/tvboot.test.js app/src/test/js/tvnav.test.js app/src/test/js/player.test.js`).
-- **Blind review:** 11 clean-slate blind review rounds over Java, JS, Manifest, and Gradle build config; round #11 reported 0 Critical / 0 High / 0 Medium / 0 Low.
-- **On the TV (TCL 55C6K):**
-  - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
-  - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
-- **Ready for device testing (local signed release APK on `main`):** `app-release.apk` (`404,421` bytes, V2-signed `CN=IntoMovies`).
+1. Check the signed test build on the TCL TV and phone. Try changing languages while playing
+   and paused, turning subtitles off, cancelling and reopening CC, and trying voice corrections.
+   Check Skip Intro, Next Episode, Offline and Updater on the TV too.
+2. Security look at `VoiceBridge` and a verification test for K11-13 (see known issues).
+3. Try the Google TV phone app as a remote (V12-06). Own remote and native player are held for v1.3.
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,

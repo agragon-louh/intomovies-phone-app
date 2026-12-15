@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private boolean docStartScripts;
     private boolean hasVoice;
     private String playerJs;
+    private String searchJs;
     private String tvNavJs;
     /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
     private String tvBootJs;
@@ -248,6 +249,7 @@ public class MainActivity extends Activity {
                 // Old WebViews can't run a script at document start: load the TV script now.
                 if (!docStartScripts && isAllowedTop(Uri.parse(url))) {
                     if (hasVoice) view.evaluateJavascript("window.__imHasVoice=true;", null);
+                    if (searchJs != null) view.evaluateJavascript(searchJs, null);
                     if (playerJs != null) view.evaluateJavascript(playerJs, null);
                     // The boot script goes first: it reloads the page once if TV mode wasn't saved yet.
                     if (tvBootJs != null) view.evaluateJavascript("window.__imBootLate=true;\n" + tvBootJs, null);
@@ -348,11 +350,16 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url, ua, cd, mime, len) -> { /* downloads are ignored */ });
 
         // Gestures + popup guard in every frame, including the nested player frames.
+        searchJs = readAsset("search.js");
         playerJs = readAsset("player.js");
         // The page can't tell a TV from a phone; player.js reads this flag (TV OSD and subtitle lift).
         if (playerJs != null && isTv) playerJs = "window.__imTv=true;\n" + playerJs;
         if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (searchJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        web, searchJs, java.util.Collections.singleton("https://" + HOME_HOST));
+            }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
             docStartScripts = true;
@@ -725,7 +732,7 @@ public class MainActivity extends Activity {
                 .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search IntoMovies")
-                .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+                .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, VoiceBridge.MAX_RESULTS);
     }
 
     private android.content.Intent voiceIntent() {
@@ -763,13 +770,11 @@ public class MainActivity extends Activity {
         if (req != REQ_VOICE || res != RESULT_OK || data == null || web == null) return;
         java.util.ArrayList<String> results = data.getStringArrayListExtra(
                 android.speech.RecognizerIntent.EXTRA_RESULTS);
-        if (results == null) return;
-        for (String r : results) {
-            String q = VoiceBridge.sanitizeQuery(r);
-            if (!q.isEmpty()) {
-                web.evaluateJavascript(VoiceBridge.applyQueryScript(q), null);
-                return;
-            }
+        String script = VoiceBridge.applyQueryScript(results);
+        if (script == null) {
+            toastMode("I didn't catch that. Try saying the title again.");
+        } else if (web.getUrl() != null && isAllowedTop(Uri.parse(web.getUrl()))) {
+            web.evaluateJavascript(script, null);
         }
     }
 

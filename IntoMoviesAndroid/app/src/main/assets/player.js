@@ -119,7 +119,7 @@
       const curCc = Math.max(0, Math.min(tc, s.ccIndex || 0));
       if (key === 'up') return { state: next({ ccIndex: Math.max(0, curCc - 1) }), action: null };
       if (key === 'down') return { state: next({ ccIndex: Math.min(tc, curCc + 1) }), action: null };
-      if (key === 'ok') return { state: next({ ccOpen: false, ccIndex: curCc }), action: 'cc_pick' };
+      if (key === 'ok') return { state: next({ visible: false, ccOpen: false, ccIndex: curCc }), action: 'cc_pick' };
       if (key === 'left' || key === 'right' || key === 'back') return { state: next({ ccOpen: false }), action: null };
       return curCc !== s.ccIndex ? { state: next({ ccIndex: curCc }), action: null } : { state: s, action: null };
     }
@@ -147,72 +147,6 @@
       if (s.index === 5) return { state: next({ visible: false, ccOpen: false }), action: 'exit_fs' };
     }
     return { state: s, action: null };
-  }
-
-  function normalizeSuggestions(items, limit) {
-    const cap = Math.max(1, Number(limit) || 6);
-    const out = [];
-    const seen = new Set();
-    for (let i = 0; i < (items ? items.length : 0); i++) {
-      const it = items[i];
-      if (!it) continue;
-      const title = String(it.title || '').replace(/\s+/g, ' ').trim();
-      if (!title) continue;
-      const meta = String(it.meta || '').replace(/\s+/g, ' ').trim();
-      const key = title.toLowerCase() + '|' + meta.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ title, meta });
-      if (out.length >= cap) break;
-    }
-    return out;
-  }
-
-  function parseTmdbSuggestions(data, fallbackType, limit) {
-    const raw = data && Array.isArray(data.results) ? data.results : [];
-    const mapped = [];
-    for (let i = 0; i < raw.length; i++) {
-      const r = raw[i];
-      if (!r || (r.media_type && r.media_type !== 'movie' && r.media_type !== 'tv')) continue;
-      const title = String(r.title || r.name || '').trim();
-      if (!title) continue;
-      const isTvItem = r.media_type === 'tv' || (!r.media_type && fallbackType === 'tv');
-      const year = String(r.release_date || r.first_air_date || '').slice(0, 4);
-      const meta = (isTvItem ? 'TV' : 'Movie') + (/^\d{4}$/.test(year) ? ' · ' + year : '');
-      mapped.push({ title, meta });
-    }
-    return normalizeSuggestions(mapped, limit);
-  }
-
-  function parseAnimeSuggestions(data, limit) {
-    const media = data && data.data && data.data.Page && Array.isArray(data.data.Page.media)
-      ? data.data.Page.media : [];
-    const mapped = [];
-    for (let i = 0; i < media.length; i++) {
-      const m = media[i];
-      if (!m) continue;
-      const title = String((m.title && (m.title.english || m.title.romaji)) || '').trim();
-      if (!title) continue;
-      const yr = m.startDate && m.startDate.year ? String(m.startDate.year) : '';
-      const meta = 'Anime' + (/^\d{4}$/.test(yr) ? ' · ' + yr : '');
-      mapped.push({ title, meta });
-    }
-    return normalizeSuggestions(mapped, limit);
-  }
-
-  function filterLocalTitles(titles, query, limit) {
-    const q = String(query || '').trim().toLowerCase();
-    if (!q) return [];
-    const prefix = [];
-    const sub = [];
-    for (let i = 0; i < (titles ? titles.length : 0); i++) {
-      const t = String(titles[i] || '').replace(/\s+/g, ' ').trim();
-      if (!t) continue;
-      const lo = t.toLowerCase();
-      if (lo.indexOf(q) === 0) prefix.push({ title: t, meta: '' });
-      else if (lo.indexOf(q) > 0) sub.push({ title: t, meta: '' });
-    }
-    return normalizeSuggestions(prefix.concat(sub), limit);
   }
 
   function preferredTrackMode(tracks, savedMode) {
@@ -261,10 +195,6 @@
       isPromptButtonLabel,
       tvOsdStep,
       TV_OSD_BUTTONS,
-      normalizeSuggestions,
-      parseTmdbSuggestions,
-      parseAnimeSuggestions,
-      filterLocalTitles,
       preferredTrackMode,
       resetCinesrcSubPrefs,
       containsDeep
@@ -434,10 +364,10 @@
     return out;
   }
 
-  function biggestVideo() {
+  function biggestVideo(vids = queryAllDeep('video')) {
     let best = null, area = 0;
-    const vids = queryAllDeep('video');
     for (let i = 0; i < vids.length; i++) {
+      if (vids[i].tagName !== 'VIDEO') continue;
       const v = vids[i], r = v.getBoundingClientRect(), a = r.width * r.height;
       if (a > area) { area = a; best = v; }
     }
@@ -604,7 +534,7 @@
 
   let osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
-      osdThumb = null, osdBtns = [], osdCcPanel = null;
+      osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
   let childOsdOpen = false, osdChildSource = null, playingChildSource = null, lastReportedOsdOpen = false;
 
@@ -656,16 +586,26 @@
     osdRoot = document.createElement('div');
     osdRoot.style.cssText =
       'position:fixed;top:auto;left:0;right:0;bottom:0;margin:0;border:none;width:auto;' +
-      'z-index:2147483646;pointer-events:none;' +
+      'z-index:2147483646;pointer-events:none;overflow:visible;' +
       'padding:4vh 5vw 4.2vh;background:linear-gradient(transparent,rgba(0,0,0,0.9));' +
       'color:#fff;font-family:system-ui,-apple-system,sans-serif;transition:opacity .18s ease;opacity:0;display:none';
 
     osdCcPanel = document.createElement('div');
     osdCcPanel.style.cssText =
-      'display:none;position:absolute;right:5vw;bottom:18vh;min-width:24vw;max-width:44vw;' +
-      'max-height:42vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;' +
+      'display:none;position:absolute;right:5vw;bottom:100%;min-width:26vw;max-width:44vw;' +
       'background:rgba(20,20,24,0.96);border:2px solid rgba(255,255,255,0.22);' +
       'border-radius:1.4vh;padding:1.2vh;box-shadow:0 1.2vh 4vh rgba(0,0,0,0.85)';
+    const heading = document.createElement('div');
+    heading.style.cssText = 'padding:0.5vh 1.4vw 1.2vh;font:700 clamp(16px,2.8vh,32px) system-ui,sans-serif';
+    heading.textContent = 'Subtitles';
+    osdCcPanel.appendChild(heading);
+    osdCcList = document.createElement('div');
+    osdCcList.style.cssText = 'max-height:40vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none';
+    osdCcPanel.appendChild(osdCcList);
+    const hint = document.createElement('div');
+    hint.style.cssText = 'padding:1.2vh 1.4vw 0.5vh;color:#ccc;font:500 clamp(13px,2vh,24px) system-ui,sans-serif';
+    hint.textContent = 'OK to select · Back to cancel';
+    osdCcPanel.appendChild(hint);
     osdRoot.appendChild(osdCcPanel);
 
     const scrubRow = document.createElement('div');
@@ -824,6 +764,42 @@
     }
   }
 
+  // Moving the highlight should only restyle two rows, even on players with dozens of tracks.
+  function renderCcList(tracks, activeCc) {
+    if (!osdState.ccOpen || !tracks.length) {
+      osdCcPanel.style.display = 'none';
+      return null;
+    }
+    const opts = ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
+    const key = activeCc + '|' + opts.join('\0');
+    if (key !== lastCcRenderKey) {
+      lastCcRenderKey = key;
+      focusedCcRow = null;
+      osdCcList.textContent = '';
+      opts.forEach((name, idx) => {
+        const row = document.createElement('div');
+        row.textContent = (idx === activeCc ? '✓  ' : '') + name;
+        row.style.cssText =
+          'padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
+          'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere';
+        osdCcList.appendChild(row);
+      });
+    }
+    osdCcPanel.style.display = 'block';
+    const next = osdCcList.children[osdState.ccIndex];
+    if (next === focusedCcRow) return null;
+    if (focusedCcRow) {
+      focusedCcRow.style.background = '';
+      focusedCcRow.style.color = '';
+      focusedCcRow.style.whiteSpace = 'nowrap';
+    }
+    next.style.background = '#fff';
+    next.style.color = '#111';
+    next.style.whiteSpace = 'normal';
+    focusedCcRow = next;
+    return next;
+  }
+
   function renderOsd(v, fromTick) {
     if (!TV) return;
     ensureOsd();
@@ -835,7 +811,6 @@
         osdRoot.style.opacity = '0';
         osdRoot.style.display = 'none';
       }
-      lastCcRenderKey = '';
       if (document.documentElement) document.documentElement.classList.remove('im-osd-open');
       clearInterval(osdTickTimer);
       osdTickTimer = null;
@@ -853,8 +828,9 @@
     const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
     const cur = v.currentTime || 0;
     const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
-    osdTimeEl.textContent = fmtTime(cur);
-    osdDurEl.textContent = dur > 0 ? fmtTime(dur) : '--:--';
+    const timeText = fmtTime(cur), durText = dur > 0 ? fmtTime(dur) : '--:--';
+    if (osdTimeEl.textContent !== timeText) osdTimeEl.textContent = timeText;
+    if (osdDurEl.textContent !== durText) osdDurEl.textContent = durText;
     osdFill.style.width = pct + '%';
     osdThumb.style.left = pct + '%';
 
@@ -872,49 +848,23 @@
     const activeCc = activeTrackIndex(tracks);
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
-      : (tracks.length > 0 ? 'CC: Off' : 'CC: —');
+      : (tracks.length > 0 ? 'CC: Off' : 'CC unavailable');
     const rate = v.playbackRate || 1;
     const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
 
     for (let i = 0; i < osdBtns.length; i++) {
       const sel = osdState.row === 'buttons' && !osdState.ccOpen && osdState.index === i;
       const b = osdBtns[i];
-      b.textContent = texts[i];
+      if (b.textContent !== texts[i]) b.textContent = texts[i];
       b.style.background = sel ? '#ffffff' : 'rgba(255,255,255,0.14)';
       b.style.color = sel ? '#111111' : '#ffffff';
       b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
       b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
-      if (i === 3 && tracks.length === 0) b.style.opacity = '0.45';
+      if (i === 3 && tracks.length === 0 && !sel) b.style.opacity = '0.65';
       else b.style.opacity = '1';
     }
 
-    let pendingCcScroll = null;
-    if (osdState.ccOpen && tracks.length > 0) {
-      const opts = ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
-      const ccKey = osdState.ccIndex + '|' + activeCc + '|' + opts.join('\0');
-      if (ccKey !== lastCcRenderKey) {
-        lastCcRenderKey = ccKey;
-        osdCcPanel.innerHTML = '';
-        let focusedRow = null;
-        opts.forEach((name, idx) => {
-          const row = document.createElement('div');
-          const focused = idx === osdState.ccIndex;
-          const active = idx === activeCc;
-          row.textContent = (active ? '✓  ' : '    ') + name;
-          row.style.cssText =
-            'padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
-            `background:${focused ? '#ffffff' : 'transparent'};color:${focused ? '#111111' : '#ffffff'};` +
-            'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-          if (focused) focusedRow = row;
-          osdCcPanel.appendChild(row);
-        });
-        pendingCcScroll = focusedRow;
-      }
-      osdCcPanel.style.display = 'block';
-    } else {
-      lastCcRenderKey = '';
-      osdCcPanel.style.display = 'none';
-    }
+    const pendingCcScroll = renderCcList(tracks, activeCc);
 
     osdRoot.style.display = 'block';
     osdRoot.style.opacity = '1';
@@ -951,7 +901,9 @@
   function handleTvKey(key, outer) {
     pruneChildSources();
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    const v = biggestVideo();
+    // Only walk the page and its shadow roots once for video selection and frame relay.
+    const media = queryAllDeep('video, iframe');
+    const v = biggestVideo(media);
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
       const endPrompt = findPromptButton();
       if (endPrompt) {
@@ -968,7 +920,7 @@
       } else if (osdState.ccOpen && osdState.ccIndex > tracks.length) {
         osdState = Object.assign({}, osdState, { ccIndex: tracks.length });
       }
-      const promptBtn = findPromptButton();
+      const promptBtn = key === 'ok' && !osdState.visible ? findPromptButton() : null;
       const prevCcOpen = osdState.ccOpen;
       const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn);
       if (step.action === 'activate_prompt' && promptBtn) {
@@ -1004,9 +956,9 @@
       renderOsd(v);
     }
     const below = shouldRelayOuter(outer, fs || inFullscreen);
-    const frames = queryAllDeep('iframe');
-    for (let i = 0; i < frames.length; i++) {
-      try { frames[i].contentWindow.postMessage({ imTvKey: key, imOuter: !!below }, '*'); } catch (e) {}
+    for (let i = 0; i < media.length; i++) {
+      if (media[i].tagName !== 'IFRAME') continue;
+      try { media[i].contentWindow.postMessage({ imTvKey: key, imOuter: !!below }, '*'); } catch (e) {}
     }
   }
   window.__imTvKey = handleTvKey;
@@ -1255,19 +1207,27 @@
   // ---- Phone voice + predictive search (top frame of intomovies.vercel.app) ----------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {
     hideCss.textContent +=
-      '.search-box.im-has-voice{position:relative!important}' +
-      '.search-box.im-has-voice input{padding-right:36px!important}' +
-      '.search-box.im-has-voice input::-webkit-search-cancel-button{margin-right:4px}' +
-      '.im-phone-suggest{position:fixed;z-index:2147483640;display:none;flex-direction:column;gap:2px;' +
+      '.search-box.im-has-voice{gap:4px;padding:6px 4px 6px 8px}' +
+      '.search-box.im-has-voice input{flex:1;min-width:0}' +
+      '.search-box.im-has-voice button{flex-shrink:0}' +
+      '.search-box.im-has-voice button[aria-label="Clear search"]{width:28px;height:28px}' +
+      '@media(max-width:540px){' +
+      '.search-box.im-has-voice>svg{display:none}' +
+      '.site-header:has(.search-box:focus-within) .brand{display:none}' +
+      '.site-header:has(.search-box:focus-within) .header-tools{grid-column:1/-1;grid-row:1;width:100%}' +
+      '.site-header:has(.search-box:focus-within) .search-box{flex:1;width:auto;transition:none}' +
+      '}' +
+      '.im-phone-suggest{box-sizing:border-box;position:fixed;z-index:2147483640;display:none;flex-direction:column;gap:2px;' +
       'padding:6px;border-radius:14px;background:rgba(18,18,22,0.97);' +
       'border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 32px rgba(0,0,0,0.65);' +
       'max-height:45vh;overflow-y:auto;overscroll-behavior:contain}' +
       '.im-phone-suggest.open{display:flex}' +
       '.im-phone-suggest-item{display:flex;align-items:center;justify-content:space-between;gap:12px;' +
-      'width:100%;padding:11px 14px;border:none;border-radius:10px;background:transparent;' +
+      'width:100%;min-height:46px;padding:11px 14px;border:none;border-radius:10px;background:transparent;' +
       'color:#f5f5f7;font:500 14px system-ui,-apple-system,sans-serif;text-align:left;cursor:pointer}' +
       '.im-phone-suggest-item:active{background:rgba(255,255,255,0.14)}' +
-      '.im-phone-suggest-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.im-phone-suggest-title{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;' +
+      '-webkit-box-orient:vertical;overflow-wrap:anywhere}' +
       '.im-phone-suggest-meta{flex-shrink:0;font-size:12px;color:rgba(245,245,247,0.62)}';
 
     const MIC_SVG =
@@ -1276,65 +1236,10 @@
       '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>' +
       '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
 
-    const suggestCache = new Map();
-    let suggestDrop = null, suggestTimer = null, suggestAbort = null, suggestGen = 0, activeSearchBox = null;
-
-    function activeTab() {
-      const btn = document.querySelector('.nav-links button.active');
-      const txt = btn ? btn.textContent || '' : '';
-      if (/anime/i.test(txt)) return 'anime';
-      if (/tv/i.test(txt)) return 'tv';
-      if (/movie/i.test(txt)) return 'movie';
-      return 'multi';
-    }
-
-    function localPosterTitles() {
-      const els = document.querySelectorAll('.poster-button[aria-label]');
-      const out = [];
-      for (let i = 0; i < els.length; i++) {
-        out.push((els[i].getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim());
-      }
-      return out;
-    }
-
-    async function fetchSuggestions(query, tab, signal) {
-      const key = tab + '|' + query.toLowerCase();
-      if (suggestCache.has(key)) return suggestCache.get(key);
-      let items = [];
-      try {
-        if (tab === 'anime') {
-          const resp = await fetch('https://graphql.anilist.co', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              query: 'query($search:String){Page(page:1,perPage:6){media(type:ANIME,isAdult:false,search:$search,sort:[SEARCH_MATCH]){title{english romaji}startDate{year}}}}',
-              variables: { search: query }
-            }),
-            signal
-          });
-          if (resp.ok) items = parseAnimeSuggestions(await resp.json(), 6);
-        } else {
-          const path = 'search/' + (tab === 'tv' ? 'tv' : tab === 'movie' ? 'movie' : 'multi');
-          const resp = await fetch('/api/tmdb?' + new URLSearchParams({ path, page: '1', query }), { signal });
-          if (resp.ok) items = parseTmdbSuggestions(await resp.json(), tab, 6);
-        }
-      } catch (e) {
-        if (e && e.name === 'AbortError') throw e;
-      }
-      if (!items.length) items = filterLocalTitles(localPosterTitles(), query, 6);
-      if (items.length) {
-        if (suggestCache.size >= 40) suggestCache.delete(suggestCache.keys().next().value);
-        suggestCache.set(key, items);
-      }
-      return items;
-    }
-
+    let suggestDrop = null, activeSearchBox = null;
     function hidePhoneSuggest() {
-      suggestGen++;
-      clearTimeout(suggestTimer);
-      suggestTimer = null;
+      if (window.__imSearch) window.__imSearch.cancel();
       activeSearchBox = null;
-      if (suggestAbort) { try { suggestAbort.abort(); } catch (e) {} suggestAbort = null; }
       if (suggestDrop) {
         suggestDrop.classList.remove('open');
         suggestDrop.innerHTML = '';
@@ -1353,7 +1258,7 @@
       const vv = window.visualViewport;
       const vw = (vv && vv.width) || window.innerWidth;
       const vh = (vv && vv.height) || window.innerHeight;
-      const w = Math.min(Math.max(r.width, 260), vw - 24);
+      const w = Math.min(Math.max(r.width, 360), vw - 24);
       const left = Math.max(12, Math.min(r.left, vw - w - 12));
       const top = Math.max(8, r.bottom + 6);
       const avail = Math.floor(vh - top - 12);
@@ -1373,7 +1278,8 @@
       if (!suggestDrop) {
         suggestDrop = document.createElement('div');
         suggestDrop.className = 'im-phone-suggest';
-        suggestDrop.setAttribute('role', 'listbox');
+        suggestDrop.setAttribute('role', 'group');
+        suggestDrop.setAttribute('aria-label', 'Search suggestions');
       }
       if (suggestDrop.parentNode !== document.body && document.body) document.body.appendChild(suggestDrop);
       suggestDrop.innerHTML = '';
@@ -1397,12 +1303,16 @@
           metaSpan.textContent = it.meta;
           row.appendChild(metaSpan);
         }
-        row.addEventListener('pointerdown', (e) => e.preventDefault());
+        // Keep the chosen row under the user's finger if a response arrives mid-tap.
+        row.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          if (window.__imSearch) window.__imSearch.cancel();
+        });
         row.addEventListener('mousedown', (e) => e.preventDefault());
         row.addEventListener('click', () => {
           delete input.dataset.imVoiceDraft;
-          hidePhoneSuggest();
           setReactInputValue(input, it.title);
+          hidePhoneSuggest();
           if (typeof input.blur === 'function') input.blur();
         });
         suggestDrop.appendChild(row);
@@ -1428,7 +1338,7 @@
         btn.title = 'Voice search';
         btn.innerHTML = MIC_SVG;
         btn.style.cssText =
-          'position:absolute;right:4px;top:50%;transform:translateY(-50%);width:30px;height:30px;' +
+          'width:40px;height:40px;margin-block:-6px;order:1;' +
           'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
           'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
         btn.addEventListener('click', () => {
@@ -1441,23 +1351,14 @@
       const input = searchBox.querySelector('input');
       if (input && input.dataset.imPred !== '1') {
         input.dataset.imPred = '1';
-        const schedule = () => {
-          const q = input.value.trim();
-          if (q.length < 2) { hidePhoneSuggest(); return; }
-          const gen = ++suggestGen;
-          clearTimeout(suggestTimer);
-          if (suggestAbort) { try { suggestAbort.abort(); } catch (e) {} suggestAbort = null; }
-          suggestTimer = setTimeout(async () => {
-            if (gen !== suggestGen) return;
-            const ac = typeof AbortController === 'function' ? new AbortController() : null;
-            suggestAbort = ac;
-            try {
-              const items = await fetchSuggestions(q, activeTab(), ac ? ac.signal : undefined);
-              if (gen === suggestGen && document.activeElement === input) {
-                showPhoneSuggest(items, input, searchBox);
-              }
-            } catch (e) {}
-          }, 180);
+        const schedule = (alternatives) => {
+          hidePhoneSuggest();
+          if (!window.__imSearch || document.activeElement !== input) return;
+          window.__imSearch.schedule(input.value, alternatives, items => {
+            if (document.activeElement === input && input.isConnected) {
+              showPhoneSuggest(items, input, searchBox);
+            }
+          });
         };
         const commitVoiceDraft = () => {
           if (input.dataset.imVoiceDraft !== '1') return;
@@ -1511,7 +1412,7 @@
     window.addEventListener('resize', repositionOpenSuggest);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', repositionOpenSuggest);
 
-    window.__imVoiceSearch = (query) => {
+    window.__imVoiceSearch = (query, alternatives) => {
       hidePhoneSuggest();
       const input = document.querySelector('.search-box input');
       if (!input) return;
@@ -1521,7 +1422,7 @@
       input.dataset.imVoiceDraft = '1';
       input.focus();
       try { input.setSelectionRange(val.length, val.length); } catch (e) {}
-      if (input._imLoadSuggest) input._imLoadSuggest();
+      if (input._imLoadSuggest) input._imLoadSuggest(alternatives || []);
     };
 
     let phoneUiScheduled = false;
