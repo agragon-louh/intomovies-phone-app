@@ -130,7 +130,8 @@ final class TvCursor {
                 || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT;
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
                 || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
-        if (!arrow && !(ok && isShown())) return false;   // Enter while hidden: normal typing
+        // On older TV WebViews the first OK after idle must wake the player pointer.
+        if (!arrow && !(ok && (isShown() || (isTv && videoMode)))) return false;
         // A full keyboard on a phone or tablet: arrows and Enter are for typing, not the pointer.
         if (!isTv && isFullKeyboard(e)) return false;
         if (idle != null) idle.activity(SystemClock.uptimeMillis());

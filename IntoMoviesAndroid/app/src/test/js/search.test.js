@@ -208,6 +208,29 @@ test('changing tabs keeps movie suggestions out of anime even when offline', asy
   assert.equal(results[0][0].title, 'Interstellar');
 });
 
+test('a single-type tab ignores mismatched posters before and after the grid clears', async () => {
+  let posters = [
+    {title:'Example Movie',focusKey:'movie-1',meta:'Movie'},
+    {title:'Example TV',meta:'TV · 2020'},
+    {title:'Example Anime',focusKey:'anime-3',meta:'Anime'},
+    {title:'Example Untyped'}
+  ];
+  const search = createSearch(async () => [], () => posters);
+  for (const [tab, expected] of [
+    ['anime', ['Anime', 'Untyped']], ['movie', ['Movie', 'Untyped']],
+    ['tv', ['TV', 'Untyped']], ['multi', ['Movie', 'TV', 'Anime', 'Untyped']],
+    ['list', ['Movie', 'TV', 'Anime', 'Untyped']]
+  ]) {
+    const rows = [];
+    await search('example', undefined, tab, undefined, items => rows.push(...items));
+    assert.deepEqual(rows.map(item => item.title), expected.map(type => 'Example ' + type), tab);
+  }
+  posters = [];
+  const rows = [];
+  await search('example', undefined, 'anime', undefined, items => rows.push(...items));
+  assert.deepEqual(rows.map(item => item.title), ['Example Anime', 'Example Untyped']);
+});
+
 test('number words keep literal prefix matches and also work as sequel numbers', () => {
   const names = ['101 Dalmatians', 'One Piece', 'One Punch Man', 'One Direction'];
   assert.deepEqual(local(names, 'one').map(t => t.title), names.slice(1));
@@ -276,7 +299,8 @@ test('an anime retry still recognizes the original romanized title and preserves
 function card(id,year,type='Movie') {
   return {
     getAttribute(name) { return name==='data-focus-key' ? id : 'View Dune'; },
-    closest() { return {innerText:'Dune\n'+year+' · '+type}; }
+    closest() { return {innerText:'Dune\n'+year+' · '+type}; },
+    matches(selector) { return selector === '.movie-grid .poster-button'; }
   };
 }
 test('same-title posters are resolved by type and catalogue ID, with safe metadata fallback', () => {
@@ -340,18 +364,57 @@ test('Done focuses an already-loaded partial title on the first attempt', () => 
 });
 
 test('a late grid replacement recovers focus from a removed partial match', () => {
+  for (const delay of [650, 750, 1200, 6100]) {
+    const {page, follow} = searchPage();
+    const stale = {...card('movie-1',2021), isConnected:true, getClientRects:() => [{}],
+      focus() { page.focused = 'old'; page.activeElement = this; }};
+    page.cards = [stale];
+    follow({title:'dun'}, true);
+    page.advance(delay);
+    assert.equal(page.focused, 'old');
+    stale.isConnected = false;
+    page.activeElement = page.body;
+    page.cards = [{...card('movie-841',1984), getClientRects:() => [{}],
+      focus() { page.focused = 'new'; }}];
+    page.advance(250);
+    assert.equal(page.focused, 'new', `grid replaced at ${delay} ms`);
+  }
+});
+
+test('Done needs current results before focusing an unrelated title', () => {
   const {page, follow} = searchPage();
-  const stale = {...card('movie-1',2021), isConnected:true, getClientRects:() => [{}],
-    focus() { page.focused = 'old'; }};
-  page.cards = [stale];
-  follow({title:'dun'}, true);
-  page.advance(650);
-  assert.equal(page.focused, 'old');
-  stale.isConnected = false;
-  page.cards = [{...card('movie-841',1984), getClientRects:() => [{}],
-    focus() { page.focused = 'new'; }}];
-  page.advance(100);
-  assert.equal(page.focused, 'new');
+  const poster = (id, year) => ({...card(id, year), getClientRects:() => [{}],
+    focus() { page.focused = this; }});
+  page.cards = [poster('movie-841', 1984)];
+  follow({title:'Jaws'}, true);
+  page.advance(2300);
+  assert.equal(page.focused, undefined);
+  page.cards = [poster('movie-841', 1984)];
+  page.advance(700);
+  assert.equal(page.focused, undefined);
+  const replacement = poster('movie-2', 1978);
+  page.cards = [replacement];
+  page.advance(250);
+  assert.equal(page.focused, replacement);
+});
+
+test('Done leaves a replacement alone after the viewer moves focus or the retry window expires', () => {
+  for (const stop of ['keydown', 'timeout']) {
+    const {page, follow, listeners} = searchPage();
+    const poster = id => ({...card('movie-841',1984), isConnected:true, getClientRects:() => [{}],
+      focus() { page.focused = id; }});
+    const stale = poster('old');
+    page.cards = [stale];
+    follow({title:'Dun'}, true);
+    page.advance(800);
+    assert.equal(page.focused, 'old');
+    if (stop === 'keydown') listeners.keydown();
+    else page.advance(5500);
+    stale.isConnected = false;
+    page.cards = [poster('new')];
+    page.advance(7000);
+    assert.equal(page.focused, 'old', stop);
+  }
 });
 
 test('poster focus waits for watch exit and search debounce, and stops on new input', () => {

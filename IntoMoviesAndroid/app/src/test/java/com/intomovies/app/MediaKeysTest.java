@@ -46,4 +46,19 @@ public class MediaKeysTest {
     @Test public void scriptCallsTheBridgeSafely() {
         assertEquals("window.__imMedia&&window.__imMedia('toggle')", MediaKeys.script("toggle"));
     }
+
+    @Test public void olderTvWebViewsUsePointerAndLeaveOtherKeysToAndroid() {
+        for (int code : new int[]{KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN}) {
+            assertEquals(MediaKeys.TV_POINTER, MediaKeys.tvPlayerKeyFor(code, false));
+        }
+        for (int code : new int[]{KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_CAPTIONS}) {
+            assertNull(MediaKeys.tvPlayerKeyFor(code, false));
+        }
+        assertEquals("media_pause", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_MEDIA_PAUSE, true));
+        assertEquals("ok", MediaKeys.tvPlayerKeyFor(KeyEvent.KEYCODE_DPAD_CENTER, true));
+    }
 }

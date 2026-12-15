@@ -36,7 +36,6 @@ import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Updates, the user's way: the app only *looks* for a new version (a tiny update.json, at most
@@ -101,8 +100,7 @@ final class Updater {
     private int state = HIDDEN;
     private boolean videoMode;
     private Update available;
-    private AtomicBoolean stop = new AtomicBoolean();   // cancel switch of the running download
-    private final AtomicReference<HttpURLConnection> activeConn = new AtomicReference<>();
+    private UpdateDownload currentDownload;
     private final AtomicBoolean checking = new AtomicBoolean();
     private AlertDialog permissionDialog;
     private boolean resumed;
@@ -163,22 +161,25 @@ final class Updater {
 
     void onDestroy() {
         resumed = false;
-        stop.set(true);
-        cancelActiveConnection();
+        cancelDownload();
         if (permissionDialog != null && permissionDialog.isShowing()) {
             permissionDialog.dismiss();
         }
         permissionDialog = null;
     }
 
-    private void cancelActiveConnection() {
-        HttpURLConnection c = activeConn.getAndSet(null);
-        if (c == null) return;
+    private boolean cancelDownload() {
+        UpdateDownload download = currentDownload;
+        if (download == null || !download.cancel()) return false;
+        currentDownload = null;
+        HttpURLConnection c = download.connection.getAndSet(null);
+        if (c == null) return true;
         Thread t = new Thread(() -> {
             try { c.disconnect(); } catch (Exception ignored) { }
         }, "im-dl-cancel");
         t.setDaemon(true);
         t.start();
+        return true;
     }
 
     private void launchPendingConfirm() {
@@ -377,20 +378,19 @@ final class Updater {
     }
 
     private void onCloseTapped() {
-        pendingConfirm = null;
         if (state == DOWNLOADING) {
-            stop.set(true);
-            cancelActiveConnection();
-            setState(AVAILABLE);
+            if (cancelDownload()) setState(AVAILABLE);
             return;
         }
+        if (state != AVAILABLE) return;
+        pendingConfirm = null;
         if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
         setState(HIDDEN);
     }
 
     private void onUpdateTapped() {
         Update u = available;
-        if (u == null) return;
+        if (state != AVAILABLE || u == null) return;
         if (act.getPackageManager().canRequestPackageInstalls()) {
             download(u);
             return;
@@ -442,20 +442,21 @@ final class Updater {
     // ---- Download and install (only after the user tapped Update) --------------------------
 
     private void download(Update u) {
-        AtomicBoolean myStop = new AtomicBoolean();   // this download's own cancel switch
-        stop = myStop;
+        if (state == DOWNLOADING || state == INSTALLING) return;
+        UpdateDownload download = new UpdateDownload();
+        currentDownload = download;
         pendingConfirm = null;
         setState(DOWNLOADING);
         Context app = act.getApplicationContext();
 
         bg.execute(() -> {
-            PackageInstaller installer = app.getPackageManager().getPackageInstaller();
+            PackageInstaller installer = null;
             PackageInstaller.Session session = null;
             int sessionId = -1;
-            HttpURLConnection c = null;
             try {
-                c = Net.open(u.apk, activeConn, myStop);
-                if (myStop.get()) throw new IOException("cancelled");
+                installer = app.getPackageManager().getPackageInstaller();
+                HttpURLConnection c = Net.open(u.apk, download.connection, download.cancelled);
+                if (download.cancelled.get()) throw new IOException("cancelled");
                 long len = c.getContentLengthLong();
                 if (len > MAX_APK_BYTES) throw new Net.TooBigException();
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
@@ -475,7 +476,7 @@ final class Updater {
                     long done = 0;
                     int lastPct = -1;
                     for (int n; (n = in.read(buf)) > 0; ) {
-                        if (myStop.get()) throw new IOException("cancelled");
+                        if (download.cancelled.get()) throw new IOException("cancelled");
                         done += n;
                         if (done > MAX_APK_BYTES) throw new Net.TooBigException();
                         out.write(buf, 0, n);
@@ -484,7 +485,7 @@ final class Updater {
                             if (pct != lastPct) {
                                 lastPct = pct;
                                 ui.post(() -> {
-                                    if (!gone() && !myStop.get() && state == DOWNLOADING) {
+                                    if (!gone() && currentDownload == download && state == DOWNLOADING) {
                                         bannerText.setText("Downloading update… " + pct + "%");
                                     }
                                 });
@@ -493,18 +494,23 @@ final class Updater {
                     }
                     session.fsync(out);
                 }
-                if (myStop.get()) throw new IOException("cancelled");
+                if (download.cancelled.get()) throw new IOException("cancelled");
 
                 // Android's answer goes to a receiver no other app can reach (not exported).
                 Intent status = new Intent(app, InstallReceiver.class);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT
                         | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
                 PendingIntent pi = PendingIntent.getBroadcast(app, 0, status, flags);
-                ui.post(() -> { if (!gone()) setState(INSTALLING); });
+                // Let the UI settle any pending Cancel and hide its button before committing.
+                boolean posted = ui.post(() -> {
+                    if (!gone() && currentDownload == download && state == DOWNLOADING) {
+                        download.allowCommit(() -> setState(INSTALLING));
+                    } else {
+                        download.cancel();
+                    }
+                });
+                if (!posted || !download.awaitCommit()) throw new IOException("cancelled");
                 session.commit(pi.getIntentSender());
-                session.close();
-                session = null;
-                sessionId = -1;
             } catch (Exception e) {
                 // Abandon by id too: openSession can fail after createSession made one.
                 if (session != null) {
@@ -512,16 +518,22 @@ final class Updater {
                 } else if (sessionId != -1) {
                     try { installer.abandonSession(sessionId); } catch (Exception ignored) { }
                 }
-                boolean cancelled = myStop.get();
-                String why = Net.plainReason(e);
-                ui.post(() -> {
-                    if (gone() || stop != myStop) return;
-                    setState(AVAILABLE);
-                    if (!cancelled) toast("Update failed: " + why + ". Try again later.");
-                });
+                if (!download.cancelled.get()) {
+                    String why = Net.plainReason(e);
+                    ui.post(() -> {
+                        if (gone() || currentDownload != download) return;
+                        currentDownload = null;
+                        setState(AVAILABLE);
+                        toast("Update failed: " + why + ". Try again later.");
+                    });
+                }
             } finally {
-                activeConn.compareAndSet(c, null);
-                if (c != null) c.disconnect();
+                HttpURLConnection c = download.connection.getAndSet(null);
+                try {
+                    if (session != null) session.close();
+                } finally {
+                    if (c != null) c.disconnect();
+                }
             }
         });
     }

@@ -24,7 +24,17 @@ final class MediaKeys {
         }
     }
 
-    /** Key names routed to player.js's Netflix-style TV fullscreen OSD (no cursor in player). */
+    static final String TV_POINTER = "pointer";
+
+    /** Without scripts inside the iframe, use the pointer and leave media keys to Android. */
+    static String tvPlayerKeyFor(int keyCode, boolean docStartScripts) {
+        String key = tvPlayerKeyFor(keyCode);
+        if (docStartScripts) return key;
+        return TV_OK.equals(key) || TV_LEFT.equals(key) || TV_RIGHT.equals(key)
+                || TV_UP.equals(key) || TV_DOWN.equals(key) ? TV_POINTER : null;
+    }
+
+    /** Key names routed to player.js's TV fullscreen controls. */
     static String tvPlayerKeyFor(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:

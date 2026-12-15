@@ -294,8 +294,13 @@
         if (key.startsWith(tab + '|')) local.push(...items);
       }
       const recent = posters.get(tab) || new Map();
+      const singleType = tab === 'movie' || tab === 'tv' || tab === 'anime';
       getPosters().forEach(poster => {
         const item = typeof poster === 'string' ? {title: poster, meta: ''} : poster;
+        // The previous tab's grid can stay mounted while this tab loads.
+        const type = /^(movie|tv|anime)(?:-|$)/i.exec(item.focusKey || '') ||
+          /^(movie|tv|anime)\b/i.exec(item.meta || '');
+        if (singleType && type && type[1].toLowerCase() !== tab) return;
         const id = item.focusKey || item.title + '|' + item.meta;
         recent.delete(id);
         recent.set(id, item);
@@ -370,40 +375,48 @@
   function followSelection(choice, tv) {
     cancelPoster();
     const tab = activeTab(document);
-    const previous = document.querySelector('.movie-grid .poster-button');
+    const gridSelector = '.movie-grid .poster-button';
+    const identity = el => el.getAttribute('data-focus-key') || titleKey(el.getAttribute('aria-label'));
+    const previous = new Set(Array.from(document.querySelectorAll(gridSelector), identity));
     const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
-    const delays = [250, 400, 700, 1000, 1500, 2000];
-    const allowFallbackAt = Date.now() + 1800;
+    const query = titleKey(choice.title);
+    let focused, deadline;
     function attempt() {
+      if (Date.now() > deadline) return;
       if (activeTab(document) !== tab || document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.watch-page')) return;
       const active = document.activeElement;
-      if (active && active !== document.body &&
+      if (active && active !== document.body && active !== focused &&
           !active.matches('.nav-pills [aria-current="page"], .tv-search, .im-voice-btn')) return;
-      const posters = Array.from(document.querySelectorAll('.movie-grid .poster-button'));
-      // Done may close a search whose matching grid is already on screen.
-      const fallback = !identified && tv && posters[0] && (posters[0] !== previous ||
-        titleKey(posterItem(posters[0]).title).includes(titleKey(choice.title)) || Date.now() >= allowFallbackAt);
-      const poster = findPoster(posters, choice) || (fallback && posters[0]);
-      if (poster && poster.getClientRects().length) {
-        poster.focus({preventScroll:true});
-        try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
-        // The previous grid can contain a partial match while the new grid
-        // loads. Recover focus only if that card is actually removed.
-        if (posters[0] === previous && delays.length) {
-          posterTimer = setTimeout(() => {
-            if (!poster.isConnected) attempt();
-          }, delays.shift());
+      if (!focused || !focused.isConnected || !focused.matches(gridSelector)) {
+        const posters = Array.from(document.querySelectorAll(gridSelector));
+        const first = posters[0];
+        const newResult = first && !previous.has(identity(first));
+        let poster = findPoster(posters, choice);
+        // An unrelated first result needs a new catalogue identity. A re-render
+        // of the old grid can replace its elements without changing the results.
+        if (!poster && !identified && tv && query) {
+          poster = posters.find(el => titleKey(posterItem(el).title).includes(query)) || (newResult && first);
         }
-      } else if (delays.length) {
-        posterTimer = setTimeout(attempt, delays.shift());
+        if (poster && poster.getClientRects().length) {
+          poster.focus({preventScroll:true});
+          try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
+          if (!previous.has(identity(poster))) return;
+          // Keep a match already on screen highlighted while the new grid loads.
+          focused = poster;
+        }
       }
+      const remaining = deadline - Date.now();
+      if (remaining > 0) posterTimer = setTimeout(attempt, Math.min(250, remaining));
     }
     // The site's 350 ms search debounce starts after the watch page unmounts.
     // Wait for that transition before looking for the new result grid.
     const watch = document.querySelector('.watch-page');
+    const watchDeadline = Date.now() + 1800;
     function waitForExit() {
-      if (!watch || !watch.isConnected) posterTimer = setTimeout(attempt, 450);
-      else if (Date.now() < allowFallbackAt) posterTimer = setTimeout(waitForExit, 50);
+      if (!watch || !watch.isConnected) {
+        deadline = Date.now() + 6300;
+        posterTimer = setTimeout(attempt, 450);
+      } else if (Date.now() < watchDeadline) posterTimer = setTimeout(waitForExit, 50);
     }
     waitForExit();
   }

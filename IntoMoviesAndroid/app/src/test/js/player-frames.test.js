@@ -1,0 +1,168 @@
+// Exercise the installed document listeners and frame relays using a small DOM fixture.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const src = require('node:fs').readFileSync(require.resolve('../../main/assets/player.js'), 'utf8');
+
+function el(tag, extra = {}) {
+  const handlers = {}, classes = new Set();
+  return Object.assign({
+    tagName: tag.toUpperCase(), style: {}, children: [],
+    classList: {
+      add: k => classes.add(k), contains: k => classes.has(k), remove: k => classes.delete(k),
+      toggle(k, on) { if (on) classes.add(k); else classes.delete(k); }
+    },
+    getAttribute: () => null, setAttribute() {}, checkVisibility: () => true,
+    closest: () => null, querySelector: () => null,
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    addEventListener(k, fn) { handlers[k] = fn; },
+    emit(k, event) { handlers[k]?.(event); },
+    getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
+    getClientRects: () => [{}]
+  }, extra);
+}
+
+function make(tv = true, parent) {
+  const nodes = [];
+  const document = el('doc', {
+    body: el('body'), head: el('head'), documentElement: el('html'),
+    createElement: el, readyState: 'complete',
+    querySelectorAll(s) {
+      return nodes.filter(n => s === '*' || s.split(', ').includes(n.tagName.toLowerCase()));
+    }
+  });
+  const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
+  window.top = window.parent = parent || window;
+  let t = 1000;
+  vm.runInNewContext(src, {
+    document, window, location:{hostname:'player.example'},
+    MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
+    performance:{now:() => t}, setTimeout() {}, setInterval() {}, clearTimeout() {}, clearInterval() {},
+    Event, getComputedStyle:() => ({opacity:'1', display:'block'})
+  });
+  const video = () => el('video', {
+    paused:true, currentTime:60, duration:300, playbackRate:1,
+    play() { this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; }
+  });
+  return {nodes, document, window, video, advance(ms) { t += ms; }};
+}
+
+function doubleTap(m, v) {
+  for (let i = 0; i < 2; i++) {
+    m.document.emit('touchstart', {touches:[{clientX:1500,clientY:500}], composedPath:() => [v]});
+    m.document.emit('touchend', {preventDefault(){}, stopPropagation(){}});
+    m.advance(130);
+  }
+}
+
+test('TV OK ignores an episode control outside the fullscreen subtree', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const button = el('button', {textContent:'Next Episode', click(){this.clicked = true}});
+  m.document.body.appendChild(button);
+  m.nodes.push(v, button);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  assert.deepEqual([!!button.clicked, m.document.documentElement.classList.contains('im-osd-open')], [false,true]);
+});
+
+test('TV OK ignores Skip Intro below the viewport', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const button = el('button', {textContent:'Skip Intro', click(){this.clicked = true},
+    getBoundingClientRect:()=>({top:1600,bottom:1670,width:300,height:70,left:0,right:300})});
+  box.appendChild(button);
+  m.nodes.push(v, button);
+  m.window.__imFs(true);
+  m.window.__imTvKey('ok');
+  assert.equal(!!button.clicked, false);
+});
+
+test('phone media keys play and seek only the fullscreen frame', () => {
+  const top = make(false);
+  const frames = [true, false].map(visible => {
+    const child = make(false, {postMessage(){}});
+    const v = child.video();
+    child.nodes.push(v);
+    const frame = el('iframe',{checkVisibility:()=>visible, contentWindow:{postMessage(data){
+      child.window.emit('message',{source:child.window.parent,data});
+    }}});
+    top.nodes.push(frame);
+    return {frame,v};
+  });
+  top.document.fullscreenElement = frames[0].frame;
+  top.window.__imMedia('toggle');
+  top.window.__imMedia('fwd');
+  const actual = frames.map(({v})=>({playing:!v.paused,seconds:v.currentTime}));
+  frames[1].v.paused = false;
+  top.window.__imMedia('pause');
+  assert.ok(frames.every(({v}) => v.paused), 'background pause reaches every frame');
+  assert.deepEqual(actual,[{playing:true,seconds:75},{playing:false,seconds:60}]);
+});
+
+test('phone double tap seeks the film even with a larger hidden video', () => {
+  const m = make(false), v = m.video(), preview = m.video();
+  preview.checkVisibility = ()=>false;
+  preview.getBoundingClientRect = ()=>({width:2200,height:1300,left:0,top:0,bottom:1300,right:2200});
+  m.nodes.push(preview,v);
+  m.document.fullscreenElement = v;
+  doubleTap(m, v);
+  assert.deepEqual({film:v.currentTime,preview:preview.currentTime},{film:75,preview:60});
+});
+
+test('TV subtitle selection, Back, Off and transport keys', () => {
+  const m = make(), v = m.video(), box = el('section');
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  m.nodes.push(v);
+  const en = {label:'English',kind:'subtitles',language:'en',mode:'showing'};
+  const es = {label:'Spanish',kind:'subtitles',language:'es',mode:'disabled'};
+  v.textTracks = [en,es];
+  m.window.__imFs(true);
+  const press = (...keys)=>keys.forEach(k=>m.window.__imTvKey(k));
+  const menu = ()=>press('ok','right','right','ok');
+  menu();
+  press('down','ok');
+  assert.deepEqual([en.mode,es.mode,m.window.__imTvOsdBack()],['disabled','showing',false]);
+  menu();
+  press('up');
+  assert.deepEqual([m.window.__imTvOsdBack(),en.mode,es.mode],[true,'disabled','showing']);
+  m.window.__imTvOsdBack();
+  menu();
+  press('up','up','ok');
+  assert.deepEqual([en.mode,es.mode,m.window.__imTvOsdBack()],['disabled','disabled',false]);
+  press('media_play','media_fwd');
+  assert.deepEqual([v.paused,v.currentTime],[false,75]);
+});
+
+test('TV OK rechecks a highlighted shortcut and still clicks a visible replacement', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  const clicks = [];
+  const old = box.appendChild(el('button', {textContent:'Next Episode', click(){ clicks.push('old'); }}));
+  m.nodes.push(v, old);
+  m.window.__imFs(true);
+  assert.ok(old.classList.contains('im-skip-hl'));
+  old.getBoundingClientRect = () => ({left:-210, right:-10, top:60, bottom:110, width:200, height:50});
+  m.window.__imTvKey('ok');
+  assert.deepEqual(clicks, []);
+  assert.equal(m.window.__imTvOsdBack(), true);
+  const button = box.appendChild(el('button', {textContent:'Skip Intro', click(){ clicks.push('current'); }}));
+  m.nodes.push(button);
+  m.window.__imTvKey('ok');
+  assert.deepEqual(clicks, ['current']);
+});
+
+test('double tap prefers the touched video over a larger visible sibling', () => {
+  const m = make(false), box = el('section');
+  const other = box.appendChild(m.video()), film = box.appendChild(m.video());
+  film.getBoundingClientRect = () => ({width:1600, height:900, left:0, top:0, bottom:900, right:1600});
+  m.document.fullscreenElement = box;
+  m.nodes.push(other, film);
+  doubleTap(m, film);
+  assert.deepEqual([film.currentTime, other.currentTime], [75, 60]);
+});

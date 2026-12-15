@@ -318,6 +318,10 @@ public class MainActivity extends Activity {
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 }
                 tvCursor.setVideoMode(true);
+                if (isTv && !docStartScripts) {
+                    tvCursor.show();
+                    toastMode("Use the arrows to move the pointer and OK to tap the video controls.");
+                }
                 updatePipParams();
                 setSystemBarsHidden(true);
             }
@@ -600,7 +604,7 @@ public class MainActivity extends Activity {
 
     private void handleBack() {
         if (backPending) return;
-        if (!isLocked() && fullscreenView != null && isTv) {
+        if (!isLocked() && fullscreenView != null && isTv && docStartScripts) {
             backPending = true;
             web.evaluateJavascript("!!(window.__imTvOsdBack&&window.__imTvOsdBack())", v -> {
                 backPending = false;
@@ -669,13 +673,7 @@ public class MainActivity extends Activity {
 
     // ---- Remote control (Android TV) --------------------------------------------------------
 
-    /**
-     * Play/Pause, Fast-forward and Rewind during a fullscreen video, and OK on a TV while the
-     * pointer is hidden (play/pause). The video lives in a cross-origin frame, so the app can't
-     * reach it: it runs window.__imMedia in the main frame, and player.js (which runs in every
-     * frame) relays the command to each child frame by postMessage; the frame whose fullscreen
-     * element holds the video acts on it.
-     */
+    /** Relay phone and tablet media keys down to the active fullscreen player. */
     private boolean handleMediaKey(android.view.KeyEvent e) {
         String cmd = MediaKeys.commandFor(e.getKeyCode());
         if (cmd == null) return false;
@@ -689,7 +687,8 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         boolean locked = isLocked();
         if (isTv && fullscreenView != null && !locked) {
-            String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode());
+            String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
+            if (MediaKeys.TV_POINTER.equals(tvKey)) return tvCursor.onKey(e);
             if (tvKey != null) {
                 if (e.getAction() == android.view.KeyEvent.ACTION_DOWN
                         && (e.getRepeatCount() == 0
@@ -700,9 +699,8 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if (fullscreenView != null && !locked && handleMediaKey(e)) return true;
-        // On a TV the pointer is never active during fullscreen video; elsewhere arrows and OK go
-        // to the page, where the site's TV mode or tvnav.js moves the highlight.
+        if (!isTv && docStartScripts && fullscreenView != null && !locked && handleMediaKey(e)) return true;
+        // Outside fullscreen a long OK switches between the highlight and pointer.
         if (isTv && fullscreenView == null && !locked && !isInPictureInPictureMode()
                 && isOkKey(e.getKeyCode()) && handleOkKey(e)) return true;
         if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT

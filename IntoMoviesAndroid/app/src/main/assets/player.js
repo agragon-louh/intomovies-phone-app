@@ -419,16 +419,24 @@
     return out;
   }
 
-  function biggestVideo(vids = queryAllDeep('video')) {
+  function largestPlayerMedia(media, includeFrames) {
     let best = null, area = 0;
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    for (let i = 0; i < vids.length; i++) {
-      if (vids[i].tagName !== 'VIDEO') continue;
-      if (TV && !isPlayerMedia(vids[i], fs)) continue;
-      const v = vids[i], r = v.getBoundingClientRect(), a = r.width * r.height;
+    for (const v of media) {
+      if (v.tagName !== 'VIDEO' && !(includeFrames && v.tagName === 'IFRAME')) continue;
+      if (!isPlayerMedia(v, fs)) continue;
+      const r = v.getBoundingClientRect();
+      const w = Math.min(window.innerWidth, r.right) - Math.max(0, r.left);
+      const h = Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top);
+      if (w <= 0 || h <= 0) continue;
+      const a = w * h;
       if (a > area) { area = a; best = v; }
     }
-    return area > 0 ? best : null;
+    return best;
+  }
+
+  function biggestVideo(vids = queryAllDeep('video')) {
+    return largestPlayerMedia(vids, false);
   }
 
   // Stop long-press text selection / "Copy" menus inside player frames.
@@ -519,11 +527,16 @@
       if (e.touches.length !== 1) { clearTimeout(holdTimer); return; }
       if (!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement)) return;
       if (isInteractiveTarget(e)) return;
-      video = biggestVideo();
+      const path = e.composedPath ? e.composedPath() : [e.target];
+      const touched = path.find(el => el && el.tagName === 'VIDEO');
+      video = touched ? biggestVideo([touched]) : biggestVideo();
       if (!video) return;
-      noSelect();
       const t = e.touches[0], r = video.getBoundingClientRect();
-      if (t.clientY < r.top || t.clientY > r.bottom) { video = null; return; }
+      if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) {
+        video = null;
+        return;
+      }
+      noSelect();
       startX = t.clientX; startY = t.clientY;
       side = startX < r.left + r.width / 2 ? 'L' : 'R';
       if (performance.now() - lastTapTime > DOUBLE_MS) wasPlaying = !video.paused;
@@ -724,8 +737,17 @@
 
   function isPromptVisible(el) {
     if (!el || el.disabled || !el.getClientRects || !el.getClientRects().length) return false;
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && !containsDeep(fs, el)) return false;
     const r = el.getBoundingClientRect();
-    if (r.width <= 10 || r.height <= 10) return false;
+    const left = Math.max(0, r.left), right = Math.min(window.innerWidth, r.right);
+    const top = Math.max(0, r.top), bottom = Math.min(window.innerHeight, r.bottom);
+    if (right - left <= 10 || bottom - top <= 10) return false;
+    // A clipped or covered button may still have a layout box.
+    const root = el.getRootNode ? el.getRootNode() : document;
+    if (root.elementFromPoint && !containsDeep(el, root.elementFromPoint((left + right) / 2, (top + bottom) / 2))) {
+      return false;
+    }
     let cur = el;
     for (let depth = 0; depth < 6 && cur && cur !== document.documentElement; depth++) {
       if (typeof getComputedStyle === 'function') {
@@ -1114,15 +1136,25 @@
   window.__imFs = setFullscreen;
 
   function mediaCommand(cmd, outer) {
+    const media = queryAllDeep('video, iframe');
+    // Leaving the app must silence even hidden or previously active players.
     if (cmd === 'pause') {
-      const vids = queryAllDeep('video');
-      for (let i = 0; i < vids.length; i++) {
-        try { if (!vids[i].paused) vids[i].pause(); } catch (e) {}
+      for (const el of media) {
+        try {
+          if (el.tagName === 'IFRAME') el.contentWindow.postMessage({ imMedia: cmd }, '*');
+          else if (!el.paused) el.pause();
+        } catch (e) {}
       }
+      return;
     }
+    // Follow one visible branch at each level, even when a preview is still mounted.
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    const v = biggestVideo();
-    if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
+    const v = largestPlayerMedia(media, true);
+    if (!v) return;
+    const active = shouldRelayOuter(outer, fs || inFullscreen);
+    if (v.tagName === 'IFRAME') {
+      try { v.contentWindow.postMessage({ imMedia: cmd, imOuter: active }, '*'); } catch (e) {}
+    } else if (active) {
       if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
       else if (cmd === 'play') v.play().catch(() => {});
       else if (cmd === 'fwd' || cmd === 'back') {
@@ -1130,11 +1162,6 @@
         v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (cmd === 'fwd' ? SEEK : -SEEK)));
         show(cmd === 'fwd' ? SEEK + 's  ▶▶' : '◀◀  ' + SEEK + 's', cmd === 'fwd' ? 'R' : 'L', false);
       }
-    }
-    const below = shouldRelayOuter(outer, fs || inFullscreen);
-    const frames = queryAllDeep('iframe');
-    for (let i = 0; i < frames.length; i++) {
-      try { frames[i].contentWindow.postMessage({ imMedia: cmd, imOuter: !!below }, '*'); } catch (e) {}
     }
   }
   window.__imMedia = mediaCommand;
