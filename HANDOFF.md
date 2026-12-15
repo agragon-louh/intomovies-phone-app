@@ -37,7 +37,7 @@ WebView. The website is the owner's brother's; this repo never changes it.
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
   - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
-- **Ready for device testing (built on `main` & published as `v1.2`):** `app-release.apk` (`401,825` bytes).
+- **Ready for device testing (built on `main` & published as `v1.2`):** `app-release.apk` (`402,269` bytes).
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,
