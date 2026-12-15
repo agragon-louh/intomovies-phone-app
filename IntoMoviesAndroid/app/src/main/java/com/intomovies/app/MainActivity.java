@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private final FallbackAutoplay fallbackAutoplay = new FallbackAutoplay(ui::postDelayed);
     private static final int REQ_VOICE = 701;
     private boolean docStartScripts;
+    private boolean shownLegacyPlayerTip;
     private boolean hasVoice;
     private String playerJs;
     private String searchJs;
@@ -339,6 +340,9 @@ public class MainActivity extends Activity {
                 if (isTv && !docStartScripts) {
                     tvCursor.show();
                     toastMode("Use the arrows to move the pointer and OK to tap the video controls.");
+                } else if (!docStartScripts && !shownLegacyPlayerTip) {
+                    shownLegacyPlayerTip = true;
+                    toastMode(getString(R.string.legacy_player_tip));
                 }
                 updatePipParams();
                 setSystemBarsHidden(true);

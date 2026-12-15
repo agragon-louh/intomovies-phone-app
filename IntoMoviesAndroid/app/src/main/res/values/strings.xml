@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="legacy_player_tip">Use the video controls to seek. Your WebView may not support gestures in embedded players.</string>
+
     <string name="offline_retry">Try again</string>
     <string name="offline_loading">Loading…</string>
     <string name="offline_network_title">No internet connection</string>
