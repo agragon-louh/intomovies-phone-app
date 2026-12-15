@@ -1,6 +1,6 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.1",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.1/IntoMovies.apk",
-  "notes": "Restores adaptive launcher icon and fixes in-app updater session install."
+  "versionCode": 5,
+  "versionName": "1.2.2",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.2/IntoMovies.apk",
+  "notes": "Improved TV playback and subtitles, voice search, phone and tablet gestures, and recovery after a reconnect."
 }
