@@ -1,5 +1,6 @@
 package com.intomovies.app;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -7,6 +8,17 @@ import android.view.MotionEvent;
 import org.junit.Test;
 
 public class LockPressTest {
+    @Test public void videoTapHidesVisibleLockImmediatelyAndASeekDoesNotBringItBack() {
+        assertEquals(FullscreenTouchUi.LockTap.SHOW_AFTER_DELAY, FullscreenTouchUi.lockTap(false, false, 900));
+        assertEquals(FullscreenTouchUi.LockTap.HIDE, FullscreenTouchUi.lockTap(false, true, 650));
+        assertEquals(FullscreenTouchUi.LockTap.IGNORE, FullscreenTouchUi.lockTap(false, false, 220));
+        assertEquals(FullscreenTouchUi.LockTap.SHOW_AFTER_DELAY, FullscreenTouchUi.lockTap(false, false, 800));
+    }
+
+    @Test public void tappingTheLockItselfStillReachesTheButton() {
+        assertEquals(FullscreenTouchUi.LockTap.IGNORE, FullscreenTouchUi.lockTap(true, true, 900));
+    }
+
     private boolean active(boolean started, int action, float x, float y) {
         return FullscreenTouchUi.continuesLockPress(started, action, x, y, 52, 52, 8);
     }

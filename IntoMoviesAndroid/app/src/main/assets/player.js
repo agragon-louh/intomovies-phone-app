@@ -277,11 +277,12 @@
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
   hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
+  const cineSrc = host === 'cinesrc.st' || host.endsWith('.cinesrc.st');
   if (host === 'intomovies.vercel.app') {
     hideCss.textContent +=
       '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}' +
       'html.im-fs .server-bar{display:none!important}';
-    if (!TV && window === window.top) {
+    if (window === window.top) {
       // The site's TV handler exits fullscreen if its own toggle didn't initiate it.
       // Only shield entry from the embedded player. The player still receives its
       // own events, and normal exits (including Android Back) reach the page.
@@ -305,7 +306,7 @@
       'html.im-playing .emb-bar,html.im-playing .emb-badge{display:none!important}';
   }
   // Cinesrc subtitle fixes + pin TV subtitles to very bottom-center across players.
-  if (host === 'cinesrc.st' || host.endsWith('.cinesrc.st')) {
+  if (cineSrc) {
     if (TV) {
       try { resetCinesrcSubPrefs(localStorage); } catch (e) {}
     }
@@ -317,6 +318,7 @@
     } catch (e) {}
     if (TV) {
       hideCss.textContent +=
+        '.im-cine-cc .notflix-settings-menu{opacity:0!important;pointer-events:none!important}' +
         ':root{--subtitle-lift:0px!important}' +
         '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
         ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}' +
@@ -639,10 +641,14 @@
     // at any depth, without navigating back through each settings panel.
     setTimeout(() => {
       if (!button.isConnected || button.closest('[inert], [aria-hidden="true"], [data-closed]')) return;
-      menu.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
-      }));
+      dismissSettings(menu);
     }, 0);
+  }
+
+  function dismissSettings(menu) {
+    menu.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', code: 'Escape', bubbles: true, cancelable: true
+    }));
   }
 
   if (!TV && host !== 'intomovies.vercel.app') {
@@ -800,7 +806,52 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
   }
 
+  // JW can leave the media element empty until its own Play action and
+  // render captions separately. Never use its default (possibly hidden) player.
+  function jwFor(v) {
+    if (typeof window.jwplayer !== 'function') return null;
+    const box = v.closest('.jwplayer');
+    if (!box || !box.id) return null;
+    try {
+      const api = window.jwplayer(box.id);
+      return api.getContainer() === box ? api : null;
+    } catch (e) { return null; }
+  }
+
+  function playVideo(v) {
+    const jw = jwFor(v);
+    if (jw && typeof jw.play === 'function') {
+      try { jw.play(true); return; } catch (e) {}
+    }
+    v.play().catch(() => {});
+  }
+
+  const jwCatalogues = new WeakMap();
+  function jwTracks(v) {
+    const api = jwFor(v);
+    if (!api || typeof api.setCurrentCaptions !== 'function') return null;
+    try {
+      const list = api.getCaptionsList();
+      if (!Array.isArray(list) || list.length < 2 || list[0].id !== 'off') return null;
+      const selected = api.getCurrentCaptions();
+      // Keep row identities between reads so focus survives a redraw. A
+      // changed catalogue must be shown before OK can choose a replacement.
+      const key = JSON.stringify(list.map(t => [t.id, t.label, t.language]));
+      let cached = jwCatalogues.get(v);
+      if (!cached || cached.key !== key || cached.api !== api) {
+        const tracks = list.slice(1).map(t => ({label:t.label, language:t.language}));
+        tracks.select = index => api.setCurrentCaptions(index);
+        cached = { key, api, tracks };
+        jwCatalogues.set(v, cached);
+      }
+      cached.tracks.forEach((t,i) => { t.mode = i + 1 === selected ? 'showing' : 'disabled'; });
+      return cached.tracks;
+    } catch (e) { return null; }
+  }
+
   function getTracks(v) {
+    const jw = v && jwTracks(v);
+    if (jw) return jw;
     if (!v || !v.textTracks) return [];
     const out = [];
     for (let i = 0; i < v.textTracks.length; i++) {
@@ -835,12 +886,141 @@
   }
 
   function applyTrackChoice(v, tracks, idx, custom) {
+    if (tracks.select) {
+      try { tracks.select(idx); } catch (e) {}
+      return;
+    }
     const onMode = preferredTrackMode(tracks, v._imTrackMode, custom);
     v._imTrackMode = onMode;
     for (let i = 0; i < tracks.length; i++) {
       try { tracks[i].mode = (idx > 0 && i === idx - 1) ? onMode : 'disabled'; } catch (e) {}
     }
     try { v.textTracks.dispatchEvent(new Event('change')); } catch (e) {}
+  }
+
+  // CineSrc mounts just the chosen track on the video. Mirror its actual menu
+  // in the TV picker so the provider still fetches and remembers each choice.
+  let cinePicker = null;
+  function cineTrigger(v) {
+    const controller = cineSrc && v.closest('media-controller');
+    return controller && controller.querySelector('button[aria-label="Subtitle settings"]');
+  }
+
+  function cineMenu(picker) {
+    return picker.root.querySelector('.notflix-settings-menu:not([data-closed])');
+  }
+
+  function closeCinePicker() {
+    const picker = cinePicker;
+    if (!picker) return;
+    cinePicker = null;
+    const menu = cineMenu(picker);
+    if (menu) dismissSettings(menu);
+    picker.root.classList.remove('im-cine-cc');
+    osdState.ccOpen = false;
+  }
+
+  function openCinePicker(v, trigger) {
+    const root = fullscreenTarget() || v.closest('media-controller');
+    const picker = cinePicker = { v, root, rows: [], busy: true };
+    root.classList.add('im-cine-cc');
+    osdState.ccOpen = true;
+    osdState.ccIndex = 0;
+    trigger.click();
+    // React commits the panel after the click. Keep the normal TextTrack
+    // picker as a fallback if this version of the provider has different UI.
+    const deadline = performance.now() + 500;
+    setTimeout(function opened() {
+      if (picker !== cinePicker) {
+        // Back or fullscreen exit can precede the provider's first render.
+        // Don't leave its dropdown behind or close a newly opened picker.
+        if (!cinePicker) {
+          const lateMenu = cineMenu(picker);
+          if (lateMenu) dismissSettings(lateMenu);
+        }
+        return;
+      }
+      if (!refreshCineRows(picker)) {
+        if (performance.now() < deadline) { setTimeout(opened, 40); return; }
+        closeCinePicker();
+        const tracks = getTracks(v);
+        osdState.ccOpen = tracks.length > 0;
+        osdState.ccIndex = activeTrackIndex(tracks, usesCustomCaptions(v, tracks));
+        focusedCcTrack = trackFocus(tracks[osdState.ccIndex - 1]);
+      }
+      picker.busy = false;
+      renderOsd(v);
+    }, 0);
+  }
+
+  function refreshCineRows(picker) {
+    const menu = cineMenu(picker);
+    if (!menu) return false;
+    const lists = menu.querySelectorAll('.notflix-settings-body [data-lenis-prevent]');
+    const list = Array.from(lists).find(el => !el.closest('[inert], [aria-hidden="true"]'));
+    if (!list) return false;
+    const languages = !!list.parentElement.querySelector('input[type="file"]');
+    const buttons = list.querySelectorAll(languages ? ':scope > button' :
+      ':scope > div > button[aria-pressed]:not([aria-label])');
+    const rows = Array.from(buttons, button => {
+      const spans = Array.from(button.querySelectorAll('span'), s => s.textContent.trim()).filter(Boolean);
+      if (languages && spans.length > 1 && /^\d+$/.test(spans[spans.length - 1])) spans.pop();
+      const label = languages ? spans[spans.length - 1] : spans.join(' · ');
+      const selected = languages ? !!button.querySelector('.lucide-check') :
+        button.getAttribute('aria-pressed') === 'true';
+      return { button, label: label || button.textContent.trim(), selected };
+    });
+    if (!rows.length || (languages && rows[0].label !== 'Off')) return false;
+    const old = picker.rows[osdState.ccIndex];
+    const kept = old ? rows.findIndex(r => r.button === old.button && r.label === old.label) : -1;
+    picker.rows = rows;
+    picker.languages = languages;
+    picker.active = rows.findIndex(r => r.selected);
+    osdState.ccIndex = kept >= 0 ? kept : Math.max(0, picker.active);
+    return true;
+  }
+
+  function cinePickerKey(key, picker) {
+    if (key.startsWith('media_')) {
+      closeCinePicker();
+      return false;
+    }
+    const back = key === 'back' || key === 'left' || key === 'right';
+    if (back && (picker.busy || picker.languages)) {
+      closeCinePicker();
+      return true;
+    }
+    if (picker.busy) return true;
+    const old = picker.rows[osdState.ccIndex];
+    if (!refreshCineRows(picker)) { closeCinePicker(); return true; }
+    const row = picker.rows[osdState.ccIndex];
+    if (key === 'down') osdState.ccIndex = Math.min(picker.rows.length - 1, osdState.ccIndex + 1);
+    if (key === 'up') osdState.ccIndex = Math.max(0, osdState.ccIndex - 1);
+    if (!back && key !== 'ok') return true;
+    // Never apply a new item that moved into the focused row between renders.
+    if (!back && (old.button !== row.button || old.label !== row.label)) return true;
+    const button = back ? cineMenu(picker).querySelector('[data-settings-back]') : row.button;
+    if (!button) { closeCinePicker(); return true; }
+    const wasLanguages = picker.languages;
+    if (!back && wasLanguages) picker.group = row.label;
+    picker.busy = true;
+    button.click();
+    setTimeout(() => {
+      if (cinePicker !== picker) return;
+      picker.busy = false;
+      // A language with several releases navigates into a track list.
+      const navigated = refreshCineRows(picker) && picker.languages !== wasLanguages;
+      if (back && navigated) {
+        const index = picker.rows.findIndex(r => r.label === picker.group);
+        if (index >= 0) osdState.ccIndex = index;
+      }
+      if (!navigated) {
+        closeCinePicker();
+        if (!back) osdState.visible = false;
+      }
+      renderOsd(picker.v);
+    }, 0);
+    return true;
   }
 
   function ensureOsd() {
@@ -1037,11 +1217,14 @@
 
   // Moving the highlight should only restyle two rows, even on players with dozens of tracks.
   function renderCcList(tracks, activeCc) {
-    if (!osdState.ccOpen || !tracks.length) {
+    if (!osdState.ccOpen || (!cinePicker && !tracks.length)) {
       osdCcPanel.style.display = 'none';
       return null;
     }
-    const opts = ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
+    const opts = cinePicker ? cinePicker.rows.map(row => row.label) :
+      ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
+    if (cinePicker) activeCc = cinePicker.active;
+    if (!opts.length) opts.push('Loading subtitles…');
     const key = activeCc + '|' + opts.join('\0');
     if (key !== lastCcRenderKey) {
       lastCcRenderKey = key;
@@ -1073,6 +1256,8 @@
 
   function renderOsd(v, fromTick) {
     if (!TV) return;
+    if (cinePicker && (!osdState.visible || cinePicker.v !== v ||
+        (fromTick && !cinePicker.busy && !refreshCineRows(cinePicker)))) closeCinePicker();
     ensureOsd();
     if (!osdState.visible || !v) {
       focusedCcTrack = null;
@@ -1112,11 +1297,12 @@
 
     const tracks = getTracks(v);
     const custom = usesCustomCaptions(v, tracks);
-    refreshTrackFocus(tracks, custom);
+    if (!cinePicker) refreshTrackFocus(tracks, custom);
     const activeCc = activeTrackIndex(tracks, custom);
+    const canChooseCc = tracks.length > 0 || !!cineTrigger(v);
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
-      : (tracks.length > 0 ? 'CC: Off' : 'CC unavailable');
+      : (canChooseCc ? 'CC: Off' : 'CC unavailable');
     const rate = v.playbackRate || 1;
     const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
 
@@ -1128,7 +1314,7 @@
       b.style.color = sel ? '#111111' : '#ffffff';
       b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
       b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
-      if (i === 3 && tracks.length === 0 && !sel) b.style.opacity = '0.65';
+      if (i === 3 && !canChooseCc && !sel) b.style.opacity = '0.65';
       else b.style.opacity = '1';
     }
 
@@ -1186,6 +1372,24 @@
       }
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
+      if (cinePicker && cinePicker.v !== v) {
+        closeCinePicker();
+        renderOsd(v);
+        return;
+      }
+      if (cinePicker && cinePickerKey(key, cinePicker)) {
+        renderOsd(v);
+        return;
+      }
+      if (key === 'ok' && osdState.visible && !osdState.ccOpen &&
+          osdState.row === 'buttons' && osdState.index === 3) {
+        const trigger = cineTrigger(v);
+        if (trigger) {
+          openCinePicker(v, trigger);
+          renderOsd(v);
+          return;
+        }
+      }
       const tracks = getTracks(v);
       const custom = usesCustomCaptions(v, tracks);
       const lostTrack = refreshTrackFocus(tracks, custom);
@@ -1214,9 +1418,9 @@
       }
       focusedCcTrack = osdState.ccOpen ? trackFocus(tracks[osdState.ccIndex - 1]) : null;
       if (step.action === 'toggle') {
-        if (v.paused) v.play().catch(() => {}); else v.pause();
+        if (v.paused) playVideo(v); else v.pause();
       } else if (step.action === 'play') {
-        v.play().catch(() => {});
+        playVideo(v);
       } else if (step.action === 'pause') {
         v.pause();
       } else if (step.action === 'fwd15' || step.action === 'back15') {
@@ -1346,8 +1550,8 @@
     if (v.tagName === 'IFRAME') {
       try { v.contentWindow.postMessage({ imMedia: cmd, imOuter: active }, '*'); } catch (e) {}
     } else if (active) {
-      if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
-      else if (cmd === 'play') v.play().catch(() => {});
+      if (cmd === 'toggle') { if (v.paused) playVideo(v); else v.pause(); }
+      else if (cmd === 'play') playVideo(v);
       else if (cmd === 'pauseActive') v.pause();
       else if (cmd === 'fwd' || cmd === 'back') {
         const dur = isFinite(v.duration) ? v.duration : Infinity;

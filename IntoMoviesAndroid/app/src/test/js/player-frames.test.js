@@ -90,7 +90,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   return {nodes, document, window, video, advance};
 }
 
-test('phone player entry survives the watch page TV handler, while real exits still propagate', () => {
+test('embedded phone and TV fullscreen survive the watch page handler, while exits and site toggles propagate', () => {
   const site = 'intomovies.vercel.app';
   const frame = el('iframe', {closest: s => s === '.player' ? {} : null});
   function reachesPage(env, target, webkit = false) {
@@ -102,16 +102,17 @@ test('phone player entry survives the watch page TV handler, while real exits st
     env.document[key] = null;
     return propagated;
   }
-  const phone = make(false, null, false, site);
-  for (const webkit of [false, true]) {
-    assert.equal(reachesPage(phone, frame, webkit), false);
-    assert.equal(reachesPage(phone, null, webkit), true);
+  for (const tv of [false, true]) {
+    const main = make(tv, null, false, site);
+    for (const webkit of [false, true]) {
+      assert.equal(reachesPage(main, frame, webkit), false);
+      assert.equal(reachesPage(main, null, webkit), true);
+    }
+    assert.equal(reachesPage(main, el('iframe')), true);
+    assert.equal(reachesPage(main, el('section')), true);
+    assert.equal(reachesPage(make(tv, main.window, false, site), frame), true);
+    assert.equal(reachesPage(make(tv, main.window), frame), true);
   }
-  assert.equal(reachesPage(phone, el('iframe')), true);
-  assert.equal(reachesPage(phone, el('section')), true);
-  assert.equal(reachesPage(make(true, null, false, site), frame), true);
-  assert.equal(reachesPage(make(false, phone.window, false, site), frame), true);
-  assert.equal(reachesPage(make(false, phone.window), frame), true);
 });
 
 test('CineSrc closes only after a phone viewer picks a track, a single language or Off', () => {
@@ -321,6 +322,113 @@ test('phone double tap seeks the film even with a larger hidden video', () => {
   m.document.fullscreenElement = v;
   doubleTap(m, v);
   assert.deepEqual({film:v.currentTime,preview:preview.currentTime},{film:75,preview:60});
+});
+
+test('TV starts an idle JW player and uses its sidecar captions without a native track', () => {
+  const m = make(), box = el('div', {id:'film'}), v = box.appendChild(m.video());
+  m.document.fullscreenElement = box;
+  m.nodes.push(v);
+  v.closest = s => s === '.jwplayer' ? box : null;
+  v.textTracks = [];
+  let started = 0, current = 0;
+  const api = {
+    getContainer:() => box,
+    play(){ started++; v.paused = false; },
+    getCaptionsList:() => [{id:'off',label:'Off'},{id:'fr.vtt',label:'French'}],
+    getCurrentCaptions:() => current,
+    setCurrentCaptions(i){ current = i; }
+  };
+  m.window.jwplayer = id => id === box.id ? api : null;
+  const press = (...keys) => keys.forEach(k => m.window.__imTvKey(k));
+  press('media_play','right','right','ok','down','ok');
+  assert.deepEqual([started,current,v.textTracks.length],[1,1,0]);
+  press('ok','right','right','ok','up','ok');
+  assert.equal(current,0);
+  api.getContainer = () => el('div'); // Another mounted player must not receive Play.
+  v.paused = true;
+  press('media_play');
+  assert.deepEqual([started,v.paused],[1,false]);
+});
+
+function cineTv(late = false) {
+  const m = make(true, null, false, 'cinesrc.st');
+  const controller = el('media-controller'), v = controller.appendChild(m.video());
+  m.nodes.push(v);
+  m.document.fullscreenElement = controller;
+  v.closest = selector => selector === 'media-controller' ? controller : null;
+  v.textTracks = [{label:'English', kind:'captions', mode:'showing'}];
+  let open = false, group = false;
+  const selected = () => v.textTracks[0]?.label || 'Off';
+  const choice = label => el('button', {
+    textContent:label, querySelectorAll:() => [{textContent:label}],
+    querySelector:s => s === '.lucide-check' && selected() === label ? {} : null,
+    click() {
+      if (label === 'French') group = true;
+      else v.textTracks = label === 'Off' ? [] : [{label,kind:'captions',mode:'showing'}];
+    }
+  });
+  const languages = ['Off','English','Spanish','French'].map(choice);
+  const variants = ['French A','French B'].map(choice);
+  const list = el('div', {
+    parentElement:{querySelector:() => group ? null : {}},
+    querySelectorAll:() => group ? variants : languages
+  });
+  const menu = el('div', {
+    querySelectorAll:() => [list],
+    querySelector:() => ({click(){ group = false; }}),
+    dispatchEvent(e) { if (e.key === 'Escape') open = group = false; }
+  });
+  controller.querySelector = s => s.includes('Subtitle settings') ?
+    {click(){open = true;}} : open && !late && s.includes('notflix-settings-menu') ? menu : null;
+  m.window.__imFs(true);
+  const press = (...keys) => { keys.forEach(k => m.window.__imTvKey(k)); m.advance(10); };
+  const cc = () => press('ok','right','right','ok');
+  return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group,
+    mount(){ late = false; }};
+}
+
+test('Back during CineSrc menu startup also dismisses the late provider dropdown', () => {
+  const {m, mount, open} = cineTv(true);
+  for (const key of ['ok','right','right','ok','back']) m.window.__imTvKey(key);
+  mount();
+  m.advance(10);
+  assert.equal(open(), false);
+});
+
+test('TV picks CineSrc languages beyond the mounted track, including variants and re-enabling after Off', () => {
+  const {m, v, press, cc, selected, open, group} = cineTv();
+  cc();
+  press('down','down','ok');
+  assert.equal(group(), true);
+  press('back');
+  assert.deepEqual([open(),group(),selected()], [true,false,'English']);
+  press('ok');
+  press('down','ok');
+  assert.deepEqual([selected(),open(),v.paused,m.window.__imTvOsdBack()], ['French B',false,true,false]);
+  cc();
+  press('up','up','up','ok');
+  assert.deepEqual([selected(),open()], ['Off',false]);
+  cc();
+  press('down','down','ok');
+  assert.deepEqual([selected(),open()], ['Spanish',false]);
+});
+
+test('TV never applies a replaced CineSrc option and cleans up on cancel, transport and exit', () => {
+  const {m, cc, press, open, selected, languages, choice} = cineTv();
+  cc();
+  press('down');
+  languages[2] = choice('Italian');
+  press('ok');
+  assert.deepEqual([open(),selected()], [true,'English']);
+  press('back');
+  assert.deepEqual([open(),selected()], [false,'English']);
+  press('ok');
+  press('media_pause');
+  assert.equal(open(),false);
+  press('right','right','ok');
+  assert.equal(open(),true);
+  m.window.__imFs(false);
+  assert.equal(open(),false);
 });
 
 test('TV subtitle selection, Back, Off and transport keys', () => {
