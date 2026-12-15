@@ -15,6 +15,7 @@ function el(tag, extra = {}) {
     getAttribute: () => null, setAttribute() {}, checkVisibility: () => true,
     closest: () => null, querySelector: () => null,
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); },
     addEventListener(k, fn) { handlers[k] = fn; },
     emit(k, event) { handlers[k]?.(event); },
     getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
@@ -34,10 +35,19 @@ function make(tv = true, parent, phoneSearch = false) {
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   window.top = window.parent = parent || window;
   if (phoneSearch) {
+    document.createElement = tag => {
+      const node = el(tag);
+      node.focus = () => {
+        document.activeElement?.emit('blur');
+        document.activeElement = node;
+        node.emit('focus');
+      };
+      return node;
+    };
     window.visualViewport = el('viewport',{width:720,height:100});
     window.__imSearch = {cancel(){}, schedule(text, guesses, render){ render([{title:text}]); }};
     const box = el('div', {isConnected:true, getBoundingClientRect:()=>({left:20,bottom:65,width:300})});
-    const input = el('input',{dataset:{},value:'Matrix',isConnected:true});
+    const input = Object.assign(document.createElement('input'),{dataset:{},value:'Matrix',isConnected:true});
     box.querySelector = () => input;
     document.activeElement = input;
     document.querySelector = s => s === '.header-tools' ? {querySelector:()=>box} : null;
@@ -94,6 +104,26 @@ test('phone suggestions survive a cramped viewport but never reopen after dismis
   window.emit('scroll');
   resize(360);
   assert.equal(open(), false);
+});
+
+test('phone keyboard focus can move into suggestions and out without a stale blur closing the list', () => {
+  const {document,window,advance} = make(false, null, true);
+  window.visualViewport.height = 360;
+  const input = document.activeElement;
+  input.emit('input', {});
+  const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+  const row = list.children[0];
+  row.focus();
+  advance(150);
+  assert.equal(list.classList.contains('open'), true);
+  input.focus();
+  input.emit('keydown', {key:'ArrowDown',preventDefault(){}});
+  advance(150);
+  assert.equal(document.activeElement, row);
+  assert.equal(list.classList.contains('open'), true);
+  document.createElement('button').focus();
+  advance(150);
+  assert.equal(list.classList.contains('open'), false);
 });
 
 function doubleTap(m, v) {

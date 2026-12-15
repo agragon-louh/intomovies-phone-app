@@ -1353,7 +1353,7 @@
       '.im-phone-suggest-item{display:flex;align-items:center;justify-content:space-between;gap:12px;' +
       'width:100%;min-height:46px;padding:11px 14px;border:none;border-radius:10px;background:transparent;' +
       'color:#f5f5f7;font:500 14px system-ui,-apple-system,sans-serif;text-align:left;cursor:pointer}' +
-      '.im-phone-suggest-item:active{background:rgba(255,255,255,0.14)}' +
+      '.im-phone-suggest-item:active,.im-phone-suggest-item:focus{background:rgba(255,255,255,0.14)}' +
       '.im-phone-suggest-title{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;' +
       '-webkit-box-orient:vertical;overflow-wrap:anywhere}' +
       '.im-phone-suggest-meta{flex-shrink:0;font-size:12px;color:rgba(245,245,247,0.62)}';
@@ -1402,7 +1402,7 @@
       return true;
     }
 
-    function showPhoneSuggest(items, input, searchBox) {
+    function showPhoneSuggest(items, input, searchBox, onBlur) {
       if (!suggestDrop) {
         suggestDrop = document.createElement('div');
         suggestDrop.className = 'im-phone-suggest';
@@ -1437,6 +1437,18 @@
           if (window.__imSearch) window.__imSearch.cancel();
         });
         row.addEventListener('mousedown', (e) => e.preventDefault());
+        row.addEventListener('blur', onBlur);
+        row.addEventListener('keydown', e => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (row.nextElementSibling) row.nextElementSibling.focus();
+          } else if (e.key === 'ArrowUp' || e.key === 'Escape') {
+            e.preventDefault();
+            if (e.key === 'ArrowUp' && row.previousElementSibling) row.previousElementSibling.focus();
+            else input.focus();
+            if (e.key === 'Escape') hidePhoneSuggest();
+          }
+        });
         row.addEventListener('click', () => {
           if (!input.isConnected) return;
           commitPhoneSearch(input, it.title);
@@ -1477,7 +1489,7 @@
         if (!window.__imSearch || document.activeElement !== input) return;
         window.__imSearch.schedule(input.value, alternatives, items => {
           if (document.activeElement === input && input.isConnected) {
-            showPhoneSuggest(items, input, searchBox);
+            showPhoneSuggest(items, input, searchBox, onBlur);
           }
         });
       };
@@ -1517,7 +1529,11 @@
       };
       input.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
-        if (e.key === 'Escape') {
+        if (e.key === 'ArrowDown' && activeSearchBox === searchBox &&
+            suggestDrop.classList.contains('open') && suggestDrop.children.length) {
+          e.preventDefault();
+          suggestDrop.children[0].focus();
+        } else if (e.key === 'Escape') {
           if (draft) {
             e.preventDefault();
             endDraft(input);
@@ -1530,13 +1546,16 @@
       });
       // Clearing a search field also fires 'search'. Keep an empty draft editable.
       input.addEventListener('search', () => { if (input.value) submit(); });
-      input.addEventListener('blur', () => {
+      // The buttons live under body, but focus inside the list is still editing.
+      function onBlur() {
         setTimeout(() => {
           if (!input.isConnected || document.activeElement === input) return;
+          if (activeSearchBox === searchBox && suggestDrop.contains(document.activeElement)) return;
           if (!draft && searchBox.classList.contains('im-drafting')) return;
           submit();
         }, 120);
-      });
+      }
+      input.addEventListener('blur', onBlur);
     }
 
     function ensurePhoneSearchUi() {
