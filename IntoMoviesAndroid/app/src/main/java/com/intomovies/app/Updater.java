@@ -388,10 +388,6 @@ final class Updater {
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                         PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(app.getPackageName());   // only this app can be installed
-                params.setAppLabel("IntoMovies");
-                android.graphics.Bitmap icon = android.graphics.BitmapFactory.decodeResource(
-                        app.getResources(), R.mipmap.ic_launcher_foreground);
-                if (icon != null) params.setAppIcon(icon);
                 if (Build.VERSION.SDK_INT >= 31) {
                     // The user tapped Update, so skip Android's second prompt where it allows
                     // (it does once IntoMovies installed itself before); otherwise it still asks.
