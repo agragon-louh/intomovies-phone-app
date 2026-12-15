@@ -806,7 +806,52 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
   }
 
+  // JW can leave the media element empty until its own Play action and
+  // render captions separately. Never use its default (possibly hidden) player.
+  function jwFor(v) {
+    if (typeof window.jwplayer !== 'function') return null;
+    const box = v.closest('.jwplayer');
+    if (!box || !box.id) return null;
+    try {
+      const api = window.jwplayer(box.id);
+      return api.getContainer() === box ? api : null;
+    } catch (e) { return null; }
+  }
+
+  function playVideo(v) {
+    const jw = jwFor(v);
+    if (jw && typeof jw.play === 'function') {
+      try { jw.play(true); return; } catch (e) {}
+    }
+    v.play().catch(() => {});
+  }
+
+  const jwCatalogues = new WeakMap();
+  function jwTracks(v) {
+    const api = jwFor(v);
+    if (!api || typeof api.setCurrentCaptions !== 'function') return null;
+    try {
+      const list = api.getCaptionsList();
+      if (!Array.isArray(list) || list.length < 2 || list[0].id !== 'off') return null;
+      const selected = api.getCurrentCaptions();
+      // Keep row identities between reads so focus survives a redraw. A
+      // changed catalogue must be shown before OK can choose a replacement.
+      const key = JSON.stringify(list.map(t => [t.id, t.label, t.language]));
+      let cached = jwCatalogues.get(v);
+      if (!cached || cached.key !== key || cached.api !== api) {
+        const tracks = list.slice(1).map(t => ({label:t.label, language:t.language}));
+        tracks.select = index => api.setCurrentCaptions(index);
+        cached = { key, api, tracks };
+        jwCatalogues.set(v, cached);
+      }
+      cached.tracks.forEach((t,i) => { t.mode = i + 1 === selected ? 'showing' : 'disabled'; });
+      return cached.tracks;
+    } catch (e) { return null; }
+  }
+
   function getTracks(v) {
+    const jw = v && jwTracks(v);
+    if (jw) return jw;
     if (!v || !v.textTracks) return [];
     const out = [];
     for (let i = 0; i < v.textTracks.length; i++) {
@@ -841,6 +886,10 @@
   }
 
   function applyTrackChoice(v, tracks, idx, custom) {
+    if (tracks.select) {
+      try { tracks.select(idx); } catch (e) {}
+      return;
+    }
     const onMode = preferredTrackMode(tracks, v._imTrackMode, custom);
     v._imTrackMode = onMode;
     for (let i = 0; i < tracks.length; i++) {
@@ -882,7 +931,15 @@
     // picker as a fallback if this version of the provider has different UI.
     const deadline = performance.now() + 500;
     setTimeout(function opened() {
-      if (picker !== cinePicker) return;
+      if (picker !== cinePicker) {
+        // Back or fullscreen exit can precede the provider's first render.
+        // Don't leave its dropdown behind or close a newly opened picker.
+        if (!cinePicker) {
+          const lateMenu = cineMenu(picker);
+          if (lateMenu) dismissSettings(lateMenu);
+        }
+        return;
+      }
       if (!refreshCineRows(picker)) {
         if (performance.now() < deadline) { setTimeout(opened, 40); return; }
         closeCinePicker();
@@ -1361,9 +1418,9 @@
       }
       focusedCcTrack = osdState.ccOpen ? trackFocus(tracks[osdState.ccIndex - 1]) : null;
       if (step.action === 'toggle') {
-        if (v.paused) v.play().catch(() => {}); else v.pause();
+        if (v.paused) playVideo(v); else v.pause();
       } else if (step.action === 'play') {
-        v.play().catch(() => {});
+        playVideo(v);
       } else if (step.action === 'pause') {
         v.pause();
       } else if (step.action === 'fwd15' || step.action === 'back15') {
@@ -1493,8 +1550,8 @@
     if (v.tagName === 'IFRAME') {
       try { v.contentWindow.postMessage({ imMedia: cmd, imOuter: active }, '*'); } catch (e) {}
     } else if (active) {
-      if (cmd === 'toggle') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
-      else if (cmd === 'play') v.play().catch(() => {});
+      if (cmd === 'toggle') { if (v.paused) playVideo(v); else v.pause(); }
+      else if (cmd === 'play') playVideo(v);
       else if (cmd === 'pauseActive') v.pause();
       else if (cmd === 'fwd' || cmd === 'back') {
         const dur = isFinite(v.duration) ? v.duration : Infinity;

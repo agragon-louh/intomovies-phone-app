@@ -324,7 +324,33 @@ test('phone double tap seeks the film even with a larger hidden video', () => {
   assert.deepEqual({film:v.currentTime,preview:preview.currentTime},{film:75,preview:60});
 });
 
-function cineTv() {
+test('TV starts an idle JW player and uses its sidecar captions without a native track', () => {
+  const m = make(), box = el('div', {id:'film'}), v = box.appendChild(m.video());
+  m.document.fullscreenElement = box;
+  m.nodes.push(v);
+  v.closest = s => s === '.jwplayer' ? box : null;
+  v.textTracks = [];
+  let started = 0, current = 0;
+  const api = {
+    getContainer:() => box,
+    play(){ started++; v.paused = false; },
+    getCaptionsList:() => [{id:'off',label:'Off'},{id:'fr.vtt',label:'French'}],
+    getCurrentCaptions:() => current,
+    setCurrentCaptions(i){ current = i; }
+  };
+  m.window.jwplayer = id => id === box.id ? api : null;
+  const press = (...keys) => keys.forEach(k => m.window.__imTvKey(k));
+  press('media_play','right','right','ok','down','ok');
+  assert.deepEqual([started,current,v.textTracks.length],[1,1,0]);
+  press('ok','right','right','ok','up','ok');
+  assert.equal(current,0);
+  api.getContainer = () => el('div'); // Another mounted player must not receive Play.
+  v.paused = true;
+  press('media_play');
+  assert.deepEqual([started,v.paused],[1,false]);
+});
+
+function cineTv(late = false) {
   const m = make(true, null, false, 'cinesrc.st');
   const controller = el('media-controller'), v = controller.appendChild(m.video());
   m.nodes.push(v);
@@ -353,12 +379,21 @@ function cineTv() {
     dispatchEvent(e) { if (e.key === 'Escape') open = group = false; }
   });
   controller.querySelector = s => s.includes('Subtitle settings') ?
-    {click(){open = true;}} : open && s.includes('notflix-settings-menu') ? menu : null;
+    {click(){open = true;}} : open && !late && s.includes('notflix-settings-menu') ? menu : null;
   m.window.__imFs(true);
   const press = (...keys) => { keys.forEach(k => m.window.__imTvKey(k)); m.advance(10); };
   const cc = () => press('ok','right','right','ok');
-  return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group};
+  return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group,
+    mount(){ late = false; }};
 }
+
+test('Back during CineSrc menu startup also dismisses the late provider dropdown', () => {
+  const {m, mount, open} = cineTv(true);
+  for (const key of ['ok','right','right','ok','back']) m.window.__imTvKey(key);
+  mount();
+  m.advance(10);
+  assert.equal(open(), false);
+});
 
 test('TV picks CineSrc languages beyond the mounted track, including variants and re-enabling after Off', () => {
   const {m, v, press, cc, selected, open, group} = cineTv();
