@@ -74,9 +74,21 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     }
     t = end;
   }
+  const observers = [], frames = [];
   vm.runInNewContext(src, {
     document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
-    MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
+    MutationObserver:class {
+      constructor(fn) { this.fn = fn; }
+      observe(root, opts) { if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn); }
+      disconnect() {}
+    },
+    requestAnimationFrame(fn) { if (pipReports) frames.push(fn); },
+    MessageChannel:class {
+      constructor() {
+        this.port1 = {close() {this.onmessage = null;}};
+        this.port2 = {postMessage:data=>this.port1.onmessage?.({data}), close(){}};
+      }
+    },
     IntersectionObserver:class {
       constructor(callback) { this.callback = callback; }
       observe(v) { this.callback([{intersectionRatio:v.offscreen ? 0 : 1}]); }
@@ -94,13 +106,18 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     play() { this.paused = false; return Promise.resolve(); },
     pause() { this.paused = true; }
   });
-  return {nodes, document, window, video, advance};
+  function changeStyle(target) {
+    for (const notify of observers) notify([{type:'attributes', attributeName:'style', oldValue:'', target}]);
+    for (const fn of frames.splice(0)) fn();
+  }
+  return {nodes, document, window, video, advance, changeStyle};
 }
 
 function pipFixture(parent) {
   const reports = [];
   const env = make(false, parent, false, 'intomovies.vercel.app', reports);
   const {document, window, nodes} = env;
+  document.querySelector = s => s === '.watch-page .player' ? document : null;
   const styles = new Set();
   document.head.appendChild = style => {
     styles.add(style);
@@ -111,7 +128,7 @@ function pipFixture(parent) {
   function mount(media, watch = true) {
     const attrs = new Set();
     Object.assign(media, {
-      isConnected:true, getRootNode:()=>document,
+      isConnected:true, getRootNode:()=>document, matches:()=>true,
       closest:s => watch && s === '.watch-page .player' ? document : null,
       setAttribute:k=>attrs.add(k), removeAttribute:k=>attrs.delete(k), attrs
     });
@@ -190,7 +207,9 @@ test('TV stall recovery respects progress, pause, exit, source changes and hidde
 
 test('phone inline playback retries a seekable stream once at the same position without skipping a scene', () => {
   for (const offscreen of [false, true]) {
-    const e = make(false, {postMessage(){}});
+    const e = make(false, {postMessage(data, origin, ports) {
+      if (data.imStallCheck) ports[0].postMessage(true);
+    }});
     const v = e.video();
     v.paused = false;
     v.offscreen = offscreen;
@@ -270,6 +289,87 @@ test('page PiP isolates the active frame, restores scroll and clears temporary s
   assert.equal(film.attrs.size, 0);
   assert.equal(styles.size, 0);
   assert.deepEqual(received, ['inline','off']);
+});
+
+test('style changes disarm Home and move inline PiP from a retained player to its replacement', () => {
+  const e = pipFixture();
+  const a = e.mount(e.video()), b = e.mount(e.video());
+  let front = a;
+  for (const v of [a,b]) {
+    v.checkVisibility = () => v === front;
+    v.play();
+  }
+  e.document.emit('playing', {target:a});
+  front = null;
+  e.changeStyle(a);
+  assert.deepEqual(e.reports, ['playing','idle']);
+  front = a;
+  e.changeStyle(a);
+  e.window.__imPip('inline');
+  assert.ok(a.attrs.has('data-im-pip-media'));
+  front = b;
+  e.changeStyle(a);
+  assert.equal(a.attrs.size, 0);
+  assert.ok(b.attrs.has('data-im-pip-media'));
+});
+
+test('a nested pause during a seek and source reset disarm Home after startup', () => {
+  const e = pipFixture();
+  const frame = e.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = make(false, {postMessage:data=>e.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.video();
+  child.nodes.push(v);
+  child.advance(4000);
+  const emit = name => child.document.emit(name, {target:v});
+  v.play(); emit('playing');
+  v.seeking = true; v.pause(); emit('pause');
+  v.seeking = false; emit('seeked');
+  v.play(); emit('playing'); emit('seeked');
+  v.pause(); emit('emptied');
+  assert.deepEqual(e.reports, ['playing','idle','playing','idle']);
+});
+
+test('custom view transitions inside PiP update the layout without losing captions or scroll', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  v.play();
+  e.window.__imFs(true);
+  e.window.__imPip('fullscreen');
+  e.window.__imFs(false);
+  assert.ok(v.attrs.has('data-im-pip-media'));
+  e.window.scrollY = 0;
+  e.window.__imFs(true);
+  assert.equal(v.attrs.size, 0);
+  assert.match([...e.styles][0].textContent, /video::cue/);
+  e.window.__imPip('off');
+  assert.equal(e.window.scrollY, 145);
+  assert.equal(e.styles.size, 0);
+});
+
+test('each ancestor must approve the stalled player before the seek and again before the warning', () => {
+  for (const tv of [false,true]) for (const switchAt of [0,1,2]) {
+    const outer = make(tv);
+    outer.window.__imFs(true);
+    function embed(parent) {
+      const frame = el('iframe', {contentWindow:{postMessage(){}}});
+      parent.nodes.push(frame);
+      return make(tv, {postMessage(data, origin, ports) {
+        if (data.imStallCheck) parent.window.emit('message', {data,ports,source:frame.contentWindow});
+      }});
+    }
+    const leaf = embed(embed(outer));
+    const v = leaf.video();
+    leaf.nodes.push(v);
+    v.play();
+    v.buffered = {length:1, start:()=>60.2, end:()=>80};
+    const cover = () => outer.nodes.unshift(el('iframe', {contentWindow:{}}));
+    leaf.document.emit('waiting', {target:v});
+    if (switchAt === 0) cover();
+    leaf.advance(13000);
+    assert.equal(v.currentTime > 60, switchAt !== 0);
+    if (switchAt === 1) cover();
+    leaf.advance(10000);
+    assert.equal(leaf.document.body.children.length, switchAt === 2 ? 1 : 0);
+  }
 });
 
 test('only parent can hide embedded captions and PiP never changes the selected tracks', () => {
