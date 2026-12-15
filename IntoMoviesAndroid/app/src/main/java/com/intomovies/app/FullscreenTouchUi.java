@@ -382,6 +382,15 @@ final class FullscreenTouchUi {
         swipeHint.setVisibility(View.GONE);
     }
 
+    enum LockTap { HIDE, SHOW_AFTER_DELAY, IGNORE }
+
+    static LockTap lockTap(boolean pressingLock, boolean visible, long sinceLastTap) {
+        if (pressingLock) return LockTap.IGNORE;
+        if (visible) return LockTap.HIDE;
+        // Wait out a possible double-tap seek only when revealing the icon.
+        return sinceLastTap <= LOCK_TAP_DELAY_MS ? LockTap.IGNORE : LockTap.SHOW_AFTER_DELAY;
+    }
+
     /** Returns true if the touch was consumed here (active brightness/volume swipe). */
     boolean handleTouch(MotionEvent e, boolean inPip, Consumer<MotionEvent> passToSuper) {
         if (inPip) return false;
@@ -427,9 +436,14 @@ final class FullscreenTouchUi {
                     if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
                             && downY >= h * 0.15f && downY <= h * 0.85f) {
                         long now = e.getEventTime();
-                        boolean multiTap = (now - lastTapUpTime) <= LOCK_TAP_DELAY_MS;
-                        lastTapUpTime = now;
-                        if (!multiTap) {
+                        LockTap tap = lockTap(lockPressActive, lockButton.getVisibility() == View.VISIBLE,
+                                now - lastTapUpTime);
+                        if (!lockPressActive) lastTapUpTime = now;
+                        if (tap == LockTap.HIDE) {
+                            ui.removeCallbacks(hideLock);
+                            lockButton.animate().cancel();
+                            lockButton.setVisibility(View.GONE);
+                        } else if (tap == LockTap.SHOW_AFTER_DELAY) {
                             ui.postDelayed(showLockDelayed, LOCK_TAP_DELAY_MS);
                         }
                     }
