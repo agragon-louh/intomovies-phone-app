@@ -116,7 +116,7 @@ final class OfflineOverlay {
         retryButton.setNextFocusDownId(retryId);
         retryButton.setNextFocusLeftId(retryId);
         retryButton.setNextFocusRightId(retryId);
-        retryButton.setText("Try again");
+        retryButton.setText(R.string.offline_retry);
         retryButton.setOnClickListener(v -> retry());
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -142,12 +142,10 @@ final class OfflineOverlay {
     void show() {
         boolean offline = !isOnline();
         if (offline) reconnect.network(false, true);
-        errorTitle.setText(offline ? "No internet connection" : "Can't reach IntoMovies");
-        errorText.setText(offline
-                ? "Check your Wi-Fi or mobile data. The page reloads by itself when you're back online."
-                : "The site isn't answering right now. Try again in a moment.");
+        errorTitle.setText(offline ? R.string.offline_network_title : R.string.offline_site_title);
+        errorText.setText(offline ? R.string.offline_network_message : R.string.offline_site_message);
         retryButton.setEnabled(true);
-        retryButton.setText("Try again");
+        retryButton.setText(R.string.offline_retry);
         errorView.setVisibility(View.VISIBLE);
         listener.onShown();
         scheduleRetryIfReady();
@@ -167,7 +165,7 @@ final class OfflineOverlay {
         reconnect.retry();
         ui.removeCallbacks(autoRetry);
         retryButton.setEnabled(false);
-        retryButton.setText("Loading…");
+        retryButton.setText(R.string.offline_loading);
         listener.onRetry();
     }
 

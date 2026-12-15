@@ -111,6 +111,7 @@ final class Updater {
     private UpdateDownload currentDownload;
     private final AtomicBoolean checking = new AtomicBoolean();
     private AlertDialog permissionDialog;
+    private boolean savingPermission;
     private boolean resumed;
 
     Updater(Activity act, FrameLayout root, Executor bg, Handler ui, boolean isTv) {
@@ -132,7 +133,7 @@ final class Updater {
         // First start after an update: say so.
         int last = prefs.getInt("lastVersion", 0);
         if (last != 0 && BuildConfig.VERSION_CODE > last) {
-            toast("IntoMovies is updated to " + BuildConfig.VERSION_NAME + ".");
+            toast(act.getString(R.string.update_installed, BuildConfig.VERSION_NAME));
         }
         prefs.edit().putInt("lastVersion", BuildConfig.VERSION_CODE).apply();
 
@@ -196,14 +197,14 @@ final class Updater {
         pendingConfirm = null;
         if (!isSystemActivity(act, confirm)) {
             restoreOffer();
-            toast("Update failed: Android's installer didn't open.");
+            toast(act.getString(R.string.update_installer_unavailable));
             return;
         }
         try {
             act.startActivity(confirm);
         } catch (Exception e) {
             restoreOffer();
-            toast("Update failed: Android's installer didn't open.");
+            toast(act.getString(R.string.update_installer_unavailable));
         }
     }
 
@@ -267,7 +268,7 @@ final class Updater {
         updateButton = new Button(act, null, android.R.attr.borderlessButtonStyle);
         updateBtnId = View.generateViewId();
         updateButton.setId(updateBtnId);
-        updateButton.setText("Update");
+        updateButton.setText(R.string.update_action);
         updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 16 : 14);
         updateButton.setTextColor(0xFF8AB4F8);
         updateButton.setOnClickListener(v -> onUpdateTapped());
@@ -277,7 +278,7 @@ final class Updater {
         closeButton = new TextView(act);
         closeBtnId = View.generateViewId();
         closeButton.setId(closeBtnId);
-        closeButton.setText("✕");
+        closeButton.setText(R.string.update_close_symbol);
         closeButton.setTextColor(0xB3FFFFFF);
         closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isTv ? 20 : 18);
         closeButton.setGravity(Gravity.CENTER);
@@ -312,21 +313,21 @@ final class Updater {
         state = s;
         switch (s) {
             case AVAILABLE:
-                bannerText.setText("Version " + available.name + " is available");
+                bannerText.setText(act.getString(R.string.update_available, available.name));
                 updateButton.setVisibility(View.VISIBLE);
                 closeButton.setVisibility(View.VISIBLE);
                 closeButton.setNextFocusLeftId(updateBtnId);
-                closeButton.setContentDescription("Hide until the next version");
+                closeButton.setContentDescription(act.getString(R.string.update_hide));
                 break;
             case DOWNLOADING:
-                bannerText.setText("Downloading update…");
+                bannerText.setText(R.string.update_downloading);
                 updateButton.setVisibility(View.GONE);
                 closeButton.setVisibility(View.VISIBLE);
                 closeButton.setNextFocusLeftId(closeBtnId);
-                closeButton.setContentDescription("Cancel the download");
+                closeButton.setContentDescription(act.getString(R.string.update_cancel_download));
                 break;
             case INSTALLING:
-                bannerText.setText("Installing. IntoMovies will close to update; open it again after.");
+                bannerText.setText(R.string.update_installing);
                 updateButton.setVisibility(View.GONE);
                 closeButton.setVisibility(View.GONE);
                 break;
@@ -408,7 +409,7 @@ final class Updater {
 
     private void onUpdateTapped() {
         Update u = available;
-        if (state != AVAILABLE || u == null) return;
+        if (state != AVAILABLE || u == null || savingPermission) return;
         if (act.getPackageManager().canRequestPackageInstalls()) {
             download(u);
             return;
@@ -417,32 +418,45 @@ final class Updater {
             permissionDialog.dismiss();
         }
         permissionDialog = new AlertDialog.Builder(act)
-                .setTitle("Allow updates")
-                .setMessage("Android will now ask you to let IntoMovies install updates. Turn on "
-                        + "\"Allow from this source\", then press Back to come back here. "
-                        + "You only do this once.")
-                .setPositiveButton("Continue", (d, w) -> {
-                    if (!u.sameRelease(available)) return;
-                    // commit(), not apply(): Android 11 may kill the app as soon as the setting
-                    // is turned on, before a background write lands.
-                    prefs.edit().putString("pending", u.toJson())
-                            .putLong("pendingAt", System.currentTimeMillis()).commit();
-                    try {
-                        act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + act.getPackageName())));
-                    } catch (Exception e) {
-                        prefs.edit().remove("pending").apply();
-                        toast("Couldn't open the setting. In Android settings, allow IntoMovies "
-                                + "to install unknown apps, then try again.");
-                    }
-                })
-                .setNegativeButton("Cancel", null)
+                .setTitle(R.string.update_permission_title)
+                .setMessage(R.string.update_permission_message)
+                .setPositiveButton(R.string.update_permission_continue, (d, w) -> requestInstallPermission(u))
+                .setNegativeButton(R.string.update_permission_cancel, null)
                 .setOnDismissListener(d -> permissionDialog = null)
                 .show();
     }
 
+    private void requestInstallPermission(Update u) {
+        if (savingPermission || !u.sameRelease(available)) return;
+        savingPermission = true;
+        long requestedAt = System.currentTimeMillis();
+        // Android may restart us when permission changes. Finish saving off the UI
+        // thread before opening Settings, and discard a withdrawn or dismissed offer.
+        bg.execute(() -> {
+            boolean saved = prefs.edit().putString("pending", u.toJson())
+                    .putLong("pendingAt", requestedAt).commit();
+            ui.post(() -> {
+                savingPermission = false;
+                if (gone() || prefs.getLong("pendingAt", 0) != requestedAt) return;
+                if (!saved || !resumed || videoMode || !u.sameRelease(available)) {
+                    prefs.edit().remove("pending").remove("pendingAt").apply();
+                    if (!saved && resumed) toast(act.getString(R.string.update_save_failed));
+                    return;
+                }
+                try {
+                    act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + act.getPackageName())));
+                } catch (Exception e) {
+                    prefs.edit().remove("pending").remove("pendingAt").apply();
+                    toast(act.getString(R.string.update_permission_unavailable));
+                }
+            });
+        });
+    }
+
     /** Back from the "install unknown apps" setting (possibly in a restarted app). */
     private void continueAfterPermission() {
+        if (savingPermission) return;
         String json = prefs.getString("pending", null);
         if (json == null) return;
         long at = prefs.getLong("pendingAt", 0);
@@ -453,7 +467,7 @@ final class Updater {
             Update u = Update.from(new JSONObject(json));
             if (!u.sameRelease(available)) return;
             if (act.getPackageManager().canRequestPackageInstalls()) download(u);
-            else toast("Update cancelled: IntoMovies isn't allowed to install updates.");
+            else toast(act.getString(R.string.update_permission_denied));
         } catch (org.json.JSONException ignored) { }
     }
 
@@ -504,7 +518,7 @@ final class Updater {
                                 lastPct = pct;
                                 ui.post(() -> {
                                     if (!gone() && currentDownload == download && state == DOWNLOADING) {
-                                        bannerText.setText("Downloading update… " + pct + "%");
+                                        bannerText.setText(act.getString(R.string.update_progress, pct));
                                     }
                                 });
                             }
@@ -542,7 +556,7 @@ final class Updater {
                         if (gone() || currentDownload != download) return;
                         currentDownload = null;
                         restoreOffer();
-                        toast("Update failed: " + why + ". Try again later.");
+                        toast(act.getString(R.string.update_download_failed, why));
                     });
                 }
             } finally {
@@ -580,7 +594,7 @@ final class Updater {
                         try {
                             u.act.startActivity(confirm);
                         } catch (Exception ignored) {
-                            failed(ctx, "Update failed: Android's installer didn't open.");
+                            failed(ctx, ctx.getString(R.string.update_installer_unavailable));
                         }
                     } else {
                         pendingConfirm = confirm;
@@ -589,7 +603,7 @@ final class Updater {
                 });
                 return;
             }
-            failed(ctx, "Update failed: Android's installer didn't open.");
+            failed(ctx, ctx.getString(R.string.update_installer_unavailable));
             return;
         }
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {   // tapped Cancel on Android's screen
@@ -597,11 +611,11 @@ final class Updater {
         } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT
                 || status == PackageInstaller.STATUS_FAILURE_INVALID) {
             // Not this app signed with our key. Never suggest working around that check.
-            failed(ctx, "This update couldn't be verified, so it wasn't installed.");
+            failed(ctx, ctx.getString(R.string.update_verification_failed));
         } else if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
-            failed(ctx, "Update failed: not enough storage space on this device.");
+            failed(ctx, ctx.getString(R.string.update_storage_failed));
         } else {
-            failed(ctx, "Update failed. Try again later.");
+            failed(ctx, ctx.getString(R.string.update_install_failed));
         }
     }
 
