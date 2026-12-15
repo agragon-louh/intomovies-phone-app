@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -50,6 +51,7 @@ final class FullscreenTouchUi {
     private final float dp;
     private final int touchSlop;
     private final AudioManager audio;
+    private final FullscreenSwipeTarget swipeTarget;
 
     private final View lockShield;
     private final LockButton lockButton;
@@ -67,6 +69,7 @@ final class FullscreenTouchUi {
     private int swipe = SW_NONE;
     private float downX, downY, startLevel;
     private boolean movedBeyondSlop;
+    private MotionEvent deferredSwipe;
     private int swipePointer;
     private float videoBrightness = -1;
     private boolean hintPending;
@@ -79,13 +82,14 @@ final class FullscreenTouchUi {
     private final Runnable showSwipeHint;
     private final Runnable showLockDelayed = this::showLockButton;
 
-    FullscreenTouchUi(Activity act, FrameLayout root, Handler ui) {
+    FullscreenTouchUi(Activity act, FrameLayout root, Handler ui, boolean classifiesSwipeTarget) {
         this.act = act;
         this.root = root;
         this.ui = ui;
         this.dp = act.getResources().getDisplayMetrics().density;
         this.touchSlop = ViewConfiguration.get(act).getScaledTouchSlop();
         this.audio = act.getSystemService(AudioManager.class);
+        this.swipeTarget = classifiesSwipeTarget ? new FullscreenSwipeTarget() : null;
 
         lockShield = new View(act);
         lockShield.setVisibility(View.GONE);
@@ -391,6 +395,30 @@ final class FullscreenTouchUi {
         return sinceLastTap <= LOCK_TAP_DELAY_MS ? LockTap.IGNORE : LockTap.SHOW_AFTER_DELAY;
     }
 
+    void reportSwipeTarget(String data, Consumer<MotionEvent> passToSuper) {
+        if (swipeTarget == null || swipe != SW_WAIT) return;
+        swipeTarget.report(data);
+        if (swipeTarget.isMenu()) {
+            discardDeferredSwipe();
+            swipe = SW_PASS;
+        } else if (swipeTarget.isContent() && deferredSwipe != null) {
+            // A quick drag followed by a stationary finger may have no more MOVE
+            // events. Honor the movement that crossed the threshold before hold.
+            MotionEvent move = deferredSwipe;
+            deferredSwipe = null;
+            try { beginSwipe(move, passToSuper); } finally { move.recycle(); }
+        }
+    }
+
+    private void discardDeferredSwipe() {
+        if (deferredSwipe != null) deferredSwipe.recycle();
+        deferredSwipe = null;
+    }
+
+    private boolean canClaimSwipe() { return swipeTarget == null || swipeTarget.isContent(); }
+
+    private boolean isVerticalSwipe(float dx, float dy) { return dy > touchSlop && dy > 2 * dx; }
+
     /** Returns true if the touch was consumed here (active brightness/volume swipe). */
     boolean handleTouch(MotionEvent e, boolean inPip, Consumer<MotionEvent> passToSuper) {
         if (inPip) return false;
@@ -410,28 +438,39 @@ final class FullscreenTouchUi {
                     downX = e.getX();
                     downY = e.getY();
                     movedBeyondSlop = false;
+                    discardDeferredSwipe();
                     swipePointer = e.getPointerId(0);
                     swipe = inSwipeZone(e) ? SW_WAIT : SW_PASS;
+                    if (swipeTarget != null && swipe == SW_WAIT) {
+                        swipeTarget.start(System.currentTimeMillis() - (SystemClock.uptimeMillis() - e.getDownTime()));
+                    }
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     ui.removeCallbacks(showLockDelayed);
                     lastTapUpTime = 0;
                     movedBeyondSlop = true;
-                    if (swipe == SW_WAIT) swipe = SW_PASS;
+                    if (swipe == SW_WAIT) {
+                        discardDeferredSwipe();
+                        swipe = SW_PASS;
+                    }
                     break;
                 case MotionEvent.ACTION_MOVE:
                     float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
                     if (dx > touchSlop || dy > touchSlop) movedBeyondSlop = true;
-                    if (swipe == SW_WAIT && e.getEventTime() - e.getDownTime() > HOLD_CUTOFF_MS) {
+                    if (swipe == SW_WAIT && deferredSwipe == null
+                            && e.getEventTime() - e.getDownTime() > HOLD_CUTOFF_MS) {
                         swipe = SW_PASS;
                     }
                     if (swipe == SW_WAIT) {
-                        if (dy > touchSlop && dy > 2 * dx) { beginSwipe(e, passToSuper); return true; }
-                        if (dx > touchSlop) swipe = SW_PASS;
+                        discardDeferredSwipe();
+                        if (isVerticalSwipe(dx, dy)) {
+                            if (canClaimSwipe()) { beginSwipe(e, passToSuper); return true; }
+                            deferredSwipe = MotionEvent.obtainNoHistory(e);
+                        } else if (dx > touchSlop) swipe = SW_PASS;
                     }
                     break;
                 case MotionEvent.ACTION_UP:
-                    swipe = SW_NONE;
+                    clearSwipe();
                     int h = root.getHeight();
                     if (!movedBeyondSlop && e.getEventTime() - e.getDownTime() < TAP_MAX_MS
                             && downY >= h * 0.15f && downY <= h * 0.85f) {
@@ -450,7 +489,7 @@ final class FullscreenTouchUi {
                     break;
                 case MotionEvent.ACTION_CANCEL:
                     ui.removeCallbacks(showLockDelayed);
-                    swipe = SW_NONE;
+                    clearSwipe();
                     break;
             }
         }
@@ -525,8 +564,14 @@ final class FullscreenTouchUi {
         }
     }
 
-    private void endSwipe() {
+    private void clearSwipe() {
+        discardDeferredSwipe();
         swipe = SW_NONE;
+        if (swipeTarget != null) swipeTarget.clear();
+    }
+
+    private void endSwipe() {
+        clearSwipe();
         if (levelBadge.getVisibility() == View.VISIBLE) {
             ui.removeCallbacks(hideBadge);
             ui.postDelayed(hideBadge, 600);

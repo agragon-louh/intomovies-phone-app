@@ -410,6 +410,7 @@ public class MainActivity extends Activity {
                         + tvBootJs;
             }
         }
+        boolean classifiesSwipeTarget = false;
         if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             if (searchJs != null) {
@@ -420,6 +421,7 @@ public class MainActivity extends Activity {
             }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
+            if (!isTv) classifiesSwipeTarget = installFullscreenSwipeTarget(siteOrigins);
             // Boot precedes navigation so the site sees its saved TV choice on startup.
             if (tvBootJs != null) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, tvBootJs, siteOrigins);
@@ -439,7 +441,7 @@ public class MainActivity extends Activity {
             }
             web.requestFocus();
         } else {
-            touchUi = new FullscreenTouchUi(this, root, ui);
+            touchUi = new FullscreenTouchUi(this, root, ui, classifiesSwipeTarget);
         }
 
         offline = new OfflineOverlay(this, root, ui, isTv, new OfflineOverlay.Listener() {
@@ -520,6 +522,27 @@ public class MainActivity extends Activity {
     private static WebResourceResponse blockedResponse() {
         return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked",
                 null, new ByteArrayInputStream(new byte[0]));
+    }
+
+    private boolean installFullscreenSwipeTarget(Set<String> siteOrigins) {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return false;
+        String script = readAsset("swipes.js");
+        if (script == null) return false;
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, FullscreenSwipeTarget.JS_OBJECT,
+                siteOrigins, (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    // Only the site's top frame can classify the current gesture. Native motion
+                    // events alone decide when to adjust either device setting and by how much.
+                    if (view == web && fullscreenView != null && touchUi != null && isMainFrame
+                            && isAllowedTop(sourceOrigin) && !isInPictureInPictureMode() && !webPaused) {
+                        touchUi.reportSwipeTarget(message.getData(), super::dispatchTouchEvent);
+                    }
+                });
+        androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                web, script, java.util.Collections.singleton("*"));
+        return true;
     }
 
     private boolean isLocked() { return touchUi != null && touchUi.isLocked(); }
