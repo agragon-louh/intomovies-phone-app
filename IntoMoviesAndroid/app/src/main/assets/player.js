@@ -1744,8 +1744,14 @@
   // A sibling can move the watch player across the viewport boundary without
   // a scroll, resize or mutation on the player itself. Keep watching it while
   // offscreen so Home is re-enabled when the layout settles back.
+  const clippedMedia = new WeakSet();
   const pipViewport = !TV && (window !== window.top || window.imInlinePip) &&
-    typeof IntersectionObserver === 'function' ? new IntersectionObserver(() => {
+    typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+      // Local rectangles cannot see clipping outside a cross-origin frame.
+      for (const entry of entries) {
+        if (entry.intersectionRatio === 0) clippedMedia.add(entry.target);
+        else clippedMedia.delete(entry.target);
+      }
       if (pipMode === 'off') schedulePipCheck();
     }, {threshold:[0, 0.00001]}) : null;
   const observedMedia = new Set();
@@ -1754,6 +1760,7 @@
     for (const el of observedMedia) {
       if (!el.isConnected) {
         pipViewport.unobserve(el);
+        clippedMedia.delete(el);
         observedMedia.delete(el);
       }
     }
@@ -1770,8 +1777,7 @@
     if (active === undefined || (window === window.top && active && !inWatchPlayer(active))) {
       const player = document.querySelector('.watch-page .player');
       const media = player ? queryAllDeep('video, iframe', player).filter(inWatchPlayer) : [];
-      watchPipCandidates(media);
-      active = largestPlayerMedia(media, true);
+      active = playbackTarget(media);
     }
     // Retain the last playing element across a transient zero-size resize,
     // but disarm Android whenever the film is no longer visible.
@@ -1807,7 +1813,9 @@
   }
   function playbackTarget(media = queryAllDeep('video, iframe')) {
     watchPipCandidates(media);
-    return largestPlayerMedia(media, true);
+    const candidates = pipViewport && pipMode === 'off' && !inFullscreen
+      ? media.filter(el => !clippedMedia.has(el)) : media;
+    return largestPlayerMedia(candidates, true);
   }
 
   function syncPlaying(active = playbackTarget()) {

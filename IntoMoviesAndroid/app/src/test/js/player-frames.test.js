@@ -92,7 +92,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     IntersectionObserver:class {
       constructor(callback) { this.callback = callback; }
       observe(v) {
-        v.reportIntersection = ratio => this.callback([{intersectionRatio:ratio}]);
+        v.reportIntersection = ratio => this.callback([{target:v,intersectionRatio:ratio}]);
         v.reportIntersection(v.offscreen ? 0 : 1);
       }
       unobserve(v) { delete v.reportIntersection; }
@@ -413,6 +413,21 @@ test('a film starting below the embedded viewport becomes eligible when a spacer
   v.reportIntersection(1);
   child.paint();
   assert.deepEqual(top.reports, ['playing']);
+});
+
+test('a visible frame with the actual film clipped by its parent disarms Home', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.mount(child.video());
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  for (const ratio of [0,0.25]) {
+    v.reportIntersection(ratio);
+    child.paint();
+  }
+  assert.deepEqual(top.reports, ['playing','idle','playing']);
 });
 
 test('scrolling inside an embedded server changes Home readiness even when its outer frame stays put', () => {
