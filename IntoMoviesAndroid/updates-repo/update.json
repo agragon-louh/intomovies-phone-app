@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.2",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.2/IntoMovies.apk",
-  "notes": "Improved TV playback and subtitles, voice search, phone and tablet gestures, and recovery after a reconnect."
+  "versionCode": 6,
+  "versionName": "1.2.3",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.3/IntoMovies.apk",
+  "notes": "Fixed videos shrinking back into the page after rotating to landscape. Choosing a subtitle or Off now closes supported menus on phones and tablets."
 }
