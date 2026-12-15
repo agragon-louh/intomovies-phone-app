@@ -358,6 +358,24 @@ test('layout shifts outside the player disarm and restore Home without a scroll 
   assert.deepEqual(e.reports, ['playing','idle','playing']);
 });
 
+test('scrolling inside an embedded server changes Home readiness even when its outer frame stays put', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.mount(child.video());
+  let y = 0;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+300});
+  child.advance(4000);
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  for (y of [-400,0]) {
+    child.window.emit('scroll', {});
+    child.paint();
+  }
+  assert.deepEqual(top.reports, ['playing','idle','playing']);
+});
+
 test('a nested pause during a seek and source reset disarm Home after startup', () => {
   const e = pipFixture();
   const frame = e.mount(el('iframe', {contentWindow:{postMessage(){}}}));

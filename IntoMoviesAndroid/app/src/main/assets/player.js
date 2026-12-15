@@ -1630,6 +1630,8 @@
 
   function observePipMedia(root) {
     if (window === window.top && !window.imInlinePip) return;
+    // Embedded documents and shadow trees can scroll independently of the page.
+    (root === document ? window : root).addEventListener('scroll', schedulePipCheck, true);
     const affectsPlayer = el => el.nodeType === 1 &&
       (el.matches('iframe,video') || el.shadowRoot || el.querySelector('iframe,video'));
     // A class or style mutation can precede the final painted state by many frames.
@@ -1742,7 +1744,7 @@
   // A sibling can move the watch player across the viewport boundary without
   // a scroll, resize or mutation on the player itself. Keep watching it while
   // offscreen so Home is re-enabled when the layout settles back.
-  const pipViewport = !TV && window === window.top && window.imInlinePip &&
+  const pipViewport = !TV && (window !== window.top || window.imInlinePip) &&
     typeof IntersectionObserver === 'function' ? new IntersectionObserver(() => {
       if (pipMode === 'off') schedulePipCheck();
     }, {threshold:[0, 0.00001]}) : null;
@@ -1751,7 +1753,8 @@
   function refreshInlinePip(active) {
     if (TV || pipMode !== 'off') return;
     if (pipViewport) {
-      const watch = document.querySelector('.watch-page .player');
+      const watch = window === window.top ? document.querySelector('.watch-page .player')
+        : active || (observedPlayer && observedPlayer.isConnected ? observedPlayer : null);
       if (watch !== observedPlayer) {
         pipViewport.disconnect();
         observedPlayer = watch;
@@ -1779,7 +1782,6 @@
     observePipMedia(document);
     if (window === window.top && window.imInlinePip) {
       window.addEventListener('resize', schedulePipCheck);
-      window.addEventListener('scroll', schedulePipCheck, true);
       window.addEventListener('pageshow', schedulePipCheck);
       window.addEventListener('pagehide', () => refreshInlinePip(null));
     }
