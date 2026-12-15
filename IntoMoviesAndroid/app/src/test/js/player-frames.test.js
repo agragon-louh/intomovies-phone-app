@@ -481,7 +481,10 @@ test('a larger preview cannot suppress watch-page playback or disarm PiP after a
 });
 
 for (const top of [185, 250]) test('a separate idle frame cannot steal PiP after viewport shrink at y=' + top, () => {
-  const e = pipFixture({postMessage(){}});
+  const states = [];
+  const e = pipFixture({postMessage(data) {
+    if (typeof data.imPlaying === 'boolean') states.push(data.imPlaying);
+  }});
   const film = e.mount(e.video());
   film.getBoundingClientRect = () => ({left:0,right:360,top,bottom:top+200});
   const aux = e.mount(el('iframe', {contentWindow:{postMessage(){}},
@@ -490,6 +493,9 @@ for (const top of [185, 250]) test('a separate idle frame cannot steal PiP after
   film.play();
   e.document.emit('playing', {target:film});
   e.window.innerHeight = 190;
+  e.window.emit('resize', {});
+  e.paint();
+  assert.equal(states.at(-1), top < 190);
   e.window.emit('message', {source:e.window.parent, data:{imPip:'inline'}});
   assert.ok(film.attrs.has('data-im-pip-media'));
   assert.equal(aux.attrs.size, 0);

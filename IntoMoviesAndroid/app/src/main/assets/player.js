@@ -450,7 +450,7 @@
     return el;
   }
 
-  function largestPlayerMedia(media, includeFrames) {
+  function largestPlayerMedia(media, includeFrames, preferPlaying = false) {
     const fs = fullscreenTarget();
     // Providers sometimes put all input on a wrapper. Include those videos in
     // the browser's stacking and clipping test, then restore the exact inline
@@ -464,7 +464,7 @@
           el.style.setProperty('pointer-events', 'auto', 'important');
         }
       }
-      return pickPlayerMedia(media, includeFrames, fs);
+      return pickPlayerMedia(media, includeFrames, fs, preferPlaying);
     } finally {
       for (const [el, style] of restore) {
         if (style === null) el.removeAttribute('style');
@@ -473,8 +473,8 @@
     }
   }
 
-  function pickPlayerMedia(media, includeFrames, fs) {
-    let best = null, area = 0;
+  function pickPlayerMedia(media, includeFrames, fs, preferPlaying) {
+    let best = null, area = 0, bestPlaying = false;
     for (const v of media) {
       if (v.tagName !== 'VIDEO' && !(includeFrames && v.tagName === 'IFRAME')) continue;
       if (!isPlayerMedia(v, fs)) continue;
@@ -494,7 +494,12 @@
         }
       }
       const a = w * h;
-      if (a > area) { area = a; best = v; }
+      const playing = preferPlaying && activePlaying(v);
+      if (playing !== bestPlaying ? playing : a > area) {
+        area = a;
+        best = v;
+        bestPlaying = playing;
+      }
     }
     return best;
   }
@@ -1664,18 +1669,13 @@
 
   function inlineTarget(media) {
     const candidates = window === window.top ? media.filter(inWatchPlayer) : media;
-    const visible = largestPlayerMedia(candidates, true);
+    const visible = largestPlayerMedia(candidates, true, true);
     if (activePlaying(visible)) return visible;
     // A resize can leave only a provider's auxiliary iframe in the viewport.
     // Preserve an offscreen film, but never promote an occluded server over
     // the player that actually covers it.
     const eligible = candidates.filter(el => isPlayerMedia(el, null));
     const playing = eligible.filter(activePlaying);
-    // Rank painted playing candidates separately. Even a narrow strip of
-    // the film beats a larger idle frame elsewhere in the resized window.
-    // The hit test still rejects a film covered by a replacement server.
-    const paintedFilm = largestPlayerMedia(playing, true);
-    if (paintedFilm) return paintedFilm;
     const film = playing.length === 1 ? playing[0] : eligible.includes(pipMedia) ? pipMedia : null;
     if (visible && film) {
       const r = film.getBoundingClientRect();
@@ -1815,7 +1815,7 @@
     watchPipCandidates(media);
     const candidates = pipViewport && pipMode === 'off' && !inFullscreen
       ? media.filter(el => !clippedMedia.has(el)) : media;
-    return largestPlayerMedia(candidates, true);
+    return largestPlayerMedia(candidates, true, !TV && !inFullscreen);
   }
 
   function syncPlaying(active = playbackTarget()) {
