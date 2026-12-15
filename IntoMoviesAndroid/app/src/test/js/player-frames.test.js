@@ -329,6 +329,25 @@ test('a nested pause during a seek and source reset disarm Home after startup', 
   assert.deepEqual(e.reports, ['playing','idle','playing','idle']);
 });
 
+test('retained server switch stays visible when PiP shrinks past the original player', () => {
+  const e = pipFixture();
+  const a = e.mount(e.video()), b = e.mount(e.video());
+  let front = a;
+  for (const v of [a,b]) {
+    v.checkVisibility = () => v === front;
+    v.getBoundingClientRect = () => ({left:0,right:360,top:250,bottom:450});
+    v.play();
+  }
+  e.document.emit('playing', {target:a});
+  e.window.innerHeight = 190;
+  e.window.__imPip('inline');
+  assert.ok(a.attrs.has('data-im-pip-media'));
+  front = b;
+  e.changeStyle(a);
+  assert.ok(b.attrs.has('data-im-pip-media'));
+  assert.equal(a.attrs.size, 0);
+});
+
 test('custom view transitions inside PiP update the layout without losing captions or scroll', () => {
   const e = pipFixture(), v = e.mount(e.video());
   v.play();

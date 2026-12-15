@@ -1597,7 +1597,8 @@
   const pipLayout =
     '*{visibility:hidden!important}' +
     '[data-im-pip-path]{transform:none!important;filter:none!important;perspective:none!important;' +
-    'backdrop-filter:none!important;animation:none!important;transition:none!important;border:0!important;' +
+    'backdrop-filter:none!important;animation-duration:0s!important;animation-delay:0s!important;' +
+    'transition:none!important;border:0!important;' +
     'contain:none!important;will-change:auto!important;clip-path:none!important;overflow:visible!important}' +
     '[data-im-pip-media]{visibility:visible!important;position:fixed!important;inset:0!important;' +
     'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;' +
@@ -1655,8 +1656,11 @@
     const visible = largestPlayerMedia(candidates, true);
     if (visible) return visible;
     // A resize can place the original player outside the smaller viewport.
-    const fallback = candidates.includes(pipMedia) ? pipMedia : candidates.length === 1 ? candidates[0] : null;
-    return fallback && isPlayerMedia(fallback, null) ? fallback : null;
+    const eligible = candidates.filter(el => isPlayerMedia(el, null));
+    if (eligible.length === 1) return eligible[0];
+    const playing = eligible.filter(activePlaying);
+    if (playing.length === 1) return playing[0];
+    return eligible.includes(pipMedia) ? pipMedia : null;
   }
 
   function stylePipRoot(root) {
