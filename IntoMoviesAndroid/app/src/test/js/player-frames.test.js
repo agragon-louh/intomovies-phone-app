@@ -345,12 +345,13 @@ test('a larger preview cannot suppress watch-page playback or disarm PiP after a
   assert.deepEqual(e.reports, ['playing','idle']);
 });
 
-test('a tiny auxiliary frame cannot steal PiP from the film after viewport shrink', () => {
+for (const top of [185, 250]) test('a separate idle frame cannot steal PiP after viewport shrink at y=' + top, () => {
   const e = pipFixture({postMessage(){}});
   const film = e.mount(e.video());
-  film.getBoundingClientRect = () => ({left:0,right:360,top:250,bottom:450});
+  film.getBoundingClientRect = () => ({left:0,right:360,top,bottom:top+200});
   const aux = e.mount(el('iframe', {contentWindow:{postMessage(){}},
-    getBoundingClientRect:()=>({left:0,right:1,top:0,bottom:1})}));
+    getBoundingClientRect:()=>({left:0,right:320,top:0,bottom:50})}));
+  e.document.elementsFromPoint = (x,y) => y < 50 ? [aux] : [film];
   film.play();
   e.document.emit('playing', {target:film});
   e.window.innerHeight = 190;

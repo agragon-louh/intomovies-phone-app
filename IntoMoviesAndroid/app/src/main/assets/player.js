@@ -1654,12 +1654,17 @@
   function inlineTarget(media) {
     const candidates = window === window.top ? media.filter(inWatchPlayer) : media;
     const visible = largestPlayerMedia(candidates, true);
-    if (visible && (visible === pipMedia || activePlaying(visible))) return visible;
+    if (activePlaying(visible)) return visible;
     // A resize can leave only a provider's auxiliary iframe in the viewport.
     // Preserve an offscreen film, but never promote an occluded server over
     // the player that actually covers it.
     const eligible = candidates.filter(el => isPlayerMedia(el, null));
     const playing = eligible.filter(activePlaying);
+    // Rank painted playing candidates separately. Even a narrow strip of
+    // the film beats a larger idle frame elsewhere in the resized window.
+    // The hit test still rejects a film covered by a replacement server.
+    const paintedFilm = largestPlayerMedia(playing, true);
+    if (paintedFilm) return paintedFilm;
     const film = playing.length === 1 ? playing[0] : eligible.includes(pipMedia) ? pipMedia : null;
     if (visible && film) {
       const r = film.getBoundingClientRect();
