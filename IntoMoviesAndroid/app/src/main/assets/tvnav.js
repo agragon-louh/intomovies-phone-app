@@ -10,7 +10,7 @@
  * fallback for a page without the site's TV mode. count() then answers SITE_TV (-2) so the app
  * knows the site is in charge.
  */
-(function (root) {
+(function () {
   'use strict';
 
   // ---- Pure maths (unit tested with Node) --------------------------------------------------
@@ -235,8 +235,9 @@
     if (dir === 'down' || dir === 'up') {
       var before = window.scrollY;
       window.scrollBy(0, (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6);
-      // Already at the end: the app reads this stamp to let Down reach its update banner.
+      // Already at the edge: the app reads these stamps to let Up/Down reach its update banner.
       if (window.scrollY === before && dir === 'down') window.__imNavEdge = Date.now();
+      if (window.scrollY === before && dir === 'up') window.__imNavTop = Date.now();
     }
   }
 
@@ -318,4 +319,4 @@
     }
   };
   if (!siteTv()) rootEl().classList.add('im-keys');
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+})();

@@ -35,6 +35,8 @@ final class TvCursor {
     private long pressDownTime;
     private boolean dragging;               // an edge scroll is running
     private int scrollGen;                  // bumped on hide/cancel to abort pending edgeScroll steps
+    private int tapGen;                     // bumped on cancel/exit to abort pending tapCenter up
+    private Runnable pendingTapUp;
     private float dragLastX, dragLastY;
     private long dragDownTime;
     private boolean videoMode;              // a fullscreen video is up: hide when idle
@@ -83,6 +85,7 @@ final class TvCursor {
         videoMode = on;
         ui.removeCallbacks(idleCheck);
         if (on) armIdle();
+        else cancelTapCenter();
     }
 
     private void armIdle() {
@@ -100,8 +103,17 @@ final class TvCursor {
     }
 
     void cancelActive() {
+        cancelTapCenter();
         cancelScroll();
         cancelPress();
+    }
+
+    private void cancelTapCenter() {
+        tapGen++;
+        if (pendingTapUp != null) {
+            ui.removeCallbacks(pendingTapUp);
+            pendingTapUp = null;
+        }
     }
 
     void hide() {
@@ -220,10 +232,18 @@ final class TvCursor {
     void tapCenter() {
         View t = target.get();
         if (t == null) return;
+        cancelTapCenter();
+        int g = ++tapGen;
         float cx = root.getWidth() / 2f, cy = root.getHeight() / 2f;
         long down = SystemClock.uptimeMillis();
         send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
-        ui.postDelayed(() -> send(t, down, MotionEvent.ACTION_UP, cx, cy), 60);
+        pendingTapUp = () -> {
+            pendingTapUp = null;
+            if (tapGen == g && videoMode && t.isAttachedToWindow()) {
+                send(t, down, MotionEvent.ACTION_UP, cx, cy);
+            }
+        };
+        ui.postDelayed(pendingTapUp, 60);
     }
 
     private void press() {

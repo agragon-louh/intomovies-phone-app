@@ -14,7 +14,9 @@ const {
   parseTmdbSuggestions,
   parseAnimeSuggestions,
   filterLocalTitles,
-  preferredTrackMode
+  preferredTrackMode,
+  resetCinesrcSubPrefs,
+  containsDeep
 } = require('../../main/assets/player.js');
 
 test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
@@ -209,20 +211,84 @@ test('preferredTrackMode preserves hidden mode so custom subtitle renderers do n
   assert.strictEqual(preferredTrackMode([], undefined), 'showing');
 });
 
-test('tvOsdStep opens native subtitle menu when hasNativeCc is true even with 0 active tracks', () => {
-  const onCc = { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 0 };
+test('resetCinesrcSubPrefs clears stale non-English selections once and preserves user changes afterward', () => {
+  const map = new Map([
+    ['cinesrc-subtitle-preference', '{"language":"ar"}'],
+    ['cinesrc-subtitle-selection:123:movie:', '{"language":"es","id":"99"}'],
+    ['cinesrc_player_settings', JSON.stringify({ preferredQuality: '1080p', preferredSubtitleLanguage: 'Spanish', subtitlesEnabled: true })],
+    ['unrelated-key', 'keep']
+  ]);
+  const storage = {
+    get length() { return map.size; },
+    key: (i) => Array.from(map.keys())[i] || null,
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  };
 
-  const nativeZero = tvOsdStep(onCc, 'ok', 0, false, true);
-  assert.strictEqual(nativeZero.action, 'cc_native');
-  assert.strictEqual(nativeZero.state.visible, false);
-  assert.strictEqual(nativeZero.state.ccOpen, false);
+  assert.strictEqual(resetCinesrcSubPrefs(storage), true);
+  assert.strictEqual(map.get('im_cinesrc_sub_reset_v1'), '1');
+  assert.strictEqual(map.has('cinesrc-subtitle-preference'), false);
+  assert.strictEqual(map.has('cinesrc-subtitle-selection:123:movie:'), false);
+  assert.strictEqual(map.get('unrelated-key'), 'keep');
+  assert.deepStrictEqual(JSON.parse(map.get('cinesrc_player_settings')), {
+    preferredQuality: '1080p',
+    preferredSubtitleLanguage: 'English',
+    subtitlesEnabled: true
+  });
 
-  const noNativeZero = tvOsdStep(onCc, 'ok', 0, false, false);
-  assert.strictEqual(noNativeZero.action, null);
-  assert.strictEqual(noNativeZero.state.visible, true);
-  assert.strictEqual(noNativeZero.state.ccOpen, false);
+  // Subsequent user choices must not be overwritten on future loads.
+  map.set('cinesrc-subtitle-preference', '{"language":"fr"}');
+  assert.strictEqual(resetCinesrcSubPrefs(storage), false);
+  assert.strictEqual(map.get('cinesrc-subtitle-preference'), '{"language":"fr"}');
+});
 
-  const noNativeTracks = tvOsdStep(onCc, 'ok', 2, false, false);
-  assert.strictEqual(noNativeTracks.action, null);
-  assert.strictEqual(noNativeTracks.state.ccOpen, true);
+test('isInteractiveTarget checks shadow hosts and composedPath across shadow boundaries', () => {
+  const shadowHost = { closest: (sel) => (sel.includes('media-control-bar') ? shadowHost : null) };
+  const shadowEl = {
+    closest: () => null,
+    getRootNode: () => ({ host: shadowHost })
+  };
+  assert.strictEqual(isInteractiveTarget(shadowEl), true);
+
+  const plainShadowEl = {
+    closest: () => null,
+    getRootNode: () => ({ host: { closest: () => null } })
+  };
+  assert.strictEqual(isInteractiveTarget(plainShadowEl), false);
+
+  const composedEvt = {
+    composedPath: () => [
+      { matches: () => false, closest: () => null },
+      { matches: (sel) => sel.includes('media-control-bar'), closest: () => null }
+    ]
+  };
+  assert.strictEqual(isInteractiveTarget(composedEvt), true);
+});
+
+test('tvOsdStep clamps stale ccIndex when textTrack count shrinks while CC menu is open', () => {
+  const stale = { visible: true, row: 'buttons', index: 3, ccOpen: true, ccIndex: 5 };
+  const clamped = tvOsdStep(stale, 'ok', 2, false);
+  assert.deepStrictEqual(clamped, {
+    state: { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 2 },
+    action: 'cc_pick'
+  });
+
+  const empty = tvOsdStep(stale, 'down', 0, false);
+  assert.deepStrictEqual(empty, {
+    state: { visible: true, row: 'buttons', index: 3, ccOpen: false, ccIndex: 0 },
+    action: null
+  });
+});
+
+test('containsDeep finds descendants across light and nested shadow-root boundaries', () => {
+  const fsHost = {};
+  const shadow = { parentNode: null, host: fsHost };
+  const wrapper = { parentNode: shadow };
+  const video = { parentNode: wrapper };
+  const outside = { parentNode: { parentNode: null } };
+
+  assert.strictEqual(containsDeep(fsHost, fsHost), true);
+  assert.strictEqual(containsDeep(fsHost, video), true);
+  assert.strictEqual(containsDeep(fsHost, outside), false);
 });

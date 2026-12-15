@@ -7,7 +7,7 @@
  *  - Replaces the A-Z letter-grid modal with a slim top search bar + bottom Android keyboard
  *    (KeyboardWebView) and adds a Voice Search button when Android speech recognition is available.
  */
-(function (root) {
+(function () {
   'use strict';
 
   var KEY = 'intomovies-tv';
@@ -149,16 +149,13 @@
     '.im-suggest-meta{flex-shrink:0;font-size:0.86rem;opacity:0.72}' +
     '.im-suggest-hint{font-size:0.82rem;color:rgba(245,245,247,0.6);padding:2px 6px 4px}';
 
-  function addStyle() {
+  function ensureBootStyle() {
     var host = document.head || document.documentElement;
     if (!host) return false;
-    host.appendChild(style);
+    if (style.parentNode !== host) host.appendChild(style);
     return true;
   }
-  if (!addStyle()) {
-    var wait = new MutationObserver(function () { if (addStyle()) wait.disconnect(); });
-    wait.observe(document, { childList: true, subtree: true });
-  }
+  ensureBootStyle();
 
   // Keep every viewport tag on our width, including one the site adds or changes later.
   var wanted = viewportContent(window.__imTvWidth);
@@ -176,12 +173,16 @@
       if (tags[i].getAttribute('content') !== wanted) tags[i].setAttribute('content', wanted);
     }
   }
-  fixViewport();
+  function syncHead() {
+    ensureBootStyle();
+    fixViewport();
+  }
+  syncHead();
   var headWatch = null;
   function watchHead() {
     if (headWatch || !document.head) return !!headWatch;
-    fixViewport();
-    headWatch = new MutationObserver(fixViewport);
+    syncHead();
+    headWatch = new MutationObserver(syncHead);
     headWatch.observe(document.head, {
       childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name']
     });
@@ -191,6 +192,8 @@
     var early = new MutationObserver(function () { if (watchHead()) early.disconnect(); });
     early.observe(document, { childList: true, subtree: true });
   }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncHead);
+  window.addEventListener('load', syncHead);
 
   if (needsReload(window.__imBootLate, before, after)) {
     location.reload();
@@ -344,6 +347,17 @@
         bottomPlay.focus({ preventScroll: true });
       }
     }
+  }, true);
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowUp' || !document.documentElement.classList.contains('tv-mode')) return;
+    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
+    var prevEl = document.activeElement, prevY = window.scrollY;
+    setTimeout(function () {
+      if (prevY <= 2 && window.scrollY <= 2 && document.activeElement === prevEl) {
+        window.__imNavTop = Date.now();
+      }
+    }, 50);
   }, true);
 
   // ---- Inline bottom-keyboard search + Voice button --------------------------------------
@@ -669,7 +683,7 @@
       }
       var hint = document.createElement('div');
       hint.className = 'im-suggest-hint';
-      hint.textContent = 'Press Back or Down from box to pick a recommendation (Right for Done)';
+      hint.textContent = 'Press Down, Enter, or Back from box to pick a recommendation (Right for Done)';
       suggestList.appendChild(hint);
       var rowEls = [];
       for (var i = 0; i < items.length; i++) {
@@ -904,13 +918,23 @@
     tryAutoFullscreen();
   }
 
+  var tickScheduled = false;
+  function scheduleTickUi() {
+    if (tickScheduled) return;
+    tickScheduled = true;
+    requestAnimationFrame(function () {
+      tickScheduled = false;
+      tickUi();
+    });
+  }
+
   function startUiWatch() {
     tickUi();
     var target = document.body || document.documentElement;
     if (target) {
-      new MutationObserver(tickUi).observe(target, { childList: true, subtree: true });
+      new MutationObserver(scheduleTickUi).observe(target, { childList: true, subtree: true });
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startUiWatch);
   else startUiWatch();
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+})();

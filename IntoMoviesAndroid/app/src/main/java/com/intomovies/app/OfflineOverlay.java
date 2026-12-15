@@ -37,10 +37,12 @@ final class OfflineOverlay {
 
     private ConnectivityManager.NetworkCallback netCallback;
     private boolean netValidated;
+    private volatile boolean destroyed;
 
     private final Runnable autoRetry = this::maybeAutoRetry;
 
     private void maybeAutoRetry() {
+        if (destroyed || act.isFinishing() || act.isDestroyed()) return;
         if (isVisible() && retryButton.isEnabled()) retry();
     }
 
@@ -77,6 +79,12 @@ final class OfflineOverlay {
         box.addView(errorText, tp);
 
         retryButton = new Button(act);
+        int retryId = View.generateViewId();
+        retryButton.setId(retryId);
+        retryButton.setNextFocusUpId(retryId);
+        retryButton.setNextFocusDownId(retryId);
+        retryButton.setNextFocusLeftId(retryId);
+        retryButton.setNextFocusRightId(retryId);
         retryButton.setText("Try again");
         retryButton.setOnClickListener(v -> retry());
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
@@ -93,6 +101,8 @@ final class OfflineOverlay {
     boolean isVisible() { return errorView.getVisibility() == View.VISIBLE; }
 
     void focusRetry() { retryButton.requestFocus(); }
+
+    boolean retryHasFocus() { return retryButton.hasFocus(); }
 
     void show() {
         boolean offline = !isOnline();
@@ -138,6 +148,7 @@ final class OfflineOverlay {
             public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
                 boolean ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
                 ui.post(() -> {
+                    if (destroyed || act.isFinishing() || act.isDestroyed()) return;
                     if (ok && !netValidated) {
                         ui.removeCallbacks(autoRetry);
                         ui.postDelayed(autoRetry, 500);
@@ -148,7 +159,10 @@ final class OfflineOverlay {
 
             @Override
             public void onLost(Network network) {
-                ui.post(() -> netValidated = false);
+                ui.post(() -> {
+                    if (destroyed || act.isFinishing() || act.isDestroyed()) return;
+                    netValidated = false;
+                });
             }
         };
         try { cm.registerDefaultNetworkCallback(netCallback); }
@@ -156,6 +170,7 @@ final class OfflineOverlay {
     }
 
     void onDestroy() {
+        destroyed = true;
         ui.removeCallbacks(autoRetry);
         if (netCallback != null) {
             try { act.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCallback); }
