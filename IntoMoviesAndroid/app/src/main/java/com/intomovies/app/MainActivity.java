@@ -280,8 +280,19 @@ public class MainActivity extends Activity {
                 // A load cancelled by a newer one (a quick second tap, a refresh) isn't a failure.
                 CharSequence why = err.getDescription();
                 if (why != null && why.toString().contains("ERR_ABORTED")) return;
+                showLoadFailure(req);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse res) {
+                if (OfflineOverlay.retryHttpError(req.isForMainFrame(), req.getMethod(), res.getStatusCode())) {
+                    showLoadFailure(req);
+                }
+            }
+
+            private void showLoadFailure(WebResourceRequest req) {
                 loadFailed = true;
-                failedUrl = req.getUrl().toString();
+                failedUrl = isAllowedTop(req.getUrl()) ? req.getUrl().toString() : HOME_URL;
                 if (offline != null) offline.show();
             }
         });
@@ -494,8 +505,10 @@ public class MainActivity extends Activity {
         }
 
         if (isTv && state == null) showPointerTip();
-        if (state != null && !startAtHome) web.restoreState(state);
-        else web.loadUrl(HOME_URL);
+        // An activity can be saved before WebView has committed its first page.
+        android.webkit.WebBackForwardList restored = state != null && !startAtHome
+                ? web.restoreState(state) : null;
+        if (restored == null || restored.getCurrentItem() == null) web.loadUrl(HOME_URL);
         startAtHome = false;
     }
 

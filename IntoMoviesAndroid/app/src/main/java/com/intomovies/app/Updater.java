@@ -60,7 +60,7 @@ final class Updater {
     private static WeakReference<Updater> active = new WeakReference<>(null);
     private static Intent pendingConfirm;
 
-    private static final class Update {
+    static final class Update {
         int code;
         String name, apk;
 
@@ -84,6 +84,14 @@ final class Updater {
 
         boolean usable() {
             return code > BuildConfig.VERSION_CODE && apk.startsWith(RemoteConfig.APK_PREFIX);
+        }
+
+        Update offerUnlessDismissed(int dismissed) {
+            return usable() && code > dismissed ? this : null;
+        }
+
+        boolean sameRelease(Update other) {
+            return other != null && code == other.code && apk.equals(other.apk);
         }
     }
 
@@ -187,14 +195,14 @@ final class Updater {
         if (confirm == null || gone()) return;
         pendingConfirm = null;
         if (!isSystemActivity(act, confirm)) {
-            if (available != null) setState(AVAILABLE);
+            restoreOffer();
             toast("Update failed: Android's installer didn't open.");
             return;
         }
         try {
             act.startActivity(confirm);
         } catch (Exception e) {
-            if (available != null) setState(AVAILABLE);
+            restoreOffer();
             toast("Update failed: Android's installer didn't open.");
         }
     }
@@ -212,17 +220,26 @@ final class Updater {
                 SharedPreferences.Editor e = prefs.edit().putLong("lastCheck", now);
                 if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
                 e.apply();
-                if (u.usable()) ui.post(() -> { if (!gone()) offer(u); });
+                // A successful check can withdraw a previously cached release.
+                ui.post(() -> { if (!gone()) offer(u); });
             } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try later
             finally { checking.set(false); }
         });
     }
 
     private void offer(Update u) {
-        if (state == DOWNLOADING || state == INSTALLING) return;
-        if (prefs.getInt("dismissed", 0) >= u.code) return;   // user hid this version
-        available = u;
-        setState(AVAILABLE);
+        Update next = u.offerUnlessDismissed(prefs.getInt("dismissed", 0));
+        if (available != null && !available.sameRelease(next)) {
+            if (permissionDialog != null) permissionDialog.dismiss();
+            prefs.edit().remove("pending").remove("pendingAt").apply();
+            if (state == DOWNLOADING && next == null && cancelDownload()) setState(HIDDEN);
+        }
+        available = next;
+        if (state != DOWNLOADING && state != INSTALLING) restoreOffer();
+    }
+
+    private void restoreOffer() {
+        setState(available == null ? HIDDEN : AVAILABLE);
     }
 
     // ---- The banner ------------------------------------------------------------------------
@@ -379,12 +396,13 @@ final class Updater {
 
     private void onCloseTapped() {
         if (state == DOWNLOADING) {
-            if (cancelDownload()) setState(AVAILABLE);
+            if (cancelDownload()) restoreOffer();
             return;
         }
         if (state != AVAILABLE) return;
         pendingConfirm = null;
         if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
+        available = null;
         setState(HIDDEN);
     }
 
@@ -404,6 +422,7 @@ final class Updater {
                         + "\"Allow from this source\", then press Back to come back here. "
                         + "You only do this once.")
                 .setPositiveButton("Continue", (d, w) -> {
+                    if (!u.sameRelease(available)) return;
                     // commit(), not apply(): Android 11 may kill the app as soon as the setting
                     // is turned on, before a background write lands.
                     prefs.edit().putString("pending", u.toJson())
@@ -432,8 +451,7 @@ final class Updater {
         if (age < 0 || age > PENDING_MAX_AGE_MS) return;
         try {
             Update u = Update.from(new JSONObject(json));
-            if (!u.usable()) return;
-            available = u;
+            if (!u.sameRelease(available)) return;
             if (act.getPackageManager().canRequestPackageInstalls()) download(u);
             else toast("Update cancelled: IntoMovies isn't allowed to install updates.");
         } catch (org.json.JSONException ignored) { }
@@ -523,7 +541,7 @@ final class Updater {
                     ui.post(() -> {
                         if (gone() || currentDownload != download) return;
                         currentDownload = null;
-                        setState(AVAILABLE);
+                        restoreOffer();
                         toast("Update failed: " + why + ". Try again later.");
                     });
                 }
@@ -566,9 +584,7 @@ final class Updater {
                         }
                     } else {
                         pendingConfirm = confirm;
-                        if (u != null && !u.gone() && u.available != null) {
-                            u.setState(AVAILABLE);
-                        }
+                        if (u != null && !u.gone()) u.restoreOffer();
                     }
                 });
                 return;
@@ -594,7 +610,7 @@ final class Updater {
         new Handler(Looper.getMainLooper()).post(() -> {
             if (message != null) Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
             Updater u = active.get();
-            if (u != null && !u.gone() && u.available != null) u.setState(AVAILABLE);
+            if (u != null && !u.gone()) u.restoreOffer();
         });
     }
 

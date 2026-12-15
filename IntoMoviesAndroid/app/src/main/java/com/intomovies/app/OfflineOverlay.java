@@ -104,6 +104,10 @@ final class OfflineOverlay {
 
     boolean retryHasFocus() { return retryButton.hasFocus(); }
 
+    static boolean retryHttpError(boolean mainFrame, String method, int status) {
+        return mainFrame && "GET".equals(method) && status >= 500 && status < 600;
+    }
+
     void show() {
         boolean offline = !isOnline();
         errorTitle.setText(offline ? "No internet connection" : "Can't reach IntoMovies");

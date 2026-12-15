@@ -22,7 +22,7 @@ function el(tag, extra = {}) {
   }, extra);
 }
 
-function make(tv = true, parent) {
+function make(tv = true, parent, phoneSearch = false) {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -33,6 +33,15 @@ function make(tv = true, parent) {
   });
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   window.top = window.parent = parent || window;
+  if (phoneSearch) {
+    window.visualViewport = el('viewport',{width:720,height:100});
+    window.__imSearch = {cancel(){}, schedule(text, guesses, render){ render([{title:text}]); }};
+    const box = el('div', {isConnected:true, getBoundingClientRect:()=>({left:20,bottom:65,width:300})});
+    const input = el('input',{dataset:{},value:'Matrix',isConnected:true});
+    box.querySelector = () => input;
+    document.activeElement = input;
+    document.querySelector = s => s === '.header-tools' ? {querySelector:()=>box} : null;
+  }
   let t = 1000;
   const timers = new Set();
   function schedule(fn, ms, repeat) {
@@ -53,7 +62,7 @@ function make(tv = true, parent) {
     t = end;
   }
   vm.runInNewContext(src, {
-    document, window, location:{hostname:'player.example'},
+    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : 'player.example'},
     MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
@@ -66,6 +75,26 @@ function make(tv = true, parent) {
   });
   return {nodes, document, window, video, advance};
 }
+
+test('phone suggestions survive a cramped viewport but never reopen after dismissal', () => {
+  const {document,window} = make(false, null, true);
+  document.activeElement.emit('input', {});
+  const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+  const viewport = window.visualViewport;
+  const open = () => list.classList.contains('open');
+  function resize(height) { viewport.height = height; viewport.emit('resize'); }
+  assert.equal(open(), false);
+  resize(360);
+  assert.equal(open(), true);
+  assert.equal(list.children[0].children[0].textContent, 'Matrix');
+  resize(100);
+  assert.equal(open(), false);
+  resize(360);
+  assert.equal(open(), true);
+  window.emit('scroll');
+  resize(360);
+  assert.equal(open(), false);
+});
 
 function doubleTap(m, v) {
   for (let i = 0; i < 2; i++) {

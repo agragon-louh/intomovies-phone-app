@@ -1415,7 +1415,7 @@
         return;
       }
       activeSearchBox = searchBox;
-      if (!positionPhoneSuggest(searchBox)) return;
+      // The keyboard may leave no space until it closes. Keep the results ready.
       items.forEach((it) => {
         const row = document.createElement('button');
         row.type = 'button';
@@ -1443,7 +1443,7 @@
         });
         suggestDrop.appendChild(row);
       });
-      suggestDrop.classList.add('open');
+      if (positionPhoneSuggest(searchBox)) suggestDrop.classList.add('open');
     }
 
     // The site's controlled input is rewritten during React updates (including
@@ -1597,9 +1597,9 @@
       hidePhoneSuggest();
     }, true);
     const repositionOpenSuggest = () => {
-      if (!suggestDrop || !suggestDrop.classList.contains('open')) return;
-      if (activeSearchBox && activeSearchBox.isConnected) positionPhoneSuggest(activeSearchBox);
-      else hidePhoneSuggest();
+      if (!activeSearchBox || !suggestDrop || !suggestDrop.children.length) return;
+      if (!activeSearchBox.isConnected) hidePhoneSuggest();
+      else if (positionPhoneSuggest(activeSearchBox)) suggestDrop.classList.add('open');
     };
     window.addEventListener('scroll', hidePhoneSuggest, { passive: true });
     window.addEventListener('resize', repositionOpenSuggest);
