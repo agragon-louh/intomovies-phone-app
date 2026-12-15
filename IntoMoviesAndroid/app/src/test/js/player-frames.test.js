@@ -90,7 +90,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   return {nodes, document, window, video, advance};
 }
 
-test('phone player entry survives the watch page TV handler, while real exits still propagate', () => {
+test('embedded phone and TV fullscreen survive the watch page handler, while exits and site toggles propagate', () => {
   const site = 'intomovies.vercel.app';
   const frame = el('iframe', {closest: s => s === '.player' ? {} : null});
   function reachesPage(env, target, webkit = false) {
@@ -102,16 +102,17 @@ test('phone player entry survives the watch page TV handler, while real exits st
     env.document[key] = null;
     return propagated;
   }
-  const phone = make(false, null, false, site);
-  for (const webkit of [false, true]) {
-    assert.equal(reachesPage(phone, frame, webkit), false);
-    assert.equal(reachesPage(phone, null, webkit), true);
+  for (const tv of [false, true]) {
+    const main = make(tv, null, false, site);
+    for (const webkit of [false, true]) {
+      assert.equal(reachesPage(main, frame, webkit), false);
+      assert.equal(reachesPage(main, null, webkit), true);
+    }
+    assert.equal(reachesPage(main, el('iframe')), true);
+    assert.equal(reachesPage(main, el('section')), true);
+    assert.equal(reachesPage(make(tv, main.window, false, site), frame), true);
+    assert.equal(reachesPage(make(tv, main.window), frame), true);
   }
-  assert.equal(reachesPage(phone, el('iframe')), true);
-  assert.equal(reachesPage(phone, el('section')), true);
-  assert.equal(reachesPage(make(true, null, false, site), frame), true);
-  assert.equal(reachesPage(make(false, phone.window, false, site), frame), true);
-  assert.equal(reachesPage(make(false, phone.window), frame), true);
 });
 
 test('CineSrc closes only after a phone viewer picks a track, a single language or Off', () => {

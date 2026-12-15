@@ -281,7 +281,7 @@
     hideCss.textContent +=
       '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}' +
       'html.im-fs .server-bar{display:none!important}';
-    if (!TV && window === window.top) {
+    if (window === window.top) {
       // The site's TV handler exits fullscreen if its own toggle didn't initiate it.
       // Only shield entry from the embedded player. The player still receives its
       // own events, and normal exits (including Android Back) reach the page.
