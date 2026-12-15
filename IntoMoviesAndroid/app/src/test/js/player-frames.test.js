@@ -314,6 +314,19 @@ test('phone media keys play, seek and pause only the fullscreen frame', () => {
   assert.deepEqual(actual,[{playing:true,seconds:75},{playing:false,seconds:60}]);
 });
 
+test('the phone lock follows the fullscreen film and disconnects on exit, TV does not use it', () => {
+  for (const tv of [false, true]) {
+    const m = make(tv), film = m.video(), preview = m.video();
+    m.nodes.push(preview, film);
+    m.document.fullscreenElement = film;
+    const controls = [];
+    m.window.__imLockSync = resolve => controls.push(resolve && resolve());
+    m.window.__imFs(true);
+    m.window.__imFs(false);
+    assert.deepEqual(controls, tv ? [] : [film, null]);
+  }
+});
+
 test('phone double tap seeks the film even with a larger hidden video', () => {
   const m = make(false), v = m.video(), preview = m.video();
   preview.checkVisibility = ()=>false;
@@ -392,6 +405,38 @@ test('Back during CineSrc menu startup also dismisses the late provider dropdown
   for (const key of ['ok','right','right','ok','back']) m.window.__imTvKey(key);
   mount();
   m.advance(10);
+  assert.equal(open(), false);
+});
+
+test('CineSrc cancellation covers a slow mount without closing a reopened picker', () => {
+  for (const reopen of [false, true]) {
+    const {m, cc, mount, open, press, selected} = cineTv(true);
+    cc();
+    m.advance(80);
+    assert.equal(m.window.__imTvOsdBack(), true);
+    m.advance(70);
+    if (reopen) press('ok');
+    m.advance(30);
+    mount();
+    m.advance(600);
+    assert.equal(open(), reopen);
+    if (reopen) {
+      press('down','ok');
+      assert.equal(selected(), 'Spanish');
+    }
+  }
+});
+
+test('direct video fullscreen still reads and dismisses the surrounding CineSrc menu', () => {
+  const {m, v, cc, press, selected, open} = cineTv();
+  m.document.fullscreenElement = v;
+  cc();
+  m.advance(600);
+  press('down','ok');
+  assert.equal(selected(), 'Spanish');
+  assert.equal(open(), false);
+  cc();
+  press('back');
   assert.equal(open(), false);
 });
 
@@ -645,20 +690,122 @@ test('a hidden server cannot keep the picker hidden while the visible film is pa
   assert.equal(hidden(),false);
 });
 
-test('Back follows the visible child even if its open controls were temporarily hidden', () => {
+test('Back accepts one matching reply from the visible child and ignores stale replies', () => {
   const m = make(), box = el('section'), sent = [];
-  const source = {postMessage(data){ if (data.imTvKey) sent.push(data.imTvKey); }};
+  const source = {postMessage(data){ sent.push(data.imBackRequest); }};
   const frame = box.appendChild(el('iframe',{contentWindow:source}));
   m.document.fullscreenElement = box;
   m.nodes.push(frame);
   m.window.emit('message',{source,data:{imOsdOpen:true}});
   frame.checkVisibility = () => false;
-  assert.equal(m.window.__imTvOsdBack(), false);
+  assert.equal(m.window.__imTvOsdBack(1), false);
   frame.checkVisibility = () => true;
-  assert.equal(m.window.__imTvOsdBack(), true);
-  assert.deepEqual(sent,['back']);
-  m.window.emit('message',{source,data:{imOsdOpen:false}});
-  assert.equal(m.window.__imTvOsdBack(), false);
+  assert.equal(m.window.__imTvOsdBack(2), null);
+  const reply = (sender, id, handled) => m.window.emit('message',{source:sender,data:{imBackReply:id,handled}});
+  reply({}, 2, false);
+  reply(source, 1, false);
+  assert.equal(m.window.__imTvBackResult(2), null);
+  reply(source, 2, true);
+  reply(source, 2, false);
+  assert.equal(m.window.__imTvBackResult(2), true);
+  assert.deepEqual(sent,[2]);
+  m.window.__imTvOsdBack(3);
+  frame.checkVisibility = () => false;
+  reply(source, 3, false);
+  assert.equal(m.window.__imTvBackResult(3), true);
+});
+
+test('a replacement video does not inherit another video’s open captions or controls', () => {
+  for (const delay of [0, 550]) {
+    const m = make(), box = el('section');
+    m.document.fullscreenElement = box;
+    const videos = ['English','French'].map(label => {
+      const v = box.appendChild(m.video());
+      v.textTracks = [{label,kind:'captions',mode:'showing'}];
+      return v;
+    });
+    m.nodes.push(...videos);
+    let front = 0;
+    m.document.elementsFromPoint = () => [videos[front], videos[1-front], box];
+    for (const key of ['ok','right','right','ok']) m.window.__imTvKey(key);
+    assert.ok(m.document.documentElement.classList.contains('im-osd-open'));
+    front = 1;
+    m.advance(delay);
+    assert.equal(m.window.__imTvOsdBack(), false);
+    assert.equal(m.document.documentElement.classList.contains('im-osd-open'), false);
+    assert.equal(videos[1].textTracks[0].mode, 'showing');
+  }
+});
+
+test('queued Exit from a hidden server cannot close the active fullscreen player', () => {
+  const m = make(), box = el('section');
+  m.document.fullscreenElement = box;
+  let exits = 0;
+  m.document.exitFullscreen = async () => { exits++; };
+  const frames = [0,1].map(i => box.appendChild(el('iframe', {
+    contentWindow:{}, checkVisibility:()=>i === 1
+  })));
+  m.nodes.push(...frames);
+  frames.forEach((frame, i) => {
+    m.window.emit('message',{source:frame.contentWindow,data:{imExitFs:true}});
+    assert.equal(exits, i);
+  });
+});
+
+test('Back follows a nested server switch even without a playback or visibility report', () => {
+  const site = make(true, null, false, 'intomovies.vercel.app');
+  const queue = [];
+  function flush() { while (queue.length) queue.shift()(); }
+  function attach(parent, host, visible) {
+    const upstream = {postMessage(data) {
+      queue.push(() => parent.window.emit('message', {source:downstream, data}));
+    }};
+    const downstream = {postMessage(data) {
+      queue.push(() => child.window.emit('message', {source:upstream, data}));
+    }};
+    const child = make(true, upstream, false, host);
+    const frame = el('iframe',{contentWindow:downstream, checkVisibility:visible});
+    parent.nodes.push(frame);
+    return child;
+  }
+  const wrapper = attach(site, 'embedwave.cc', ()=>true);
+  site.document.fullscreenElement = site.nodes[0];
+  let visible = 0;
+  const servers = [0,1].map(i => {
+    const leaf = attach(wrapper, 'player.example', ()=>visible === i);
+    leaf.nodes.push(leaf.video());
+    return leaf;
+  });
+  site.window.__imFs(true);
+  flush();
+  for (const frame of [wrapper, ...servers]) frame.advance(3100);
+  flush();
+  const controls = i => servers[i].document.documentElement.classList.contains('im-osd-open');
+  function back(id, expected) {
+    assert.equal(site.window.__imTvOsdBack(id), null);
+    flush();
+    assert.equal(site.window.__imTvBackResult(id), expected);
+  }
+  site.window.__imTvKey('ok');
+  flush();
+  assert.equal(controls(0), true);
+  visible = 1;
+  back(1, false);
+  assert.equal(controls(0), true);
+  visible = 0;
+  back(2, true);
+  assert.equal(controls(0), false);
+  back(3, false);
+  visible = 1;
+  site.window.__imTvKey('ok');
+  flush();
+  visible = 0;
+  servers[0].document.emit('playing',{target:servers[0].nodes[0]});
+  flush();
+  back(4, false);
+  visible = 1;
+  back(5, true);
+  assert.equal(controls(1), false);
 });
 
 test('double tap preserves playback when the provider toggles it on the first tap', () => {

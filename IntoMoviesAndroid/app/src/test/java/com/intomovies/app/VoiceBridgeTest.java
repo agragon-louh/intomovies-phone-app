@@ -8,6 +8,12 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class VoiceBridgeTest {
+    @Test public void waitForTheCorrectSearchUiBeforeDeliveringSpeech() {
+        String script = VoiceBridge.applyQueryScript(java.util.Collections.singletonList("Matrix"));
+        assertEquals("location.origin==='https://intomovies.vercel.app'&&!!(" + script + ")",
+                VoiceBridge.whenReady(script));
+    }
+
     @Test public void allowsOnlyTopHttpsSiteWithMicCommand() {
         assertTrue(VoiceBridge.isAllowed("https", "intomovies.vercel.app", true, "mic"));
         assertTrue(VoiceBridge.isAllowed("https", "IntoMovies.Vercel.App", true, "mic"));

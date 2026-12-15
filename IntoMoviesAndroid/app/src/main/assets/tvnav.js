@@ -288,6 +288,7 @@
 
   window.addEventListener('keydown', function (e) {
     if (siteTv()) { stepAside(); return; }
+    window.__imNavTop = window.__imNavEdge = 0;
     if (!active || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
         e.altKey || e.ctrlKey || e.metaKey) return;
     var a = doc.activeElement;

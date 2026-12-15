@@ -5,6 +5,16 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class RecoveryTest {
+    @Test public void restoreOnlyRecentSelfUpdateSessionsForTheSameInstalledVersion() {
+        String app = "com.intomovies.app";
+        assertTrue(Updater.canRestoreConfirmation(5000, 8, 8, app, app, app));
+        assertFalse(Updater.canRestoreConfirmation(-1, 8, 8, app, app, app));
+        assertFalse(Updater.canRestoreConfirmation(3600001, 8, 8, app, app, app));
+        assertFalse(Updater.canRestoreConfirmation(5000, 9, 8, app, app, app));
+        assertFalse(Updater.canRestoreConfirmation(5000, 8, 8, app, "other", app));
+        assertFalse(Updater.canRestoreConfirmation(5000, 8, 8, app, app, null));
+    }
+
     @Test public void reconnectBeforeTheErrorKeepsOneRetryForTheFailedLoad() {
         OfflineOverlay.Reconnect recovery = new OfflineOverlay.Reconnect();
         recovery.startLoad();

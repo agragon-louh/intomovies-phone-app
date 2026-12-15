@@ -62,6 +62,10 @@ final class VoiceBridge {
         return script.append("])").toString();
     }
 
+    static String whenReady(String script) {
+        return "location.origin==='https://" + ALLOWED_HOST + "'&&!!(" + script + ")";
+    }
+
     static String jsQuote(String s) {
         StringBuilder out = new StringBuilder(s.length() + 4);
         out.append('\'');

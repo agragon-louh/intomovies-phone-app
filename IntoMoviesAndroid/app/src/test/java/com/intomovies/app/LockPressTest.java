@@ -8,6 +8,13 @@ import android.view.MotionEvent;
 import org.junit.Test;
 
 public class LockPressTest {
+    @Test public void playerVisibilityOnlyControlsTheUnlockedIcon() {
+        for (FullscreenTouchUi.LockMode mode : FullscreenTouchUi.LockMode.values()) {
+            assertEquals(mode, mode.effective(false));
+            assertEquals(FullscreenTouchUi.LockMode.FALLBACK, mode.effective(true));
+        }
+    }
+
     @Test public void videoTapHidesVisibleLockImmediatelyAndASeekDoesNotBringItBack() {
         assertEquals(FullscreenTouchUi.LockTap.SHOW_AFTER_DELAY, FullscreenTouchUi.lockTap(false, false, 900));
         assertEquals(FullscreenTouchUi.LockTap.HIDE, FullscreenTouchUi.lockTap(false, true, 650));

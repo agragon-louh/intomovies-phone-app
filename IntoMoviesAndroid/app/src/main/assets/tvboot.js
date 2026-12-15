@@ -219,6 +219,21 @@
     }
   }
 
+  // Clear edge marks before any watch-page handler can consume this key.
+  var edgeTimer;
+  window.addEventListener('keydown', function (e) {
+    clearTimeout(edgeTimer);
+    window.__imNavTop = window.__imNavEdge = 0;
+    if (e.key !== 'ArrowUp' || !document.documentElement.classList.contains('tv-mode')) return;
+    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
+    var prevEl = document.activeElement, prevY = window.scrollY;
+    edgeTimer = setTimeout(function () {
+      if (prevY <= 2 && window.scrollY <= 2 && document.activeElement === prevEl) {
+        window.__imNavTop = Date.now();
+      }
+    }, 50);
+  }, true);
+
   window.addEventListener('keydown', function (e) {
     if (!document.documentElement.classList.contains('tv-mode')) return;
     if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
@@ -278,17 +293,6 @@
         bottomPlay.focus({ preventScroll: true });
       }
     }
-  }, true);
-
-  window.addEventListener('keydown', function (e) {
-    if (e.key !== 'ArrowUp' || !document.documentElement.classList.contains('tv-mode')) return;
-    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
-    var prevEl = document.activeElement, prevY = window.scrollY;
-    setTimeout(function () {
-      if (prevY <= 2 && window.scrollY <= 2 && document.activeElement === prevEl) {
-        window.__imNavTop = Date.now();
-      }
-    }, 50);
   }, true);
 
   // ---- Inline bottom-keyboard search + Voice button --------------------------------------
@@ -727,32 +731,25 @@
     });
   }
 
+  var nextVoiceOpen = 0;
   window.__imVoiceSearch = function (query, alternatives) {
     var q = String(query || '').slice(0, 100);
-    clearTvSuggest();
+    if (document.querySelector('.tv-search-value')) enhanceSearchDialog();
     var openInput = document.querySelector('.im-search-input');
     if (openInput) {
+      nextVoiceOpen = 0;
+      clearTvSuggest();
       applyVoiceDraft(openInput, q, alternatives);
-      return;
+      return true;
     }
+    // The header can render before the site attaches its Search handler.
+    // Let Android retry delivery until the dialog actually accepts the draft.
     var searchBtn = document.querySelector('.tv-search');
-    if (!searchBtn) return;
-    searchBtn.click();
-    var tries = 0;
-    function waitDialog() {
-      if (document.querySelector('.tv-search-value')) {
-        enhanceSearchDialog();
-        var input = document.querySelector('.im-search-input');
-        if (input) applyVoiceDraft(input, q, alternatives);
-        return;
-      }
-      if (++tries < 25) {
-        setTimeout(waitDialog, 25);
-      } else {
-        suppressSearchFocus = false;
-      }
+    if (searchBtn && !document.querySelector('[data-tv-dialog]') && Date.now() >= nextVoiceOpen) {
+      nextVoiceOpen = Date.now() + 1500;
+      searchBtn.click();
     }
-    waitDialog();
+    return false;
   };
 
   window.__imTvImeClosed = function () {

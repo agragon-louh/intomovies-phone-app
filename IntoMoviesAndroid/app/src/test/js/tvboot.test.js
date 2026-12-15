@@ -65,6 +65,60 @@ test('stripSearchSuffix removes permanent Search: query text while leaving plain
   assert.strictEqual(stripSearchSuffix(''), '');
 });
 
+test('only the last unmoved Up at the top can transfer focus to the banner', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  const keys = [], timers = new Set();
+  const document = {
+    readyState:'loading', activeElement:{},
+    documentElement:{appendChild(){}, classList:{contains:()=>true}},
+    querySelector:()=>null, querySelectorAll:()=>[], createElement:()=>({}), addEventListener(){}
+  };
+  const window = {document, scrollY:0, addEventListener(name, fn) { if (name === 'keydown') keys.push(fn); }};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app'},
+    MutationObserver:class { observe() {} },
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
+  });
+  const press = key => keys.forEach(listener=>listener({key}));
+  function tick() { for (const fn of timers) fn(); timers.clear(); }
+  press('ArrowUp'); tick();
+  assert.ok(window.__imNavTop);
+  press('ArrowDown');
+  assert.strictEqual(window.__imNavTop, 0);
+  press('ArrowUp'); press('ArrowLeft'); tick();
+  assert.strictEqual(window.__imNavTop, 0);
+  press('ArrowUp'); tick();
+  press('ArrowUp'); document.activeElement = {}; tick();
+  assert.strictEqual(window.__imNavTop, 0);
+});
+
+test('a late TV dialog only acknowledges a voice result after the draft is filled', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  let now = 0, opens = 0, focused = 0;
+  const input = {focus(){ focused++; }};
+  const document = {
+    readyState:'loading', documentElement:{appendChild(){}},
+    querySelector(selector) {
+      if (selector === '.tv-search') return {click(){ opens++; }};
+      if (selector === '.im-search-input' && now >= 700) return input;
+      return null;
+    },
+    querySelectorAll:()=>[], createElement:()=>({}), addEventListener(){}
+  };
+  const window = {document, addEventListener(){}};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app'}, Date:{now:()=>now},
+    MutationObserver:class { observe() {} }, requestAnimationFrame:fn=>fn()
+  });
+  for (now = 0; now < 700; now += 250) assert.strictEqual(window.__imVoiceSearch('Dune'), false);
+  assert.strictEqual(window.__imVoiceSearch('Dune'), true);
+  assert.strictEqual(input.value, 'Dune');
+  assert.strictEqual(opens, 1);
+  assert.strictEqual(focused, 1);
+});
+
 for (const interruption of ['Clear and type', 'type', 'dictate', 'compose']) {
   const description = interruption === 'compose' ? 'TV search lets the keyboard confirm a candidate before navigating'
     : `can ${interruption} while a TV suggestion is being submitted`;
