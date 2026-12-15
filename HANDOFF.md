@@ -8,8 +8,8 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- **Version:** 1.1 (versionCode 2). Working toward v1.2: a good Android TV experience.
-- **Current branch:** `main` (locally fast-forward merged `bigger-features-pip-tv-updates` at `7bd7a85`; unpushed). `origin` is a **public** GitHub repo.
+- **Version:** 1.2 (versionCode 3).
+- **Current branch:** `main` (pushed to `origin` with GitHub release `v1.2` / `IntoMovies.apk` and live `updates-repo/update.json`). `origin` is a **public** GitHub repo.
 - **Plan:** `IntoMoviesAndroid/ROADMAP-v1.2.md`. Read the section "Revised after the TV test"
   first; it replaces the older items below it.
 - **Rule for v1.2:** the site has its own TV mode now. The site drives the TV experience; the
@@ -37,7 +37,7 @@ WebView. The website is the owner's brother's; this repo never changes it.
 - **On the TV (TCL 55C6K):**
   - v1.1 TV fixes: playback good, smooth; slight 24 fps judder on some films, judged fine.
   - Highlight build of 14 Dec: **not good** (replaced by site TV mode + current build).
-- **Ready for device testing (built on `main`):** `app-release.apk` (`402,165` bytes).
+- **Ready for device testing (built on `main` & published as `v1.2`):** `app-release.apk` (`402,157` bytes).
 
 ## Files not committed (on purpose)
 - `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,
