@@ -1736,8 +1736,25 @@
     return el.closest('.watch-page .player') && !el.closest('[data-tv-dialog], [role="dialog"]');
   }
 
+  // A sibling can move the watch player across the viewport boundary without
+  // a scroll, resize or mutation on the player itself. Keep watching it while
+  // offscreen so Home is re-enabled when the layout settles back.
+  const pipViewport = !TV && window === window.top && window.imInlinePip &&
+    typeof IntersectionObserver === 'function' ? new IntersectionObserver(() => {
+      if (pipMode === 'off') schedulePipCheck();
+    }, {threshold:[0, 0.00001]}) : null;
+  let observedPlayer = null;
+
   function refreshInlinePip(active) {
     if (TV || pipMode !== 'off') return;
+    if (pipViewport) {
+      const watch = document.querySelector('.watch-page .player');
+      if (watch !== observedPlayer) {
+        pipViewport.disconnect();
+        observedPlayer = watch;
+        if (watch) pipViewport.observe(watch);
+      }
+    }
     if (active === undefined || (window === window.top && active && !inWatchPlayer(active))) {
       const player = document.querySelector('.watch-page .player');
       active = player ? largestPlayerMedia(queryAllDeep('video, iframe', player).filter(inWatchPlayer), true) : null;

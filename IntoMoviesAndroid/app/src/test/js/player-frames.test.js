@@ -91,7 +91,10 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     },
     IntersectionObserver:class {
       constructor(callback) { this.callback = callback; }
-      observe(v) { this.callback([{intersectionRatio:v.offscreen ? 0 : 1}]); }
+      observe(v) {
+        v.reportIntersection = ratio => this.callback([{intersectionRatio:ratio}]);
+        v.reportIntersection(v.offscreen ? 0 : 1);
+      }
       disconnect() {}
     },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
@@ -324,6 +327,22 @@ test('Home readiness follows the final painted state after a provider fades out 
   e.paint();
   v.checkVisibility = () => true;
   e.document.emit('animationend', {target:v});
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle','playing']);
+});
+
+test('layout shifts outside the player disarm and restore Home without a scroll event', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  let y = 100;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+200});
+  v.play();
+  e.document.emit('playing', {target:v});
+  e.paint();
+  y = 1200;
+  e.document.reportIntersection(0);
+  e.paint();
+  y = 100;
+  e.document.reportIntersection(1);
   e.paint();
   assert.deepEqual(e.reports, ['playing','idle','playing']);
 });
