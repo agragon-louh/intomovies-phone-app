@@ -24,6 +24,8 @@ final class NavMode {
     private Mode mode = Mode.HIGHLIGHT;
     private boolean auto;            // the pointer is on because the page had nothing to highlight
     private long downAt = -1;
+    private Object okFocus;
+    private long focusGeneration;
     private boolean fired;
     private int empty;
     private boolean siteTv;
@@ -35,8 +37,17 @@ final class NavMode {
 
     Mode mode() { return mode; }
 
-    void okDown(long now) {
-        if (downAt < 0) { downAt = now; fired = false; }   // a key repeat keeps the first time
+    long focusGeneration() { return focusGeneration; }
+    void invalidateFocus() { focusGeneration++; }
+    boolean canFocusBanner(long request) {
+        return request == focusGeneration && downAt < 0 && mode == Mode.HIGHLIGHT;
+    }
+
+    void okDown(long now, Object focus) {
+        if (downAt >= 0) return;
+        downAt = now;
+        fired = false;
+        okFocus = focus;
     }
 
     boolean holdDue(long now) { return downAt >= 0 && !fired && now - downAt >= HOLD_MS; }
@@ -51,20 +62,25 @@ final class NavMode {
         return true;
     }
 
-    OkUp okUp() {
-        OkUp r = downAt < 0 ? OkUp.NONE : fired ? OkUp.HOLD_END : OkUp.TAP;
-        downAt = -1;
-        fired = false;
+    OkUp okUp(Object focus) {
+        // Replay only if the same native view still owns the press.
+        OkUp r = fired ? OkUp.HOLD_END : downAt >= 0 && focus == okFocus ? OkUp.TAP : OkUp.NONE;
+        cancelHold();
         return r;
     }
 
     /** Forget a press in progress (a video went fullscreen, the app paused). */
-    void cancelHold() { downAt = -1; fired = false; }
+    void cancelHold() {
+        downAt = -1;
+        fired = false;
+        okFocus = null;
+        invalidateFocus();
+    }
 
     /** Should the page be checked for items now? */
     boolean wantsPolls() { return mode == Mode.HIGHLIGHT || auto; }
 
-    void pageStarted() { empty = 0; }
+    void pageStarted() { empty = 0; invalidateFocus(); }
 
     /** count: items the page can highlight; 0 for none, -1 when the script isn't there. */
     Poll onPoll(int count) {

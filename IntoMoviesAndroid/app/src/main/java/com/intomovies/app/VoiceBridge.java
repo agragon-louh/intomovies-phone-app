@@ -62,6 +62,13 @@ final class VoiceBridge {
         return script.append("])").toString();
     }
 
+    static String whenReady(String script, boolean tv) {
+        String selector = tv ? ".im-search-input,.tv-search" : ".header-tools .search-box input:not(.im-phone-draft)";
+        return "(()=>{if(location.origin!=='https://" + ALLOWED_HOST + "'||"
+                + "typeof window.__imVoiceSearch!=='function'||!document.querySelector('" + selector
+                + "'))return false;" + script + ";return true})()";
+    }
+
     static String jsQuote(String s) {
         StringBuilder out = new StringBuilder(s.length() + 4);
         out.append('\'');

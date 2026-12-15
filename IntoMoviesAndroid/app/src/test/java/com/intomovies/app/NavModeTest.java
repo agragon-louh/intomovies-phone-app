@@ -7,6 +7,32 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class NavModeTest {
+    @Test public void okCannotActivateABannerThatAppearsDuringThePress() {
+        NavMode m = new NavMode();
+        Object web = new Object(), update = new Object();
+        m.okDown(1000, web);
+        assertFalse(m.canFocusBanner(m.focusGeneration()));
+        assertEquals(NavMode.OkUp.NONE, m.okUp(update));
+        m.okDown(1300, update);
+        assertEquals(NavMode.OkUp.TAP, m.okUp(update));
+        m.okDown(1500, update);
+        assertEquals(NavMode.OkUp.NONE, m.okUp(web));
+    }
+
+    @Test public void aLaterKeyOrPageChangeInvalidatesAnOutstandingBannerRequest() {
+        NavMode m = new NavMode();
+        long up = m.focusGeneration();
+        assertTrue(m.canFocusBanner(up));
+        m.invalidateFocus();
+        assertFalse(m.canFocusBanner(up));
+        long down = m.focusGeneration();
+        m.pageStarted();
+        assertFalse(m.canFocusBanner(down));
+        long next = m.focusGeneration();
+        m.cancelHold();
+        assertFalse(m.canFocusBanner(next));
+    }
+
     @Test public void siteTvModeIsNeverAnEmptyPage() {
         NavMode m = new NavMode();
         for (int i = 0; i < 10; i++) assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
@@ -17,12 +43,12 @@ public class NavModeTest {
     @Test public void siteTvModeKeepsTheOkHoldAndTapLogic() {
         NavMode m = new NavMode();
         m.assumeSiteTv(true);
-        m.okDown(0);                       // a short press is still a tap, replayed on release
-        assertEquals(NavMode.OkUp.TAP, m.okUp());
-        m.okDown(0);                       // a 1 s hold switches to the pointer and sends nothing
+        m.okDown(0, null);                       // a short press is still a tap, replayed on release
+        assertEquals(NavMode.OkUp.TAP, m.okUp(null));
+        m.okDown(0, null);                       // a 1 s hold switches to the pointer and sends nothing
         assertTrue(m.tick(1000));
         assertEquals(NavMode.Mode.POINTER, m.mode());
-        assertEquals(NavMode.OkUp.HOLD_END, m.okUp());
+        assertEquals(NavMode.OkUp.HOLD_END, m.okUp(null));
         assertTrue(m.siteTv());
     }
 
@@ -35,7 +61,7 @@ public class NavModeTest {
 
     @Test public void aHandPickedPointerStaysWhenTheSiteTvModeAppears() {
         NavMode m = new NavMode();
-        m.okDown(0); m.tick(1000); m.okUp();
+        m.okDown(0, null); m.tick(1000); m.okUp(null);
         assertEquals(NavMode.Poll.NONE, m.onPoll(NavMode.SITE_TV));
         assertEquals(NavMode.Mode.POINTER, m.mode());
     }
@@ -46,27 +72,27 @@ public class NavModeTest {
 
     @Test public void shortOkIsATap() {
         NavMode m = new NavMode();
-        m.okDown(0);
+        m.okDown(0, null);
         assertFalse(m.holdDue(999));
-        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        assertEquals(NavMode.OkUp.TAP, m.okUp(null));
         assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
     }
 
     @Test public void holdingOkForASecondSwitchesBothWays() {
         NavMode m = new NavMode();
-        m.okDown(0);
+        m.okDown(0, null);
         assertTrue(m.holdDue(1000));
         assertTrue(m.tick(1000));
         assertEquals(NavMode.Mode.POINTER, m.mode());
-        assertEquals(NavMode.OkUp.HOLD_END, m.okUp());   // the release is not a tap
-        m.okDown(5000);
+        assertEquals(NavMode.OkUp.HOLD_END, m.okUp(null));   // the release is not a tap
+        m.okDown(5000, null);
         assertTrue(m.tick(6000));
         assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
     }
 
     @Test public void aHoldSwitchesOnlyOncePerPress() {
         NavMode m = new NavMode();
-        m.okDown(0);
+        m.okDown(0, null);
         assertTrue(m.tick(1000));
         assertFalse(m.tick(2500));
         assertEquals(NavMode.Mode.POINTER, m.mode());
@@ -74,21 +100,21 @@ public class NavModeTest {
 
     @Test public void keyRepeatsDoNotRestartTheClock() {
         NavMode m = new NavMode();
-        m.okDown(0);
-        m.okDown(300);   // auto-repeat
+        m.okDown(0, null);
+        m.okDown(300, null);   // auto-repeat
         assertTrue(m.holdDue(1000));
     }
 
     @Test public void upWithoutDownDoesNothing() {
-        assertEquals(NavMode.OkUp.NONE, new NavMode().okUp());
+        assertEquals(NavMode.OkUp.NONE, new NavMode().okUp(null));
     }
 
     @Test public void cancelledHoldNeverFires() {
         NavMode m = new NavMode();
-        m.okDown(0);
+        m.okDown(0, null);
         m.cancelHold();
         assertFalse(m.tick(5000));
-        assertEquals(NavMode.OkUp.NONE, m.okUp());
+        assertEquals(NavMode.OkUp.NONE, m.okUp(null));
     }
 
     @Test public void emptyPageFallsBackToPointerAfterThreePolls() {
@@ -125,10 +151,10 @@ public class NavModeTest {
         for (int count : new int[]{4, NavMode.SITE_TV}) {
             NavMode m = new NavMode();
             m.onPoll(0); m.onPoll(0); m.onPoll(0);
-            m.okDown(100);
+            m.okDown(100, null);
             assertEquals(NavMode.Poll.NONE, m.onPoll(count));
             assertEquals(NavMode.Mode.POINTER, m.mode());
-            assertEquals(NavMode.OkUp.TAP, m.okUp());
+            assertEquals(NavMode.OkUp.TAP, m.okUp(null));
             assertEquals(NavMode.Poll.TO_HIGHLIGHT, m.onPoll(count));
         }
     }
@@ -136,16 +162,16 @@ public class NavModeTest {
     @Test public void automaticFallbackCannotStealAHighlightPress() {
         NavMode m = new NavMode();
         m.onPoll(0); m.onPoll(0);
-        m.okDown(100);
+        m.okDown(100, null);
         assertEquals(NavMode.Poll.NONE, m.onPoll(0));
         assertEquals(NavMode.Mode.HIGHLIGHT, m.mode());
-        assertEquals(NavMode.OkUp.TAP, m.okUp());
+        assertEquals(NavMode.OkUp.TAP, m.okUp(null));
         assertEquals(NavMode.Poll.TO_POINTER, m.onPoll(0));
     }
 
     @Test public void aModeChosenByHandIsNotOverriddenByPolls() {
         NavMode m = new NavMode();
-        m.okDown(0); m.tick(1000); m.okUp();             // viewer chose the pointer
+        m.okDown(0, null); m.tick(1000); m.okUp(null);             // viewer chose the pointer
         assertFalse(m.wantsPolls());
         assertEquals(NavMode.Poll.NONE, m.onPoll(4));
         assertEquals(NavMode.Mode.POINTER, m.mode());

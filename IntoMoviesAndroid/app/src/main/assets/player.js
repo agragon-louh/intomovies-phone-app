@@ -773,6 +773,7 @@
   // ---- Netflix-style TV fullscreen OSD ---------------------------------------------------
 
   let osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
+  let osdVideo = null;
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
@@ -783,6 +784,10 @@
   // A player hidden during a server change does not resend its open state on return.
   // Remember each child's state, but let only the current player claim Back.
   function syncChildOsd(active) {
+    if (osdVideo && osdVideo !== active) {
+      osdState.visible = osdState.ccOpen = false;
+      renderOsd(null);
+    }
     const open = !!(active && active.tagName === 'IFRAME' && openChildren.has(active.contentWindow));
     if (childOsdOpen === open) return;
     childOsdOpen = open;
@@ -901,6 +906,7 @@
   // CineSrc mounts just the chosen track on the video. Mirror its actual menu
   // in the TV picker so the provider still fetches and remembers each choice.
   let cinePicker = null;
+  let cineRequest = 0;
   function cineTrigger(v) {
     const controller = cineSrc && v.closest('media-controller');
     return controller && controller.querySelector('button[aria-label="Subtitle settings"]');
@@ -915,13 +921,19 @@
     if (!picker) return;
     cinePicker = null;
     const menu = cineMenu(picker);
-    if (menu) dismissSettings(menu);
+    if (menu) {
+      picker.dismissed = true;
+      dismissSettings(menu);
+    }
     picker.root.classList.remove('im-cine-cc');
     osdState.ccOpen = false;
   }
 
   function openCinePicker(v, trigger) {
-    const root = fullscreenTarget() || v.closest('media-controller');
+    const request = ++cineRequest;
+    // The video can be fullscreen by itself while its menu remains in the controller.
+    const controller = v.closest('media-controller'), fs = fullscreenTarget();
+    const root = fs && containsDeep(fs, controller) ? fs : controller;
     const picker = cinePicker = { v, root, rows: [], busy: true };
     root.classList.add('im-cine-cc');
     osdState.ccOpen = true;
@@ -934,10 +946,10 @@
       if (picker !== cinePicker) {
         // Back or fullscreen exit can precede the provider's first render.
         // Don't leave its dropdown behind or close a newly opened picker.
-        if (!cinePicker) {
-          const lateMenu = cineMenu(picker);
-          if (lateMenu) dismissSettings(lateMenu);
-        }
+        if (request !== cineRequest || picker.dismissed) return;
+        const lateMenu = cineMenu(picker);
+        if (lateMenu) dismissSettings(lateMenu);
+        else if (performance.now() < deadline) setTimeout(opened, 40);
         return;
       }
       if (!refreshCineRows(picker)) {
@@ -1256,6 +1268,7 @@
 
   function renderOsd(v, fromTick) {
     if (!TV) return;
+    osdVideo = osdState.visible ? v : null;
     if (cinePicker && (!osdState.visible || cinePicker.v !== v ||
         (fromTick && !cinePicker.busy && !refreshCineRows(cinePicker)))) closeCinePicker();
     ensureOsd();
@@ -1344,9 +1357,9 @@
     if (!osdTickTimer) {
       osdTickTimer = setInterval(() => {
         if (osdState.visible) {
-          const vid = activeVideo();
-          if (!vid) osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
-          renderOsd(vid, true);
+          const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+          syncChildOsd(active);
+          if (osdState.visible) renderOsd(active, true);
         }
       }, 500);
     }
@@ -1356,12 +1369,7 @@
     // Validate child windows against the same snapshot used for video selection and relay.
     syncPlaying(active);
     const fs = fullscreenTarget();
-    syncChildOsd(active);
     const v = active && active.tagName === 'VIDEO' ? active : null;
-    if (!v && osdState.visible) {
-      osdState.visible = osdState.ccOpen = false;
-      renderOsd(null);
-    }
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
       const endPrompt = findPromptButton();
       if (endPrompt) {
@@ -1372,11 +1380,6 @@
       }
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
-      if (cinePicker && cinePicker.v !== v) {
-        closeCinePicker();
-        renderOsd(v);
-        return;
-      }
       if (cinePicker && cinePickerKey(key, cinePicker)) {
         renderOsd(v);
         return;
@@ -1499,6 +1502,7 @@
 
   function setFullscreen(on) {
     inFullscreen = !!on;
+    if (!inFullscreen) backRequest = null;
     ensureStyle();
     if (document.documentElement) {
       document.documentElement.classList.toggle('im-fs', inFullscreen);
@@ -1566,12 +1570,14 @@
   window.__imMedia = mediaCommand;
 
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
-  function activePlaying(active = largestPlayerMedia(queryAllDeep('video, iframe'), true)) {
+  function activePlaying(active) {
     if (!active) return false;
     return active.tagName === 'IFRAME' ? playingChildren.has(active.contentWindow)
       : !active.paused && !active.ended;
   }
-  function syncPlaying(active) {
+  function syncPlaying(active = largestPlayerMedia(queryAllDeep('video, iframe'), true)) {
+    // Switching a retained server need not produce another controls event.
+    if (TV) syncChildOsd(active);
     const playing = activePlaying(active);
     if (playing !== isPlaying) notifyPlaying(playing);
   }
@@ -1610,7 +1616,9 @@
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
     const queryFs = () => {
-      isPlaying = activePlaying();
+      const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+      if (TV) syncChildOsd(active);
+      isPlaying = activePlaying(active);
       syncEmbedWaveUi();
       const osdOpen = !!(osdState.visible || childOsdOpen);
       try {
@@ -1631,9 +1639,42 @@
     return !!childFrame(source, frames, controlsOnly, document.fullscreenElement || document.webkitFullscreenElement);
   }
 
+  // A cached open flag can lag a server switch. Route Back to the painted
+  // leaf and return its answer up the same chain before Android exits.
+  let backRequest = null;
+  function answerBack(handled) {
+    backRequest.result = handled;
+    if (window !== window.parent) {
+      window.parent.postMessage({imBackReply:backRequest.id, handled}, '*');
+    }
+  }
+
+  function routeBack(id) {
+    const media = queryAllDeep('video, iframe');
+    const active = largestPlayerMedia(media, true);
+    syncChildOsd(active);
+    const request = backRequest = {id, result:null};
+    if (active && active.tagName === 'IFRAME' && active.contentWindow) {
+      request.child = active.contentWindow;
+      request.child.postMessage({imBackRequest:id}, '*');
+    } else {
+      const open = !!(active && osdState.visible);
+      if (open) handleTvKey('back', true, media, active);
+      answerBack(open);
+    }
+    return request.result;
+  }
+
+  window.__imTvOsdBack = routeBack;
+  window.__imTvBackResult = id => backRequest && backRequest.id === id ? backRequest.result : null;
+
   window.addEventListener('message', e => {
     if (!e.data) return;
     if (e.source === window.parent) {
+      if (TV && window.parent !== window && Number.isInteger(e.data.imBackRequest)) {
+        routeBack(e.data.imBackRequest);
+        return;
+      }
       if (typeof e.data.imMedia === 'string') {
         mediaCommand(e.data.imMedia, e.data.imOuter === true);
       }
@@ -1645,7 +1686,15 @@
       }
       return;
     }
-    const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean';
+    if (TV && backRequest && backRequest.result === null && backRequest.child === e.source &&
+        e.data.imBackReply === backRequest.id && typeof e.data.handled === 'boolean') {
+      const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+      // Never exit a replacement player on a late reply from the old one.
+      answerBack(!active || active.contentWindow !== e.source || e.data.handled);
+      return;
+    }
+    const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
+      || e.data.imExitFs === true;
     const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
       const active = reportsState ? largestPlayerMedia(media, true) : null;
@@ -1653,31 +1702,22 @@
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
+      if (typeof e.data.imOsdOpen === 'boolean') {
+        if (e.data.imOsdOpen) openChildren.add(e.source);
+        else openChildren.delete(e.source);
+        syncChildOsd(active);
+      }
       if (typeof e.data.imPlaying === 'boolean') {
         if (e.data.imPlaying) playingChildren.add(e.source);
         else playingChildren.delete(e.source);
         syncPlaying(active);
         if (!isPlaying) checkPromptSoon();
       }
-      if (typeof e.data.imOsdOpen === 'boolean') {
-        if (e.data.imOsdOpen) openChildren.add(e.source);
-        else openChildren.delete(e.source);
-        syncChildOsd(active);
-      }
-      if (e.data.imExitFs === true) {
+      if (e.data.imExitFs === true && active && active.contentWindow === e.source) {
         requestExitFullscreen();
       }
     }
   });
-
-  window.__imTvOsdBack = () => {
-    const media = queryAllDeep('video, iframe');
-    const active = largestPlayerMedia(media, true);
-    syncChildOsd(active);
-    if (!childOsdOpen && !(active && active.tagName === 'VIDEO' && osdState.visible)) return false;
-    handleTvKey('back', true, media, active);
-    return true;
-  };
 
   // ---- Phone voice + predictive search (top frame of intomovies.vercel.app) ----------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {

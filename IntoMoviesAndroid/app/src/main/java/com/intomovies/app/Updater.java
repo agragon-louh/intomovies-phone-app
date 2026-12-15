@@ -57,6 +57,7 @@ final class Updater {
     /** The Updater of the live activity, so the install receiver can reset its banner. */
     private static WeakReference<Updater> active = new WeakReference<>(null);
     private static Intent pendingConfirm;
+    private static final String CONFIRM_INSTALL = "android.content.pm.action.CONFIRM_INSTALL";
 
     static final class Update {
         int code;
@@ -195,10 +196,43 @@ final class Updater {
         return true;
     }
 
-    private void launchPendingConfirm() {
-        Intent confirm = pendingConfirm;
-        if (confirm == null || gone()) return;
+    private static void clearConfirmation(SharedPreferences prefs) {
         pendingConfirm = null;
+        if (prefs.contains("confirmSession")) {
+            prefs.edit().remove("confirmSession").remove("confirmInstaller").remove("confirmAt")
+                    .remove("confirmVersion").apply();
+        }
+    }
+
+    static boolean canRestoreConfirmation(long age, int installed, int original, String app,
+                                          String installer, String target) {
+        return age >= 0 && age <= PENDING_MAX_AGE_MS && installed == original
+                && app.equals(installer) && app.equals(target);
+    }
+
+    // Retain only the identity of the system installer and its session across process death.
+    private Intent restoredConfirmation() {
+        int id = prefs.getInt("confirmSession", -1);
+        if (id < 0 || available == null) return null;
+        try {
+            PackageInstaller.SessionInfo info = act.getPackageManager().getPackageInstaller().getSessionInfo(id);
+            long age = System.currentTimeMillis() - prefs.getLong("confirmAt", 0);
+            if (info == null || !canRestoreConfirmation(age, BuildConfig.VERSION_CODE,
+                    prefs.getInt("confirmVersion", -1), act.getPackageName(),
+                    info.getInstallerPackageName(), info.getAppPackageName())) return null;
+            ComponentName installer = ComponentName.unflattenFromString(prefs.getString("confirmInstaller", ""));
+            if (installer == null) return null;
+            return new Intent(CONFIRM_INSTALL).setComponent(installer)
+                    .putExtra(PackageInstaller.EXTRA_SESSION_ID, id);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private void launchPendingConfirm() {
+        Intent confirm = pendingConfirm != null ? pendingConfirm : restoredConfirmation();
+        clearConfirmation(prefs);
+        if (confirm == null || gone()) return;
         if (!isSystemActivity(act, confirm)) {
             restoreOffer();
             toast(act.getString(R.string.update_installer_unavailable));
@@ -422,7 +456,7 @@ final class Updater {
             return;
         }
         if (state != AVAILABLE) return;
-        pendingConfirm = null;
+        clearConfirmation(prefs);
         if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
         available = null;
         setState(HIDDEN);
@@ -498,7 +532,7 @@ final class Updater {
         if (state == DOWNLOADING || state == INSTALLING) return;
         UpdateDownload download = new UpdateDownload();
         currentDownload = download;
-        pendingConfirm = null;
+        clearConfirmation(prefs);
         setState(DOWNLOADING);
         Context app = act.getApplicationContext();
 
@@ -594,8 +628,9 @@ final class Updater {
     /** Android's answer about the install (from {@link InstallReceiver}). */
     static void onInstallStatus(Context ctx, Intent i) {
         int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        SharedPreferences prefs = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE);
         if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            new Handler(Looper.getMainLooper()).post(() -> pendingConfirm = null);
+            clearConfirmation(prefs);
         }
         if (status == PackageInstaller.STATUS_SUCCESS) return;   // the app is being replaced
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
@@ -608,20 +643,23 @@ final class Updater {
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    Updater u = active.get();
-                    if (u != null && !u.gone() && u.resumed && !u.videoMode) {
-                        pendingConfirm = null;
-                        try {
-                            u.act.startActivity(confirm);
-                        } catch (Exception ignored) {
-                            failed(ctx, ctx.getString(R.string.update_installer_unavailable));
-                        }
-                    } else {
-                        pendingConfirm = confirm;
-                        if (u != null && !u.gone()) u.restoreOffer();
+                // InstallReceiver runs on the main thread. Save before returning from onReceive.
+                clearConfirmation(prefs);
+                pendingConfirm = confirm;
+                Updater u = active.get();
+                if (u != null && !u.gone() && u.resumed && !u.videoMode) {
+                    u.launchPendingConfirm();
+                } else {
+                    int id = confirm.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+                    ComponentName installer = confirm.resolveActivity(ctx.getPackageManager());
+                    if (id >= 0 && CONFIRM_INSTALL.equals(confirm.getAction()) && installer != null) {
+                        prefs.edit().putInt("confirmSession", id)
+                                .putString("confirmInstaller", installer.flattenToString())
+                                .putLong("confirmAt", System.currentTimeMillis())
+                                .putInt("confirmVersion", BuildConfig.VERSION_CODE).apply();
                     }
-                });
+                    if (u != null && !u.gone()) u.restoreOffer();
+                }
                 return;
             }
             failed(ctx, ctx.getString(R.string.update_installer_unavailable));

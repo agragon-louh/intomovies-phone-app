@@ -65,6 +65,34 @@ test('stripSearchSuffix removes permanent Search: query text while leaving plain
   assert.strictEqual(stripSearchSuffix(''), '');
 });
 
+test('only the last unmoved Up at the top can transfer focus to the banner', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  const keys = [], timers = new Set();
+  const document = {
+    readyState:'loading', activeElement:{},
+    documentElement:{appendChild(){}, classList:{contains:()=>true}},
+    querySelector:()=>null, querySelectorAll:()=>[], createElement:()=>({}), addEventListener(){}
+  };
+  const window = {document, scrollY:0, addEventListener(name, fn) { if (name === 'keydown') keys.push(fn); }};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app'},
+    MutationObserver:class { observe() {} },
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
+  });
+  const press = key => keys.forEach(listener=>listener({key}));
+  function tick() { for (const fn of timers) fn(); timers.clear(); }
+  press('ArrowUp'); tick();
+  assert.ok(window.__imNavTop);
+  press('ArrowDown');
+  assert.strictEqual(window.__imNavTop, 0);
+  press('ArrowUp'); press('ArrowLeft'); tick();
+  assert.strictEqual(window.__imNavTop, 0);
+  press('ArrowUp'); tick();
+  press('ArrowUp'); document.activeElement = {}; tick();
+  assert.strictEqual(window.__imNavTop, 0);
+});
+
 for (const interruption of ['Clear and type', 'type', 'dictate', 'compose']) {
   const description = interruption === 'compose' ? 'TV search lets the keyboard confirm a candidate before navigating'
     : `can ${interruption} while a TV suggestion is being submitted`;
