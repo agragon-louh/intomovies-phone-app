@@ -141,7 +141,8 @@ final class TvCursor {
             if (arrow) move(k, e.getRepeatCount());
             else if (e.getRepeatCount() == 0) press();
         } else if (e.getAction() == KeyEvent.ACTION_UP && ok) {
-            release();
+            if (e.isCanceled()) cancelPress();
+            else release();
         }
         return true;
     }

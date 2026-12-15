@@ -853,6 +853,7 @@ public class MainActivity extends Activity {
         }
         if (e.getAction() != android.view.KeyEvent.ACTION_UP) return false;
         ui.removeCallbacks(holdTick);
+        if (e.isCanceled()) nav.cancelHold();
         NavMode.OkUp up = nav.okUp();
         if (up == NavMode.OkUp.HOLD_END) return true;
         if (!highlight) return false;                  // the pointer handles its own tap

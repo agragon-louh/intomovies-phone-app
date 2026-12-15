@@ -37,6 +37,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   if (phoneSearch) {
     document.createElement = tag => {
       const node = el(tag);
+      Object.defineProperty(node, 'innerHTML', {set(html) { if (!html) this.children = []; }});
       node.focus = () => {
         document.activeElement?.emit('blur');
         document.activeElement = node;
@@ -127,6 +128,31 @@ test('phone keyboard focus can move into suggestions and out without a stale blu
   advance(150);
   assert.equal(list.classList.contains('open'), false);
 });
+
+for (const direction of ['ArrowUp', 'ArrowDown']) {
+  test(`phone keyboard shows late matches on ${direction} without replacing the focused result`, () => {
+    const {document,window,advance} = make(false, null, true);
+    window.visualViewport.height = 360;
+    const input = document.activeElement;
+    let publish;
+    window.__imSearch.schedule = (text,guesses,render) => { publish = render; };
+    input.emit('input', {});
+    publish([{title:'Matrix Reloaded'}]);
+    const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+    const key = key => document.activeElement.emit('keydown', {key,preventDefault(){}});
+    key('ArrowDown');
+    const focused = document.activeElement;
+    publish([{title:'The Matrix'}]);
+    advance(150);
+    assert.equal(document.activeElement, focused);
+    assert.equal(list.children[0], focused);
+    key(direction);
+    advance(150);
+    assert.equal(list.children[0].children[0].textContent,'The Matrix');
+    assert.equal(document.activeElement, direction === 'ArrowUp' ? input : list.children[0]);
+    assert.equal(list.classList.contains('open'),true);
+  });
+}
 
 function doubleTap(m, v) {
   for (let i = 0; i < 2; i++) {

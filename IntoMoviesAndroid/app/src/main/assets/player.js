@@ -1357,9 +1357,10 @@
       '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>' +
       '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
 
-    let suggestDrop = null, activeSearchBox = null;
+    let suggestDrop = null, activeSearchBox = null, pendingPhoneResults = null;
     function hidePhoneSuggest() {
       if (window.__imSearch) window.__imSearch.cancel();
+      pendingPhoneResults = null;
       activeSearchBox = null;
       if (suggestDrop) {
         suggestDrop.classList.remove('open');
@@ -1392,6 +1393,14 @@
       suggestDrop.style.left = left + 'px';
       suggestDrop.style.top = top + 'px';
       suggestDrop.style.maxHeight = maxH + 'px';
+      return true;
+    }
+
+    function applyPhoneResults() {
+      if (!pendingPhoneResults) return false;
+      const render = pendingPhoneResults;
+      pendingPhoneResults = null;
+      render();
       return true;
     }
 
@@ -1435,6 +1444,10 @@
           if (e.key === 'ArrowDown') {
             e.preventDefault();
             if (row.nextElementSibling) row.nextElementSibling.focus();
+            else if (applyPhoneResults()) {
+              if (suggestDrop.classList.contains('open')) suggestDrop.children[0].focus();
+              else input.focus();
+            }
           } else if (e.key === 'ArrowUp' || e.key === 'Escape') {
             e.preventDefault();
             if (e.key === 'ArrowUp' && row.previousElementSibling) row.previousElementSibling.focus();
@@ -1481,8 +1494,12 @@
         hidePhoneSuggest();
         if (!window.__imSearch || document.activeElement !== input) return;
         window.__imSearch.schedule(input.value, alternatives, items => {
-          if (document.activeElement === input && input.isConnected) {
-            showPhoneSuggest(items, input, searchBox, onBlur);
+          if (!input.isConnected) return;
+          const render = () => showPhoneSuggest(items, input, searchBox, onBlur);
+          if (document.activeElement === input) render();
+          else if (activeSearchBox === searchBox && suggestDrop.contains(document.activeElement)) {
+            // Keep Enter bound to the chosen row until the viewer leaves the list.
+            pendingPhoneResults = render;
           }
         });
       };
@@ -1510,8 +1527,10 @@
       };
       if (draft) {
         input.addEventListener('click', reopen);
+        input.addEventListener('focus', applyPhoneResults);
       } else {
         input.addEventListener('focus', () => {
+          if (applyPhoneResults()) return;
           if (document.querySelector('.watch-page')) startPhoneDraft(input.value, undefined, true);
           else reopen();
         });
