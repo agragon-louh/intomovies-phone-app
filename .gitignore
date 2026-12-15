@@ -6,3 +6,6 @@ IntoMoviesAndroid/app/build/
 IntoMoviesAndroid/.gradle/
 IntoMoviesAndroid/.kotlin/
 IntoMoviesAndroid/local.properties
+IntoMoviesAndroid/keystore.properties
+*.jks
+*.keystore
