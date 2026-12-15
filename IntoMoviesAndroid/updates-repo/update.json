@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.2.3",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.3/IntoMovies.apk",
-  "notes": "Fixed videos shrinking back into the page after rotating to landscape. Choosing a subtitle or Off now closes supported menus on phones and tablets."
+  "versionCode": 7,
+  "versionName": "1.2.4",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.4/IntoMovies.apk",
+  "notes": "Tap the video again to hide the lock icon. Improved menu scrolling on phones and tablets, TV fullscreen, subtitle selection and remote playback."
 }
