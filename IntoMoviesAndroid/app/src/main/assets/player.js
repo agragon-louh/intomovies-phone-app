@@ -390,6 +390,7 @@
   function hookShadowRoot(sr) {
     if (!sr || (hookedShadowRoots && hookedShadowRoots.has(sr))) return;
     if (hookedShadowRoots) hookedShadowRoots.add(sr);
+    if (!TV && pipMode !== 'off') stylePipRoot(sr);
     if (TV && host !== 'intomovies.vercel.app' && !sr.querySelector('style[data-im-shadow]')) {
       const sh = document.createElement('style');
       sh.setAttribute('data-im-shadow', '1');
@@ -405,11 +406,15 @@
     sr.addEventListener('playing', onMediaPlayEvent, true);
     sr.addEventListener('pause', onMediaPauseEvent, true);
     sr.addEventListener('ended', onMediaEndedEvent, true);
-    if (!TV) watchStreamChanges(sr);
+    if (!TV) {
+      watchStreamChanges(sr);
+      observePipMedia(sr);
+    }
     if (TV && host !== 'intomovies.vercel.app') {
       sr.addEventListener('timeupdate', onPromptTimeUpdate, true);
       sr.addEventListener('seeked', onPromptSeeked, true);
     }
+    watchBuffering(sr);
   }
 
   function queryAllDeep(selector, root) {
@@ -445,21 +450,21 @@
     return el;
   }
 
-  function largestPlayerMedia(media, includeFrames) {
+  function largestPlayerMedia(media, includeFrames, preferPlaying = false) {
     const fs = fullscreenTarget();
     // Providers sometimes put all input on a wrapper. Include those videos in
     // the browser's stacking and clipping test, then restore the exact inline
     // styles before any input event or player command can be delivered.
     const restore = [];
     try {
-      if (includeFrames && media.length > 1) {
+      if (includeFrames) {
         for (const el of media) {
           if (el === fs || getComputedStyle(el).pointerEvents !== 'none' || !isPlayerMedia(el, fs)) continue;
           restore.push([el, el.getAttribute('style')]);
           el.style.setProperty('pointer-events', 'auto', 'important');
         }
       }
-      return pickPlayerMedia(media, includeFrames, fs);
+      return pickPlayerMedia(media, includeFrames, fs, preferPlaying);
     } finally {
       for (const [el, style] of restore) {
         if (style === null) el.removeAttribute('style');
@@ -468,8 +473,8 @@
     }
   }
 
-  function pickPlayerMedia(media, includeFrames, fs) {
-    let best = null, area = 0;
+  function pickPlayerMedia(media, includeFrames, fs, preferPlaying) {
+    let best = null, area = 0, bestPlaying = false;
     for (const v of media) {
       if (v.tagName !== 'VIDEO' && !(includeFrames && v.tagName === 'IFRAME')) continue;
       if (!isPlayerMedia(v, fs)) continue;
@@ -489,7 +494,12 @@
         }
       }
       const a = w * h;
-      if (a > area) { area = a; best = v; }
+      const playing = preferPlaying && activePlaying(v);
+      if (playing !== bestPlaying ? playing : a > area) {
+        area = a;
+        best = v;
+        bestPlaying = playing;
+      }
     }
     return best;
   }
@@ -1155,31 +1165,38 @@
     }
   }
 
+  let promptRetries = [];
+  function cancelPromptRetries() {
+    promptRetries.forEach(id => clearTimeout(id));
+    promptRetries = [];
+  }
   function checkPromptSoon() {
-    if (!TV || host === 'intomovies.vercel.app') return;
-    requestAnimationFrame(syncPromptHighlight);
-    setTimeout(syncPromptHighlight, 250);
-    setTimeout(syncPromptHighlight, 800);
-    setTimeout(syncPromptHighlight, 2000);
+    if (!TV || host === 'intomovies.vercel.app' || !promptObserver) return;
+    // Pause, ended and child-player updates can arrive in one burst.
+    cancelPromptRetries();
+    schedulePromptScan();
+    promptRetries = [250, 800, 2000].map(ms => setTimeout(schedulePromptScan, ms));
   }
 
   let promptObserver = null, promptScanRaf = false;
+  function schedulePromptScan() {
+    if (!promptObserver || promptScanRaf) return;
+    promptScanRaf = true;
+    requestAnimationFrame(() => {
+      promptScanRaf = false;
+      if (promptObserver) syncPromptHighlight();
+    });
+  }
   function syncPromptObserver() {
     if (!TV || host === 'intomovies.vercel.app' || typeof MutationObserver !== 'function') return;
     const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
     if (!fs) {
+      cancelPromptRetries();
       if (promptObserver) { promptObserver.disconnect(); promptObserver = null; }
       return;
     }
     if (promptObserver || !document.documentElement) return;
-    promptObserver = new MutationObserver(() => {
-      if (promptScanRaf) return;
-      promptScanRaf = true;
-      requestAnimationFrame(() => {
-        promptScanRaf = false;
-        syncPromptHighlight();
-      });
-    });
+    promptObserver = new MutationObserver(schedulePromptScan);
     promptObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
@@ -1188,11 +1205,11 @@
     const now = performance.now();
     if (now - lastSkipCheck < 400) return;
     lastSkipCheck = now;
-    requestAnimationFrame(syncPromptHighlight);
+    schedulePromptScan();
   }
   function onPromptSeeked(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
-    requestAnimationFrame(syncPromptHighlight);
+    schedulePromptScan();
   }
 
   if (TV && host !== 'intomovies.vercel.app') {
@@ -1501,7 +1518,13 @@
   }
 
   function setFullscreen(on) {
+    if (inFullscreen && !on) clearStall();
     inFullscreen = !!on;
+    // Native custom views can open or close without Android leaving PiP.
+    if (!TV && window === window.top && pipMode !== 'off') {
+      setPip(inFullscreen ? 'fullscreen' : 'inline');
+    }
+    if (!TV && window.imInlinePip) refreshInlinePip();
     if (!inFullscreen) backRequest = null;
     ensureStyle();
     if (document.documentElement) {
@@ -1569,16 +1592,238 @@
   }
   window.__imMedia = mediaCommand;
 
+  // PiP keeps the original media and subtitle selection alive. Remove only the
+  // presentation overrides on exit, even if a new cue appeared while minimized.
+  const pipCaptions =
+    'video::-webkit-media-text-track-container{display:none!important}' +
+    'video::cue{color:transparent!important;background:transparent!important;text-shadow:none!important}' +
+    '.jw-captions,.jw-text-track-display,.vjs-text-track-display,.plyr__captions,' +
+    '.shaka-text-container,[style*="--subtitle-overlay-bottom"]>div{visibility:hidden!important;opacity:0!important}';
+  const pipLayout =
+    '*{visibility:hidden!important}' +
+    '[data-im-pip-path]{transform:none!important;filter:none!important;perspective:none!important;' +
+    'backdrop-filter:none!important;animation-duration:0s!important;animation-delay:0s!important;' +
+    'transition:none!important;border:0!important;' +
+    'contain:none!important;will-change:auto!important;clip-path:none!important;overflow:visible!important}' +
+    '[data-im-pip-media]{visibility:visible!important;position:fixed!important;inset:0!important;' +
+    'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;' +
+    'min-width:0!important;min-height:0!important;border:0!important;margin:0!important;padding:0!important;' +
+    'transform:none!important;object-fit:contain!important;background:black!important;z-index:2147483647!important}';
+  let pipMode = 'off', pipMedia = null, inlineReady = false, pipScroll = null;
+  const pipStyles = new Map(), pipPath = [];
+  let pipCheckPending = false;
+  function schedulePipCheck() {
+    if (pipCheckPending || pipMode === 'fullscreen') return;
+    pipCheckPending = true;
+    requestAnimationFrame(() => {
+      pipCheckPending = false;
+      if (pipMode === 'inline') {
+        // Measure the provider's layout, without the rules hiding other servers.
+        const media = queryAllDeep('video, iframe');
+        const sheets = Array.from(pipStyles.values(), style => style.sheet).filter(Boolean);
+        for (const sheet of sheets) sheet.disabled = true;
+        let next;
+        try { next = inlineTarget(media); }
+        finally { for (const sheet of sheets) sheet.disabled = false; }
+        if (next !== pipMedia || pipPath.some(el => !el.isConnected)) setPip('inline');
+      } else if (pipMode === 'off') {
+        if (window === window.top) refreshInlinePip();
+        else syncPlaying();
+      }
+    });
+  }
+
+  function observePipMedia(root) {
+    if (window === window.top && !window.imInlinePip) return;
+    // Embedded documents and shadow trees can scroll independently of the page.
+    (root === document ? window : root).addEventListener('scroll', schedulePipCheck, true);
+    const affectsPlayer = el => el.nodeType === 1 &&
+      (el.matches('iframe,video') || el.shadowRoot || el.querySelector('iframe,video'));
+    // A class or style mutation can precede the final painted state by many frames.
+    for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+      root.addEventListener(event, e => {
+        if (affectsPlayer(e.target)) schedulePipCheck();
+      }, true);
+    }
+    new MutationObserver(changes => {
+      // Hit testing may briefly enable pointer events and restore the same style.
+      const seenStyles = new Set();
+      for (const c of changes) {
+        if (c.type === 'childList') {
+          if ([...c.addedNodes, ...c.removedNodes].some(affectsPlayer)) {
+            return schedulePipCheck();
+          }
+        } else {
+          if (c.attributeName === 'style') {
+            if (seenStyles.has(c.target)) continue;
+            seenStyles.add(c.target);
+          }
+          if (c.target.getAttribute(c.attributeName) !== c.oldValue && affectsPlayer(c.target)) {
+            return schedulePipCheck();
+          }
+        }
+      }
+    }).observe(root, {childList:true, subtree:true, attributes:true, attributeOldValue:true,
+      attributeFilter:['class', 'style', 'hidden', 'src']});
+  }
+
+  function inlineTarget(media) {
+    const candidates = window === window.top ? media.filter(inWatchPlayer) : media;
+    const visible = largestPlayerMedia(candidates, true, true);
+    if (activePlaying(visible)) return visible;
+    // A resize can leave only a provider's auxiliary iframe in the viewport.
+    // Preserve an offscreen film, but never promote an occluded server over
+    // the player that actually covers it.
+    const eligible = candidates.filter(el => isPlayerMedia(el, null));
+    const playing = eligible.filter(activePlaying);
+    const film = playing.length === 1 ? playing[0] : eligible.includes(pipMedia) ? pipMedia : null;
+    if (visible && film) {
+      const r = film.getBoundingClientRect();
+      if (r.top >= window.innerHeight || r.bottom <= 0 || r.left >= window.innerWidth || r.right <= 0) return film;
+    }
+    return visible || film || (eligible.length === 1 ? eligible[0] : null);
+  }
+
+  function stylePipRoot(root) {
+    const parent = root === document ? document.head || document.documentElement : root;
+    if (!parent || pipStyles.has(root)) return;
+    const style = document.createElement('style');
+    style.textContent = pipCaptions + (pipMode === 'inline' ? pipLayout : '');
+    parent.appendChild(style);
+    pipStyles.set(root, style);
+  }
+
+  function clearPipLayout() {
+    for (const style of pipStyles.values()) style.remove();
+    pipStyles.clear();
+    for (const el of pipPath) {
+      el.removeAttribute('data-im-pip-path');
+      el.removeAttribute('data-im-pip-media');
+    }
+    pipPath.length = 0;
+  }
+
+  function relayPip(frame) {
+    const mode = pipMode === 'inline' && frame !== pipMedia ? 'off' : pipMode;
+    try { frame.contentWindow.postMessage({imPip:mode}, '*'); } catch (e) {}
+  }
+
+  function setPip(mode) {
+    if (TV || !['inline', 'fullscreen', 'off'].includes(mode)) return;
+    if (mode === pipMode && mode !== 'inline') return;
+    clearStall();
+    clearPipLayout();
+    pipMode = mode;
+    const media = queryAllDeep('video, iframe');
+    if (mode === 'inline') {
+      if (!pipScroll) pipScroll = [window.scrollX, window.scrollY];
+      pipMedia = inlineTarget(media);
+      for (let el = pipMedia; el; el = el.parentElement || el.getRootNode().host) {
+        el.setAttribute(el === pipMedia ? 'data-im-pip-media' : 'data-im-pip-path', '');
+        pipPath.push(el);
+      }
+    }
+    if (mode !== 'off') {
+      stylePipRoot(document);
+      for (const el of media) stylePipRoot(el.getRootNode());
+      for (const el of pipPath) stylePipRoot(el.getRootNode());
+    } else {
+      if (pipScroll) window.scrollTo(...pipScroll);
+      pipScroll = null;
+      inlineReady = false;
+      if (window === window.top) refreshInlinePip();
+      else syncPlaying();
+    }
+    for (const el of media) if (el.tagName === 'IFRAME') relayPip(el);
+  }
+
+  function inWatchPlayer(el) {
+    return el.closest('.watch-page .player') && !el.closest('[data-tv-dialog], [role="dialog"]');
+  }
+
+  // A sibling can move the watch player across the viewport boundary without
+  // a scroll, resize or mutation on the player itself. Keep watching it while
+  // offscreen so Home is re-enabled when the layout settles back.
+  const clippedMedia = new WeakSet();
+  const pipViewport = !TV && (window !== window.top || window.imInlinePip) &&
+    typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+      // Local rectangles cannot see clipping outside a cross-origin frame.
+      for (const entry of entries) {
+        if (entry.intersectionRatio === 0) clippedMedia.add(entry.target);
+        else clippedMedia.delete(entry.target);
+      }
+      if (pipMode === 'off') schedulePipCheck();
+    }, {threshold:[0, 0.00001]}) : null;
+  const observedMedia = new Set();
+  function watchPipCandidates(media) {
+    if (!pipViewport) return;
+    for (const el of observedMedia) {
+      if (!el.isConnected) {
+        pipViewport.unobserve(el);
+        clippedMedia.delete(el);
+        observedMedia.delete(el);
+      }
+    }
+    // A film may start below the fold and have no visible winner yet.
+    for (const el of media) {
+      if (observedMedia.has(el) || (window === window.top && !inWatchPlayer(el))) continue;
+      observedMedia.add(el);
+      pipViewport.observe(el);
+    }
+  }
+
+  function refreshInlinePip(active) {
+    if (TV || pipMode !== 'off') return;
+    if (active === undefined || (window === window.top && active && !inWatchPlayer(active))) {
+      const player = document.querySelector('.watch-page .player');
+      const media = player ? queryAllDeep('video, iframe', player).filter(inWatchPlayer) : [];
+      active = playbackTarget(media);
+    }
+    // Retain the last playing element across a transient zero-size resize,
+    // but disarm Android whenever the film is no longer visible.
+    if (activePlaying(active) && (window !== window.top || inWatchPlayer(active))) pipMedia = active;
+    else if (pipMedia && !pipMedia.isConnected) pipMedia = null;
+    if (window !== window.top || !window.imInlinePip) return;
+    const ready = !!(!inFullscreen && activePlaying(active) && inWatchPlayer(active));
+    if (ready !== inlineReady) {
+      inlineReady = ready;
+      window.imInlinePip.postMessage(ready ? 'playing' : 'idle');
+    }
+  }
+
+  if (!TV) {
+    if (window === window.top) window.__imPip = setPip;
+    observePipMedia(document);
+    if (window === window.top && window.imInlinePip) {
+      window.addEventListener('resize', schedulePipCheck);
+      window.addEventListener('pageshow', schedulePipCheck);
+      window.addEventListener('pagehide', () => refreshInlinePip(null));
+    }
+  }
+
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
+  const startedStreams = new WeakSet();
   function activePlaying(active) {
     if (!active) return false;
-    return active.tagName === 'IFRAME' ? playingChildren.has(active.contentWindow)
-      : !active.paused && !active.ended;
+    if (active.tagName === 'IFRAME') return playingChildren.has(active.contentWindow);
+    // play() clears paused before a frame exists. Preserve a started stream
+    // across temporary buffering, but never arm Home for an empty source.
+    if (!TV && (active.error || (active.readyState < 2 && !startedStreams.has(active)))) return false;
+    return !active.paused && !active.ended;
   }
-  function syncPlaying(active = largestPlayerMedia(queryAllDeep('video, iframe'), true)) {
+  function playbackTarget(media = queryAllDeep('video, iframe')) {
+    watchPipCandidates(media);
+    const candidates = pipViewport && pipMode === 'off' && !inFullscreen
+      ? media.filter(el => !clippedMedia.has(el)) : media;
+    return largestPlayerMedia(candidates, true, !TV && !inFullscreen);
+  }
+
+  function syncPlaying(active = playbackTarget()) {
+    if (pipMode === 'inline') schedulePipCheck();
     // Switching a retained server need not produce another controls event.
     if (TV) syncChildOsd(active);
     const playing = activePlaying(active);
+    if (!TV) refreshInlinePip(active);
     if (playing !== isPlaying) notifyPlaying(playing);
   }
   function notifyPlaying(playing) {
@@ -1591,20 +1836,146 @@
     }
   }
   function onMediaPlayEvent(e) {
-    if (e.target && e.target.tagName === 'VIDEO') syncPlaying();
+    if (!e.target || e.target.tagName !== 'VIDEO') return;
+    if (!TV && e.type === 'playing') startedStreams.add(e.target);
+    syncPlaying();
   }
   function onMediaPauseEvent(e) {
-    if (e.target && e.target.tagName === 'VIDEO' && !e.target.seeking) {
+    if (stall && stall.video === e.target) clearStall();
+    if (e.target && e.target.tagName === 'VIDEO' && (!TV || !e.target.seeking)) {
       syncPlaying();
       checkPromptSoon();
     }
   }
   function onMediaEndedEvent(e) {
+    if (stall && stall.video === e.target) clearStall();
     if (e.target && e.target.tagName === 'VIDEO') {
       syncPlaying();
       checkPromptSoon();
     }
   }
+  // Streams sometimes stop at a tiny discontinuity between segments.
+  // Arm only on media events, with one bounded retry per stalled position.
+  let stall = null;
+  function clearStall() {
+    if (!stall) return;
+    clearTimeout(stall.timer);
+    if (stall.port) stall.port.close();
+    if (stall.visibility) stall.visibility.disconnect();
+    stall.video.removeEventListener('timeupdate', stall.progress);
+    if (stall.notice && badge && badge.textContent === stall.notice) hide();
+    stall = null;
+  }
+
+  function stillStuck(s, afterRetry = false) {
+    const v = s.video;
+    return stall === s && !document.hidden && s.visible && pipMode === 'off' &&
+      v.currentSrc === s.src && v.srcObject === s.object && !v.paused && !v.ended &&
+      (afterRetry || !v.seeking) && Math.abs(v.currentTime - s.at) < 0.75 && activeVideo() === v;
+  }
+
+  // Intersection alone cannot detect a server behind another iframe. Each
+  // parent must see the request coming from its painted player before the
+  // top frame can approve this particular action through the one-shot port.
+  function checkStallPath(port) {
+    if (window === window.top) {
+      port.postMessage(true);
+      port.close();
+    } else {
+      window.parent.postMessage({imStallCheck:true}, '*', [port]);
+    }
+  }
+
+  function onActiveStream(s, afterRetry, action) {
+    if (stall !== s) return;
+    if (!stillStuck(s, afterRetry)) { clearStall(); return; }
+    if (window === window.top) { action(); return; }
+    const channel = new MessageChannel();
+    s.port = channel.port1;
+    s.timer = setTimeout(() => { if (stall === s) clearStall(); }, 1500);
+    s.port.onmessage = event => {
+      if (stall !== s) return;
+      clearTimeout(s.timer);
+      s.port.close();
+      s.port = null;
+      if (event.data === true && stillStuck(s, afterRetry)) action();
+      else clearStall();
+    };
+    checkStallPath(channel.port2);
+  }
+
+  function retryBuffer(s) {
+    const v = s.video, at = v.currentTime;
+    // Never reload the provider, jump a missing scene or rebuild its MediaSource.
+    // A same-position seek can also restart a pending request on a seekable stream.
+    try {
+      let target = null;
+      const ranges = v.buffered;
+      for (let i = 0; i < ranges.length; i++) {
+        const start = ranges.start(i);
+        if (start > at && start - at <= 0.5 && ranges.end(i) > start + 0.05) {
+          target = start + 0.05;
+          break;
+        }
+      }
+      if (target === null && v.readyState < 3) {
+        const seekable = v.seekable;
+        for (let i = 0; i < seekable.length; i++) {
+          if (seekable.start(i) <= at && at < seekable.end(i)) target = at;
+        }
+      }
+      if (target !== null) v.currentTime = target;
+    } catch (e) { /* The provider may have removed a buffered range. */ }
+    s.timer = setTimeout(() => onActiveStream(s, true, () => {
+      const back = TV && (inFullscreen || fullscreenTarget()) ? 'Press Back and try' : 'Try';
+      s.notice = 'Buffering at ' + fmtTime(at) + '. ' + back + ' another server.';
+      show(s.notice, 'L', true);
+      hideTimer = setTimeout(hide, 8000);
+    }), 10000);
+  }
+
+  function watchBuffering(root) {
+    const waiting = e => {
+      const v = e.target;
+      if (!v || v.tagName !== 'VIDEO' || v.paused || v.ended || v.seeking || !(v.currentTime > 0) ||
+          document.hidden || pipMode !== 'off') return;
+      if (!inFullscreen && !fullscreenTarget() && window === window.top && !inWatchPlayer(v)) return;
+      if (stall && stall.video === v && stall.src === v.currentSrc && stall.object === v.srcObject &&
+          Math.abs(v.currentTime - stall.at) < 0.75) return;
+      if (activeVideo() !== v) return;
+      clearStall();
+      const s = stall = {video:v, at:v.currentTime, src:v.currentSrc, object:v.srcObject};
+      // A provider may leave a previous server playing in an offscreen iframe.
+      // Observe only during the stall, including clipping by parent frames.
+      s.visible = !!(inFullscreen || fullscreenTarget());
+      if (typeof IntersectionObserver === 'function') {
+        s.visibility = new IntersectionObserver(entries => {
+          s.visible = entries[entries.length - 1].intersectionRatio > 0;
+        });
+        s.visibility.observe(v);
+      }
+      s.progress = () => {
+        if (stall === s && Math.abs(v.currentTime - s.at) >= 0.75) clearStall();
+      };
+      v.addEventListener('timeupdate', s.progress);
+      s.timer = setTimeout(() => onActiveStream(s, false, () => retryBuffer(s)), 12000);
+    };
+    root.addEventListener('waiting', waiting, true);
+    root.addEventListener('stalled', waiting, true);
+    if (!TV) root.addEventListener('seeked', onMediaPlayEvent, true);
+    const reset = e => {
+      if (e.target.tagName !== 'VIDEO') return;
+      if (stall && stall.video === e.target) clearStall();
+      if (!TV) {
+        startedStreams.delete(e.target);
+        syncPlaying();
+      }
+    };
+    root.addEventListener('emptied', reset, true);
+    root.addEventListener('error', reset, true);
+  }
+  watchBuffering(document);
+  window.addEventListener('pagehide', clearStall);
   document.addEventListener('play', onMediaPlayEvent, true);
   document.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
@@ -1616,9 +1987,10 @@
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
     const queryFs = () => {
-      const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+      const active = playbackTarget();
       if (TV) syncChildOsd(active);
       isPlaying = activePlaying(active);
+      if (!TV) refreshInlinePip(active);
       syncEmbedWaveUi();
       const osdOpen = !!(osdState.visible || childOsdOpen);
       try {
@@ -1671,6 +2043,10 @@
   window.addEventListener('message', e => {
     if (!e.data) return;
     if (e.source === window.parent) {
+      if (!TV && window.parent !== window && typeof e.data.imPip === 'string') {
+        setPip(e.data.imPip);
+        return;
+      }
       if (TV && window.parent !== window && Number.isInteger(e.data.imBackRequest)) {
         routeBack(e.data.imBackRequest);
         return;
@@ -1693,12 +2069,36 @@
       answerBack(!active || active.contentWindow !== e.source || e.data.handled);
       return;
     }
+    if (e.data.imStallCheck === true && e.ports && e.ports.length === 1) {
+      const port = e.ports[0];
+      const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+      if (active && active.tagName === 'IFRAME' && active.contentWindow === e.source &&
+          !document.hidden && pipMode === 'off' &&
+          (window !== window.top || inFullscreen || fullscreenTarget() || inWatchPlayer(active))) {
+        checkStallPath(port);
+      } else {
+        port.postMessage(false);
+        port.close();
+      }
+      return;
+    }
     const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
       || e.data.imExitFs === true;
+    // Providers also post time, buffering and analytics messages. Only our
+    // frame protocol needs a walk through the page and its shadow roots.
+    if (!reportsState && e.data.imFsQuery !== true) return;
     const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
-      const active = reportsState ? largestPlayerMedia(media, true) : null;
+      // Selection prefers playing frames. Apply this report before ranking
+      // siblings, since a provider may send only one notification per change.
+      if (e.data.imPlaying === true) playingChildren.add(e.source);
+      else if (e.data.imPlaying === false) playingChildren.delete(e.source);
+      const active = reportsState ? playbackTarget(media) : null;
       if (e.data.imFsQuery === true) {
+        if (pipMode !== 'off') {
+          const frame = childFrame(e.source, media, false);
+          if (frame) relayPip(frame);
+        }
         const fs = !!(inFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
         try { e.source.postMessage({ imFs: fs }, '*'); } catch (err) {}
       }
@@ -1708,8 +2108,6 @@
         syncChildOsd(active);
       }
       if (typeof e.data.imPlaying === 'boolean') {
-        if (e.data.imPlaying) playingChildren.add(e.source);
-        else playingChildren.delete(e.source);
         syncPlaying(active);
         if (!isPlaying) checkPromptSoon();
       }

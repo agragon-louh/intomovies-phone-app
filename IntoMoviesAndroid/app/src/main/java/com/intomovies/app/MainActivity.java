@@ -84,7 +84,8 @@ public class MainActivity extends Activity {
 
     /** Renderer crash guard: a second crash soon after the first goes to the home page. */
     private static long lastRendererCrash;
-    private static boolean startAtHome;
+    private static final String RECOVERY_URL = "intoMovies.rendererRecovery";
+    private String lastPage = HOME_URL;
     private final java.util.concurrent.ExecutorService bg =
             java.util.concurrent.Executors.newFixedThreadPool(2);
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -120,6 +121,7 @@ public class MainActivity extends Activity {
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
     private FrameLayout root;
     private View fullscreenView;
+    private boolean inlinePipReady;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -180,7 +182,7 @@ public class MainActivity extends Activity {
         refresh = new androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this);
         refresh.addView(web, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        refresh.setOnChildScrollUpCallback((parent, child) -> web.getScrollY() > 0
+        refresh.setOnChildScrollUpCallback((parent, child) -> web == null || web.getScrollY() > 0
                 || fullscreenView != null || (tvCursor != null && tvCursor.isInjecting()));
         refresh.setEnabled(!isTv);   // a TV has no pull gesture; Up at the top edge must not reload
         refresh.setDistanceToTriggerSync((int) (140 * dp));
@@ -242,7 +244,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+                // Includes watch-to-search history changes without a full page load.
+                if (view == web && url != null && isAllowedTop(Uri.parse(url))) lastPage = url;
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (view != web) return;
+                setInlinePipReady(false);
                 cancelFallbackAutoplay();
                 if (offline != null) offline.onLoadStarted();
                 loadFailed = false;
@@ -253,6 +263,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (view != web) return;
                 refresh.setRefreshing(false);
                 if (loadingView != null) loadingView.setVisibility(View.GONE);
                 if (!loadFailed && offline != null) offline.hide();
@@ -272,12 +283,31 @@ public class MainActivity extends Activity {
              *  instead of letting the whole app crash. */
             @Override
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                if (view != web) return true;
+                android.util.Log.w("IntoMovies", "WebView renderer exited, crashed=" + d.didCrash()
+                        + ", tv=" + isTv + ", fullscreen=" + (fullscreenView != null));
+                // A dead renderer cannot service saveState, media commands or
+                // pending UI work while Android recreates this activity.
+                web = null;
+                webPaused = true;
+                playerBackRequest++;
+                nav.invalidateFocus();
                 cancelFallbackAutoplay();
+                ui.removeCallbacksAndMessages(null);
+                refresh.setOnRefreshListener(null);
+                refresh.setEnabled(false);
+                refresh.removeView(view);
+                if (fullscreenView != null) {
+                    fullscreenView.removeOnLayoutChangeListener(pipLayoutListener);
+                    root.removeView(fullscreenView);
+                    fullscreenView = null;
+                    fullscreenCallback = null;
+                }
+                view.destroy();
                 long now = android.os.SystemClock.elapsedRealtime();
-                // Crashed again within 30 s: that page probably keeps crashing it, so don't reopen it.
-                startAtHome = lastRendererCrash != 0 && now - lastRendererCrash < 30_000;
+                lastPage = recoveryPage(lastPage, lastRendererCrash, now);
                 lastRendererCrash = now;
-                recreate();
+                if (!isFinishing() && !isDestroyed()) recreate();
                 return true;
             }
 
@@ -313,6 +343,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onShowCustomView(View v, CustomViewCallback cb) {
+                if (web == null) return;
                 cancelFallbackAutoplay();
                 if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
                 fullscreenView = v;
@@ -366,7 +397,7 @@ public class MainActivity extends Activity {
                 web.setVisibility(View.VISIBLE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
-                updater.setVideoMode(false);
+                updater.setVideoMode(isInPictureInPictureMode());
                 tvCursor.setVideoMode(false);
                 if (isTv) applyMode();
                 else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -426,7 +457,10 @@ public class MainActivity extends Activity {
             if (!isTv && hasVoice) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
-            if (!isTv) installLockVisibility(siteOrigins);
+            if (!isTv) {
+                installLockVisibility(siteOrigins);
+                installInlinePip(siteOrigins);
+            }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
             if (!isTv) classifiesSwipeTarget = installFullscreenSwipeTarget(siteOrigins);
@@ -463,7 +497,7 @@ public class MainActivity extends Activity {
                 if (isTv) offline.focusRetry();
             }
             @Override public void onHidden() {
-                if (isTv) web.requestFocus();
+                if (isTv && web != null) web.requestFocus();
             }
         });
         offline.watchNetwork();
@@ -472,7 +506,7 @@ public class MainActivity extends Activity {
         // On a TV the banner takes the highlight when it shows, and gives it back when it goes.
         updater.setBannerListener(shown -> {
             nav.invalidateFocus();
-            if (!isTv || fullscreenView != null || (offline != null && offline.isVisible())) return;
+            if (!isTv || web == null || fullscreenView != null || (offline != null && offline.isVisible())) return;
             if (shown) {
                 long request = nav.focusGeneration();
                 if (imeWasVisible || !nav.canFocusBanner(request)) return;
@@ -517,10 +551,17 @@ public class MainActivity extends Activity {
 
         if (isTv && state == null) showPointerTip();
         // An activity can be saved before WebView has committed its first page.
-        android.webkit.WebBackForwardList restored = state != null && !startAtHome
-                ? web.restoreState(state) : null;
-        if (restored == null || restored.getCurrentItem() == null) web.loadUrl(HOME_URL);
-        startAtHome = false;
+        String recovery = state == null ? null : state.getString(RECOVERY_URL);
+        if (recovery != null) {
+            web.loadUrl(isAllowedTop(Uri.parse(recovery)) ? recovery : HOME_URL);
+        } else {
+            android.webkit.WebBackForwardList restored = state == null ? null : web.restoreState(state);
+            if (restored == null || restored.getCurrentItem() == null) web.loadUrl(HOME_URL);
+        }
+    }
+
+    static String recoveryPage(String page, long previous, long now) {
+        return previous != 0 && now - previous < 30_000 ? HOME_URL : page;
     }
 
     private static WebResourceResponse blockedResponse() {
@@ -685,6 +726,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (web == null) return;
         pendingVoice = null;
         nav.invalidateFocus();
         if (fullscreenView != null) cancelFallbackAutoplay();
@@ -764,7 +806,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web == null) out.putString(RECOVERY_URL, lastPage);
+        else web.saveState(out);
     }
 
     // ---- Remote control (Android TV) --------------------------------------------------------
@@ -781,6 +824,7 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (web == null) return super.dispatchKeyEvent(e);
         if (pendingVoice != null && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             int key = e.getKeyCode();
             if (isOkKey(key) || e.isPrintingKey() || (key >= android.view.KeyEvent.KEYCODE_DPAD_UP
@@ -1077,6 +1121,7 @@ public class MainActivity extends Activity {
     private final Runnable pollNav = this::pollNavNow;
 
     private void pollNavNow() {
+        if (web == null) return;
         ui.postDelayed(pollNav, nav.siteTv() ? 5000 : POLL_MS);
         boolean errorUp = offline != null && offline.isVisible();
         if (fullscreenView != null || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
@@ -1098,9 +1143,27 @@ public class MainActivity extends Activity {
     }
 
     // ---- Picture-in-picture -------------------------------------------------------------------
-    // Leaving the app (Home, or switching apps) during a fullscreen video shrinks it into a small
-    // window that keeps playing. Android 12+ does this smoothly by itself (auto-enter); older
-    // versions are sent into it from onUserLeaveHint.
+    // Only the main watch page can opt in. Embedded players report to their parent in player.js.
+    private void installInlinePip(Set<String> siteOrigins) {
+        if (!hasPip() || !androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, "imInlinePip", siteOrigins,
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (view != web || !isMainFrame || !isAllowedTop(sourceOrigin)
+                            || isInPictureInPictureMode() || loadFailed) return;
+                    setInlinePipReady("playing".equals(message.getData()));
+                });
+    }
+
+    private void setInlinePipReady(boolean ready) {
+        if (inlinePipReady == ready) return;
+        inlinePipReady = ready;
+        updatePipParams();
+    }
+
+    private boolean canEnterPip() {
+        return fullscreenView != null || (inlinePipReady && !loadFailed);
+    }
 
     private boolean hasPip() {
         return !isTv && getPackageManager().hasSystemFeature(
@@ -1118,7 +1181,7 @@ public class MainActivity extends Activity {
             Rect source = new Rect();
             if (fullscreenView.getGlobalVisibleRect(source) && !source.isEmpty()) b.setSourceRectHint(source);
         }
-        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(fullscreenView != null);
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canEnterPip());
         return b.build();
     }
 
@@ -1130,7 +1193,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (android.os.Build.VERSION.SDK_INT < 31 && fullscreenView != null && hasPip()) {
+        if (android.os.Build.VERSION.SDK_INT < 31 && canEnterPip() && hasPip()) {
             try { enterPictureInPictureMode(pipParams()); } catch (Exception ignored) { }
         }
     }
@@ -1138,6 +1201,11 @@ public class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration cfg) {
         super.onPictureInPictureModeChanged(inPip, cfg);
+        if (isTv || web == null) return;
+        String mode = !inPip ? "off" : fullscreenView == null ? "inline" : "fullscreen";
+        web.evaluateJavascript("window.__imPip&&window.__imPip('" + mode + "')", null);
+        if (updater != null) updater.setVideoMode(inPip || fullscreenView != null);
+        if (!inPip) setInlinePipReady(false);
         if (inPip) {
             // Nothing but the video in the small window.
             if (touchUi != null) touchUi.onEnterPip();
@@ -1185,6 +1253,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (web == null) return;
         backPending = false;
         webPaused = false;
         web.onResume();

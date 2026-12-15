@@ -26,7 +26,7 @@ Direct download (always points to the latest release):
 - **More TV controls:** D-pad navigation, Skip Intro and Next Episode shortcuts, a bottom search keyboard, and double-Back to exit.
 - **Phones and tablets** — In fullscreen, double-tap to seek, hold the left side to rewind or the right side for 2× speed, and swipe vertically for brightness on the left or volume on the right. To unlock the screen, hold the lock icon or hold OK on a controller for one second.
 - **Older WebViews** — If double-tap and hold gestures are unavailable in an embedded player, use its playback controls. On TV, move the pointer with the arrows and press OK to tap. Updating Android System WebView can restore gesture support.
-- **Picture-in-Picture** — On supported phones and tablets, put the video in fullscreen before going Home to keep watching in a small window.
+- **Picture-in-Picture** — On supported phones and tablets, go Home while a movie or episode is playing on the watch page or in fullscreen. Expand the window to return to the same view. The mini-player hides supported subtitles without changing your selection. Subtitles baked into the picture remain visible. If a provider or older WebView doesn't support page-view playback in the mini-player, use fullscreen first.
 - **Offline recovery and updates** — The app retries a failed page when the connection returns. It checks for updates on every fresh launch. When you return from the background, it checks again if at least five minutes have passed since the last successful check. Failed checks can retry on your next return. The update banner stays hidden during fullscreen playback. See [blocklist updates](IntoMoviesAndroid/updates-repo/README.md) for the daily ad-domain list.
 
 ## Build

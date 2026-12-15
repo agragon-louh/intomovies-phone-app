@@ -17,13 +17,14 @@ function el(tag, extra = {}) {
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
     contains(node) { return this === node || this.children.some(child => child.contains(node)); },
     addEventListener(k, fn) { handlers[k] = fn; },
+    removeEventListener(k, fn) { if (handlers[k] === fn) delete handlers[k]; },
     emit(k, event) { handlers[k]?.(event); },
     getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
     getClientRects: () => [{}]
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false, hostname = 'player.example') {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports) {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -34,6 +35,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   });
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   window.top = window.parent = parent || window;
+  if (pipReports) window.imInlinePip = {postMessage: value => pipReports.push(value)};
   if (phoneSearch) {
     document.createElement = tag => {
       const node = el(tag);
@@ -72,9 +74,30 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     }
     t = end;
   }
+  const observers = [], frames = [];
   vm.runInNewContext(src, {
     document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
-    MutationObserver:class { observe() {} disconnect() {} }, requestAnimationFrame() {},
+    MutationObserver:class {
+      constructor(fn) { this.fn = fn; }
+      observe(root, opts) { if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn); }
+      disconnect() {}
+    },
+    requestAnimationFrame(fn) { if (pipReports) frames.push(fn); },
+    MessageChannel:class {
+      constructor() {
+        this.port1 = {close() {this.onmessage = null;}};
+        this.port2 = {postMessage:data=>this.port1.onmessage?.({data}), close(){}};
+      }
+    },
+    IntersectionObserver:class {
+      constructor(callback) { this.callback = callback; }
+      observe(v) {
+        v.reportIntersection = ratio => this.callback([{target:v,intersectionRatio:ratio}]);
+        v.reportIntersection(v.offscreen ? 0 : 1);
+      }
+      unobserve(v) { delete v.reportIntersection; }
+      disconnect() {}
+    },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
     Event, KeyboardEvent:class extends Event {
@@ -87,8 +110,499 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     play() { this.paused = false; return Promise.resolve(); },
     pause() { this.paused = true; }
   });
-  return {nodes, document, window, video, advance};
+  function changeStyle(target, preceding = []) {
+    for (const notify of observers) notify([...preceding, {type:'attributes', attributeName:'style', oldValue:'', target}]);
+    paint();
+  }
+  function paint() { for (const fn of frames.splice(0)) fn(); }
+  return {nodes, document, window, video, advance, changeStyle, paint};
 }
+
+function pipFixture(parent) {
+  const reports = [];
+  const env = make(false, parent, false, 'intomovies.vercel.app', reports);
+  const {document, window, nodes} = env;
+  document.querySelector = s => s === '.watch-page .player' ? document : null;
+  const styles = new Set();
+  document.head.appendChild = style => {
+    styles.add(style);
+    style.remove = () => styles.delete(style);
+  };
+  window.scrollY = 145;
+  window.scrollTo = (x, y) => { window.scrollY = y; };
+  function mount(media, watch = true) {
+    const attrs = new Set();
+    Object.assign(media, {
+      nodeType:1, isConnected:true, getRootNode:()=>document, matches:()=>true,
+      closest:s => watch && s === '.watch-page .player' ? document : null,
+      setAttribute:k=>attrs.add(k), removeAttribute:k=>attrs.delete(k), attrs
+    });
+    nodes.push(media);
+    return media;
+  }
+  return {...env, mount, reports, styles};
+}
+
+test('unrelated provider messages do not scan the TV page or schedule player work', () => {
+  const {window, document, nodes} = make(true);
+  const replies = [];
+  const source = {postMessage:m=>replies.push(m)};
+  nodes.push(el('iframe', {contentWindow:source}));
+  const query = document.querySelectorAll;
+  let scans = 0;
+  document.querySelectorAll = selector => {
+    if (selector === '*') scans++;
+    return query(selector);
+  };
+  for (let i = 0; i < 200; i++) window.emit('message', {source, data:{progress:i}});
+  assert.equal(scans, 0);
+  window.emit('message', {source, data:{imFsQuery:true}});
+  assert.equal(replies[0].imFs, false);
+  assert.equal(scans, 1);
+});
+
+function bufferingTv() {
+  const env = make();
+  const film = env.video();
+  film.paused = false;
+  film.readyState = 2;
+  film.buffered = {length:1, start:()=>60.2, end:()=>75};
+  film.seekable = {length:1, start:()=>0, end:()=>300};
+  env.nodes.push(film);
+  env.window.__imFs(true);
+  const emit = name => env.document.emit(name, {target:film});
+  emit('playing');
+  emit('waiting');
+  return {...env, film, emit};
+}
+
+test('TV crosses one small buffer gap and stops retrying until playback advances', () => {
+  const {advance, film, emit, document} = bufferingTv();
+  advance(11999);
+  assert.equal(film.currentTime, 60);
+  emit('stalled');
+  advance(2);
+  assert.ok(film.currentTime > 60.2 && film.currentTime < 60.3);
+  const retried = film.currentTime;
+  emit('waiting');
+  advance(11000);
+  assert.match(document.body.children.at(-1).textContent, /server/i);
+  emit('waiting');
+  advance(25000);
+  assert.equal(film.currentTime, retried);
+});
+
+test('TV stall recovery respects progress, pause, exit, source changes and hidden players', () => {
+  for (const cancel of [
+    e => { e.film.currentTime = 66; e.emit('timeupdate'); },
+    e => { e.film.pause(); e.emit('pause'); },
+    e => e.window.__imFs(false),
+    e => { e.film.currentSrc = 'another-episode'; },
+    e => { e.film.checkVisibility = () => false; },
+    e => { e.film.seeking = true; }
+  ]) {
+    const e = bufferingTv();
+    cancel(e);
+    const position = e.film.currentTime;
+    e.advance(25000);
+    assert.equal(e.film.currentTime, position);
+    assert.equal(e.document.body.children.length, 0);
+  }
+});
+
+test('phone inline playback retries a seekable stream once at the same position without skipping a scene', () => {
+  for (const offscreen of [false, true]) {
+    const e = make(false, {postMessage(data, origin, ports) {
+      if (data.imStallCheck) ports[0].postMessage(true);
+    }});
+    const v = e.video();
+    v.paused = false;
+    v.offscreen = offscreen;
+    v.buffered = {length:1, start:()=>75, end:()=>90};
+    v.seekable = {length:1, start:()=>0, end:()=>300};
+    v.readyState = 2;
+    const seeks = [];
+    Object.defineProperty(v, 'currentTime', {get:()=>60, set:t=>seeks.push(t)});
+    e.nodes.push(v);
+    e.document.emit('waiting', {target:v});
+    // A nested provider asks its parent to confirm fullscreen several times at startup.
+    e.window.emit('message', {source:e.window.parent, data:{imFs:false}});
+    e.advance(13000);
+    e.document.emit('waiting', {target:v});
+    e.advance(16000);
+    assert.deepEqual(seeks, offscreen ? [] : [60]);
+    if (offscreen) assert.equal(e.document.body.children.length, 0);
+    else assert.match(e.document.body.children.at(-1).textContent, /1:00.*another server/);
+  }
+});
+
+test('a phone stall clears as soon as playback advances or enters PiP', () => {
+  for (const pip of [false, true]) {
+    const e = pipFixture();
+    const v = e.mount(e.video());
+    v.paused = false;
+    v.buffered = {length:1, start:()=>60.2, end:()=>80};
+    e.document.emit('waiting', {target:v});
+    if (pip) e.window.__imPip('inline');
+    else {
+      v.currentTime = 62;
+      v.emit('timeupdate');
+      v.currentTime = 60;
+    }
+    e.advance(25000);
+    assert.equal(v.currentTime, 60);
+    assert.equal(e.document.body.children.length, 0);
+  }
+});
+
+test('a single clipped video with wrapper controls cannot keep Home armed', () => {
+  const e = pipFixture(), film = e.mount(e.video());
+  film.style.pointerEvents = 'none';
+  film.style.setProperty = (key,value) => { film.style.pointerEvents = value; };
+  film.getAttribute = () => 'pointer-events:none';
+  film.setAttribute = () => { film.style.pointerEvents = 'none'; };
+  let clipped = false;
+  e.document.elementsFromPoint = () => clipped || film.style.pointerEvents === 'none' ? [] : [film];
+  film.play();
+  e.document.emit('playing', {target:film});
+  clipped = true;
+  film.reportIntersection(0);
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle']);
+  assert.equal(film.style.pointerEvents, 'none');
+});
+
+test('Home waits for a frame before initial playback and after a source reset', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  const emit = type => e.document.emit(type, {type,target:v});
+  v.readyState = 0;
+  v.play();
+  emit('play');
+  e.changeStyle(v);
+  v.readyState = 1;
+  emit('seeked');
+  assert.deepEqual(e.reports, []);
+  v.readyState = 4;
+  emit('playing');
+  v.readyState = 1;
+  e.changeStyle(v);
+  assert.deepEqual(e.reports, ['playing']);
+  v.readyState = 0;
+  emit('emptied');
+  emit('play');
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
+test('page PiP follows active watch playback and excludes previews, pause and ended media', () => {
+  const {document, video, mount, reports, nodes} = pipFixture();
+  const preview = mount(video(), false);
+  preview.play();
+  document.emit('playing', {target:preview});
+  assert.deepEqual(reports, []);
+  nodes.pop();
+  const film = mount(video());
+  film.play();
+  document.emit('playing', {target:film});
+  film.pause();
+  document.emit('pause', {target:film});
+  film.play();
+  document.emit('playing', {target:film});
+  film.ended = true;
+  document.emit('ended', {target:film});
+  assert.deepEqual(reports, ['playing','idle','playing','idle']);
+});
+
+test('page PiP isolates the active frame, restores scroll and clears temporary styles', () => {
+  const {window, mount, reports, styles} = pipFixture();
+  const received = [];
+  const film = mount(el('iframe', {contentWindow:{postMessage:m=>received.push(m.imPip)}}));
+  const hidden = mount(el('iframe', {checkVisibility:()=>false, contentWindow:{postMessage(){}}}));
+  const playing = f => window.emit('message', {source:f.contentWindow, data:{imPlaying:true}});
+  playing(hidden);
+  assert.deepEqual(reports, []);
+  playing(film);
+  assert.deepEqual(reports, ['playing']);
+  window.__imPip('inline');
+  assert.ok(film.attrs.has('data-im-pip-media'));
+  assert.equal(hidden.attrs.size, 0);
+  assert.match([...styles][0].textContent, /position:fixed/);
+  window.scrollY = 0;
+  window.__imPip('off');
+  assert.equal(window.scrollY, 145);
+  assert.equal(film.attrs.size, 0);
+  assert.equal(styles.size, 0);
+  assert.deepEqual(received, ['inline','off']);
+});
+
+test('style changes disarm Home and move inline PiP from a retained player to its replacement', () => {
+  const e = pipFixture();
+  const a = e.mount(e.video()), b = e.mount(e.video());
+  let front = a;
+  for (const v of [a,b]) {
+    v.checkVisibility = () => v === front;
+    v.play();
+  }
+  e.document.emit('playing', {target:a});
+  front = null;
+  e.changeStyle(a);
+  assert.deepEqual(e.reports, ['playing','idle']);
+  front = a;
+  e.changeStyle(a);
+  e.window.__imPip('inline');
+  assert.ok(a.attrs.has('data-im-pip-media'));
+  front = b;
+  e.changeStyle(a);
+  assert.equal(a.attrs.size, 0);
+  assert.ok(b.attrs.has('data-im-pip-media'));
+});
+
+test('an unchanged class in a mutation batch cannot mask a visibility change on the same frame', () => {
+  const e = pipFixture();
+  const frame = e.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  e.window.emit('message', {source:frame.contentWindow, data:{imPlaying:true}});
+  e.paint();
+  frame.getAttribute = name => name === 'class' ? 'film' : 'visibility:hidden';
+  frame.checkVisibility = () => false;
+  e.changeStyle(frame, [{type:'attributes', attributeName:'class', oldValue:'film', target:frame}]);
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
+test('Home readiness follows the final painted state after a provider fades out and back in', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  v.play();
+  e.document.emit('playing', {target:v});
+  e.changeStyle(v);
+  v.checkVisibility = () => false;
+  e.document.emit('transitionend', {target:v});
+  e.paint();
+  v.checkVisibility = () => true;
+  e.document.emit('animationend', {target:v});
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle','playing']);
+});
+
+test('layout shifts outside the player disarm and restore Home without a scroll event', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  let y = 100;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+200});
+  v.play();
+  e.document.emit('playing', {target:v});
+  e.paint();
+  y = 1200;
+  v.reportIntersection(0);
+  e.paint();
+  y = 100;
+  v.reportIntersection(1);
+  e.paint();
+  assert.deepEqual(e.reports, ['playing','idle','playing']);
+});
+
+test('a film starting below the embedded viewport becomes eligible when a spacer collapses', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  child.advance(4000);
+  const v = child.mount(child.video());
+  let y = 1200;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+300});
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  assert.deepEqual(top.reports, []);
+  y = 0;
+  v.reportIntersection(1);
+  child.paint();
+  assert.deepEqual(top.reports, ['playing']);
+});
+
+test('a visible frame with the actual film clipped by its parent disarms Home', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.mount(child.video());
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  for (const ratio of [0,0.25]) {
+    v.reportIntersection(ratio);
+    child.paint();
+  }
+  assert.deepEqual(top.reports, ['playing','idle','playing']);
+});
+
+test('scrolling inside an embedded server changes Home readiness even when its outer frame stays put', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.mount(child.video());
+  let y = 0;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+300});
+  child.advance(4000);
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  for (y of [-400,0]) {
+    child.window.emit('scroll', {});
+    child.paint();
+  }
+  assert.deepEqual(top.reports, ['playing','idle','playing']);
+});
+
+test('a nested pause during a seek and source reset disarm Home after startup', () => {
+  const e = pipFixture();
+  const frame = e.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = make(false, {postMessage:data=>e.window.emit('message', {data,source:frame.contentWindow})});
+  const v = child.video();
+  child.nodes.push(v);
+  child.advance(4000);
+  const emit = name => child.document.emit(name, {target:v});
+  v.play(); emit('playing');
+  v.seeking = true; v.pause(); emit('pause');
+  v.seeking = false; emit('seeked');
+  v.play(); emit('playing'); emit('seeked');
+  v.pause(); emit('emptied');
+  assert.deepEqual(e.reports, ['playing','idle','playing','idle']);
+});
+
+test('the first playing report from a smaller sibling frame enables Home after startup', () => {
+  const e = pipFixture();
+  const auxiliary = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:400,top:0,bottom:210})}));
+  const film = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:300,top:220,bottom:400})}));
+  e.document.elementsFromPoint = (x,y) => y < 210 ? [auxiliary] : [film];
+  const report = (source, imPlaying) => e.window.emit('message', {source:source.contentWindow,data:{imPlaying}});
+  report(auxiliary, false);
+  report(film, false);
+  e.paint();
+  report(film, true);
+  assert.deepEqual(e.reports, ['playing']);
+  report(auxiliary, true);
+  report(auxiliary, false);
+  assert.deepEqual(e.reports, ['playing']);
+  report(film, false);
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
+test('a larger preview cannot suppress watch-page playback or disarm PiP after a seek', () => {
+  const e = pipFixture();
+  e.mount(e.video(), false);
+  const film = e.mount(e.video());
+  film.getBoundingClientRect = () => ({left:0,right:360,top:0,bottom:210});
+  film.play();
+  e.document.emit('playing', {target:film});
+  assert.deepEqual(e.reports, ['playing']);
+  e.changeStyle(film);
+  e.document.emit('seeked', {target:film});
+  assert.deepEqual(e.reports, ['playing']);
+  film.pause();
+  e.document.emit('pause', {target:film});
+  assert.deepEqual(e.reports, ['playing','idle']);
+});
+
+for (const top of [185, 250]) test('a separate idle frame cannot steal PiP after viewport shrink at y=' + top, () => {
+  const states = [];
+  const e = pipFixture({postMessage(data) {
+    if (typeof data.imPlaying === 'boolean') states.push(data.imPlaying);
+  }});
+  const film = e.mount(e.video());
+  film.getBoundingClientRect = () => ({left:0,right:360,top,bottom:top+200});
+  const aux = e.mount(el('iframe', {contentWindow:{postMessage(){}},
+    getBoundingClientRect:()=>({left:0,right:320,top:0,bottom:50})}));
+  e.document.elementsFromPoint = (x,y) => y < 50 ? [aux] : [film];
+  film.play();
+  e.document.emit('playing', {target:film});
+  e.window.innerHeight = 190;
+  e.window.emit('resize', {});
+  e.paint();
+  assert.equal(states.at(-1), top < 190);
+  e.window.emit('message', {source:e.window.parent, data:{imPip:'inline'}});
+  assert.ok(film.attrs.has('data-im-pip-media'));
+  assert.equal(aux.attrs.size, 0);
+});
+
+test('retained server switch stays visible when PiP shrinks past the original player', () => {
+  const e = pipFixture();
+  const a = e.mount(e.video()), b = e.mount(e.video());
+  let front = a;
+  for (const v of [a,b]) {
+    v.checkVisibility = () => v === front;
+    v.getBoundingClientRect = () => ({left:0,right:360,top:250,bottom:450});
+    v.play();
+  }
+  e.document.emit('playing', {target:a});
+  e.window.innerHeight = 190;
+  e.window.__imPip('inline');
+  assert.ok(a.attrs.has('data-im-pip-media'));
+  front = b;
+  e.changeStyle(a);
+  assert.ok(b.attrs.has('data-im-pip-media'));
+  assert.equal(a.attrs.size, 0);
+});
+
+test('custom view transitions inside PiP update the layout without losing captions or scroll', () => {
+  const e = pipFixture(), v = e.mount(e.video());
+  v.play();
+  e.window.__imFs(true);
+  e.window.__imPip('fullscreen');
+  e.window.__imFs(false);
+  assert.ok(v.attrs.has('data-im-pip-media'));
+  e.window.scrollY = 0;
+  e.window.__imFs(true);
+  assert.equal(v.attrs.size, 0);
+  assert.match([...e.styles][0].textContent, /video::cue/);
+  e.window.__imPip('off');
+  assert.equal(e.window.scrollY, 145);
+  assert.equal(e.styles.size, 0);
+});
+
+test('each ancestor must approve the stalled player before the seek and again before the warning', () => {
+  for (const tv of [false,true]) for (const switchAt of [0,1,2]) {
+    const outer = make(tv);
+    outer.window.__imFs(true);
+    function embed(parent) {
+      const frame = el('iframe', {contentWindow:{postMessage(){}}});
+      parent.nodes.push(frame);
+      return make(tv, {postMessage(data, origin, ports) {
+        if (data.imStallCheck) parent.window.emit('message', {data,ports,source:frame.contentWindow});
+      }});
+    }
+    const leaf = embed(embed(outer));
+    const v = leaf.video();
+    leaf.nodes.push(v);
+    v.play();
+    v.buffered = {length:1, start:()=>60.2, end:()=>80};
+    const cover = () => outer.nodes.unshift(el('iframe', {contentWindow:{}}));
+    leaf.document.emit('waiting', {target:v});
+    if (switchAt === 0) cover();
+    leaf.advance(13000);
+    assert.equal(v.currentTime > 60, switchAt !== 0);
+    if (switchAt === 1) cover();
+    leaf.advance(10000);
+    assert.equal(leaf.document.body.children.length, switchAt === 2 ? 1 : 0);
+  }
+});
+
+test('only parent can hide embedded captions and PiP never changes the selected tracks', () => {
+  const parent = {postMessage(){}};
+  const {window, styles, mount, video} = pipFixture(parent);
+  const film = mount(video());
+  film.textTracks = [{mode:'showing'},{mode:'disabled'}];
+  const send = (source, imPip) => window.emit('message', {source, data:{imPip}});
+  send({}, 'fullscreen');
+  assert.equal(styles.size, 0);
+  for (const mode of ['fullscreen','inline','fullscreen']) {
+    send(parent, mode);
+    const css = [...styles][0].textContent;
+    assert.match(css, /video::cue/);
+    assert.match(css, /jw-captions/);
+    assert.equal(css.includes('position:fixed'), mode === 'inline');
+    assert.deepEqual(film.textTracks.map(t=>t.mode), ['showing','disabled']);
+    send(parent, 'off');
+    assert.equal(styles.size, 0);
+    assert.equal(film.attrs.size, 0);
+  }
+});
 
 test('embedded phone and TV fullscreen survive the watch page handler, while exits and site toggles propagate', () => {
   const site = 'intomovies.vercel.app';

@@ -5,6 +5,13 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class RecoveryTest {
+    @Test public void rendererRecoveryReturnsToThePageUnlessItFailsAgainQuickly() {
+        String watch = "https://intomovies.vercel.app/?watch=tv-7";
+        assertEquals(watch, MainActivity.recoveryPage(watch, 0, 1000));
+        assertEquals("https://intomovies.vercel.app/", MainActivity.recoveryPage(watch, 1000, 30999));
+        assertEquals(watch, MainActivity.recoveryPage(watch, 1000, 31000));
+    }
+
     @Test public void restoreOnlyRecentSelfUpdateSessionsForTheSameInstalledVersion() {
         String app = "com.intomovies.app";
         assertTrue(Updater.canRestoreConfirmation(5000, 8, 8, app, app, app));
