@@ -95,6 +95,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
         v.reportIntersection = ratio => this.callback([{intersectionRatio:ratio}]);
         v.reportIntersection(v.offscreen ? 0 : 1);
       }
+      unobserve(v) { delete v.reportIntersection; }
       disconnect() {}
     },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
@@ -350,12 +351,30 @@ test('layout shifts outside the player disarm and restore Home without a scroll 
   e.document.emit('playing', {target:v});
   e.paint();
   y = 1200;
-  e.document.reportIntersection(0);
+  v.reportIntersection(0);
   e.paint();
   y = 100;
-  e.document.reportIntersection(1);
+  v.reportIntersection(1);
   e.paint();
   assert.deepEqual(e.reports, ['playing','idle','playing']);
+});
+
+test('a film starting below the embedded viewport becomes eligible when a spacer collapses', () => {
+  const top = pipFixture();
+  const frame = top.mount(el('iframe', {contentWindow:{postMessage(){}}}));
+  const child = pipFixture({postMessage:data=>top.window.emit('message', {data,source:frame.contentWindow})});
+  child.advance(4000);
+  const v = child.mount(child.video());
+  let y = 1200;
+  v.getBoundingClientRect = () => ({left:0,right:360,top:y,bottom:y+300});
+  v.play();
+  child.document.emit('playing', {target:v});
+  child.paint();
+  assert.deepEqual(top.reports, []);
+  y = 0;
+  v.reportIntersection(1);
+  child.paint();
+  assert.deepEqual(top.reports, ['playing']);
 });
 
 test('scrolling inside an embedded server changes Home readiness even when its outer frame stays put', () => {

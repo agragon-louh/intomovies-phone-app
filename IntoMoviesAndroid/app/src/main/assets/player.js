@@ -1748,22 +1748,30 @@
     typeof IntersectionObserver === 'function' ? new IntersectionObserver(() => {
       if (pipMode === 'off') schedulePipCheck();
     }, {threshold:[0, 0.00001]}) : null;
-  let observedPlayer = null;
+  const observedMedia = new Set();
+  function watchPipCandidates(media) {
+    if (!pipViewport) return;
+    for (const el of observedMedia) {
+      if (!el.isConnected) {
+        pipViewport.unobserve(el);
+        observedMedia.delete(el);
+      }
+    }
+    // A film may start below the fold and have no visible winner yet.
+    for (const el of media) {
+      if (observedMedia.has(el) || (window === window.top && !inWatchPlayer(el))) continue;
+      observedMedia.add(el);
+      pipViewport.observe(el);
+    }
+  }
 
   function refreshInlinePip(active) {
     if (TV || pipMode !== 'off') return;
-    if (pipViewport) {
-      const watch = window === window.top ? document.querySelector('.watch-page .player')
-        : active || (observedPlayer && observedPlayer.isConnected ? observedPlayer : null);
-      if (watch !== observedPlayer) {
-        pipViewport.disconnect();
-        observedPlayer = watch;
-        if (watch) pipViewport.observe(watch);
-      }
-    }
     if (active === undefined || (window === window.top && active && !inWatchPlayer(active))) {
       const player = document.querySelector('.watch-page .player');
-      active = player ? largestPlayerMedia(queryAllDeep('video, iframe', player).filter(inWatchPlayer), true) : null;
+      const media = player ? queryAllDeep('video, iframe', player).filter(inWatchPlayer) : [];
+      watchPipCandidates(media);
+      active = largestPlayerMedia(media, true);
     }
     // Retain the last playing element across a transient zero-size resize,
     // but disarm Android whenever the film is no longer visible.
@@ -1793,7 +1801,12 @@
     return active.tagName === 'IFRAME' ? playingChildren.has(active.contentWindow)
       : !active.paused && !active.ended;
   }
-  function syncPlaying(active = largestPlayerMedia(queryAllDeep('video, iframe'), true)) {
+  function playbackTarget(media = queryAllDeep('video, iframe')) {
+    watchPipCandidates(media);
+    return largestPlayerMedia(media, true);
+  }
+
+  function syncPlaying(active = playbackTarget()) {
     if (pipMode === 'inline') schedulePipCheck();
     // Switching a retained server need not produce another controls event.
     if (TV) syncChildOsd(active);
@@ -1954,7 +1967,7 @@
   // Ask parent for current fullscreen state when a nested frame finishes loading.
   if (window.parent && window.parent !== window) {
     const queryFs = () => {
-      const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
+      const active = playbackTarget();
       if (TV) syncChildOsd(active);
       isPlaying = activePlaying(active);
       if (!TV) refreshInlinePip(active);
@@ -2056,7 +2069,7 @@
     if (!reportsState && e.data.imFsQuery !== true) return;
     const media = reportsState ? queryAllDeep('video, iframe') : undefined;
     if (isFromChild(e.source, media)) {
-      const active = reportsState ? largestPlayerMedia(media, true) : null;
+      const active = reportsState ? playbackTarget(media) : null;
       if (e.data.imFsQuery === true) {
         if (pipMode !== 'off') {
           const frame = childFrame(e.source, media, false);
