@@ -47,6 +47,35 @@ public class RecoveryTest {
         assertFalse(OfflineOverlay.retryHttpError(true, "POST", 502));
     }
 
+    @Test public void freshLaunchChecksEvenIfThePreviousLaunchJustChecked() {
+        Updater.CheckSchedule first = new Updater.CheckSchedule();
+        assertTrue(first.start(0));
+        first.finish(true, 1000);
+        assertFalse(first.start(1001));
+        assertTrue(new Updater.CheckSchedule().start(1001));
+    }
+
+    @Test public void returningWaitsFiveMinutesFromSuccessAndDoesNotExtendTheWait() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertTrue(checks.start(100));
+        checks.finish(true, 500);
+        assertFalse(checks.start(501));
+        assertFalse(checks.start(300499));
+        assertTrue(checks.start(300500));
+        checks.finish(true, 300700);
+        assertFalse(checks.start(600699));
+        assertTrue(checks.start(600700));
+    }
+
+    @Test public void overlappingResumesShareOneCheckAndOfflineFailureAllowsRetry() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertTrue(checks.start(100));
+        assertFalse(checks.start(101));
+        assertFalse(checks.start(300101));
+        checks.finish(false, 300102);
+        assertTrue(checks.start(300103));
+    }
+
     @Test public void aSuccessfulRefreshCanWithdrawOrReplaceACachedOffer() {
         Updater.Update old = release(2);
         assertSame(old, old.offerUnlessDismissed(0));
