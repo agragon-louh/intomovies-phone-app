@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "1.2.7",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.7/IntoMovies.apk",
-  "notes": "Press Home while watching to open the mini-player on supported phones and tablets. Subtitles return when you expand it. Also includes TV browsing, search and playback recovery improvements."
+  "versionCode": 11,
+  "versionName": "1.2.8",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.8/IntoMovies.apk",
+  "notes": "If playback takes over 20 seconds to start or keeps buffering after a recovery attempt, you can keep waiting or switch servers directly from the player on phones, tablets and Android TV."
 }
