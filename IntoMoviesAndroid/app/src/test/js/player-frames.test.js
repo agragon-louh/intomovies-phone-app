@@ -34,6 +34,11 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     }
   });
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
+  const dispatchDocument = document.emit;
+  document.emit = (name, event) => {
+    if (['playing','waiting','stalled'].includes(name)) window.emit(name, {type:name, ...event});
+    dispatchDocument(name, event);
+  };
   window.top = window.parent = parent || window;
   if (pipReports) window.imInlinePip = {postMessage: value => pipReports.push(value)};
   if (phoneSearch) {
@@ -175,6 +180,22 @@ function bufferingTv() {
   emit('waiting');
   return {...env, film, emit};
 }
+
+test('a nested player reports startup on window capture even when document never gets playing', () => {
+  for (const tv of [false, true]) {
+    const reports = [];
+    const child = make(tv, {postMessage:data => reports.push(data)});
+    const film = child.video();
+    film.paused = false;
+    film.readyState = 0;
+    child.nodes.push(film);
+    child.document.emit('play', {type:'play', target:film});
+    assert.ok(!reports.some(data => data.imStarted));
+    film.readyState = 4;
+    child.window.emit('playing', {type:'playing', target:film});
+    assert.equal(reports.filter(data => data.imStarted).length, 1);
+  }
+});
 
 test('TV crosses one small buffer gap and stops retrying until playback advances', () => {
   const {advance, film, emit, document} = bufferingTv();

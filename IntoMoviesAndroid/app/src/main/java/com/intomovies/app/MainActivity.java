@@ -463,6 +463,11 @@ public class MainActivity extends Activity {
             }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
+            // Only arm the startup timer when nested players can report the first frame.
+            String startupJs = readAsset("startup.js");
+            if (startupJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, startupJs, siteOrigins);
+            }
             if (!isTv) classifiesSwipeTarget = installFullscreenSwipeTarget(siteOrigins);
             // Boot precedes navigation so the site sees its saved TV choice on startup.
             if (tvBootJs != null) {

@@ -1383,6 +1383,7 @@
   }
 
   function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
+    if (window.__imStartup && window.__imStartup.key(key)) return;
     // Validate child windows against the same snapshot used for video selection and relay.
     syncPlaying(active);
     const fs = fullscreenTarget();
@@ -1714,6 +1715,7 @@
     clearStall();
     clearPipLayout();
     pipMode = mode;
+    if (window.__imStartup) window.__imStartup.setPip(mode !== 'off');
     const media = queryAllDeep('video, iframe');
     if (mode === 'inline') {
       if (!pipScroll) pipScroll = [window.scrollX, window.scrollY];
@@ -1835,10 +1837,18 @@
       try { window.parent.postMessage({ imPlaying: !!playing }, '*'); } catch (e) {}
     }
   }
+  // 'play' can fire before the provider has fetched any media. Only forward
+  // 'playing' along the active frame chain to finish the watch-page timer.
+  function reportStarted(active) {
+    if (window !== window.top) window.parent.postMessage({imStarted:true}, '*');
+    else if (window.__imStartup) window.__imStartup.started(active);
+  }
   function onMediaPlayEvent(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
     if (!TV && e.type === 'playing') startedStreams.add(e.target);
-    syncPlaying();
+    const active = playbackTarget();
+    syncPlaying(active);
+    if (e.type === 'playing' && active === e.target) reportStarted(active);
   }
   function onMediaPauseEvent(e) {
     if (stall && stall.video === e.target) clearStall();
@@ -1860,7 +1870,11 @@
   function clearStall() {
     if (!stall) return;
     clearTimeout(stall.timer);
-    if (stall.port) stall.port.close();
+    if (stall.port) {
+      // The same port identifies the exact notice to dismiss after progress.
+      if (stall.noticePending) stall.port.postMessage('clear');
+      stall.port.close();
+    }
     if (stall.visibility) stall.visibility.disconnect();
     stall.video.removeEventListener('timeupdate', stall.progress);
     if (stall.notice && badge && badge.textContent === stall.notice) hide();
@@ -1876,13 +1890,18 @@
 
   // Intersection alone cannot detect a server behind another iframe. Each
   // parent must see the request coming from its painted player before the
-  // top frame can approve this particular action through the one-shot port.
-  function checkStallPath(port) {
+  // top frame can approve this particular action through its dedicated port.
+  function checkStallPath(port, at, frame) {
     if (window === window.top) {
+      if (Number.isFinite(at) && at > 0 && window.__imStartup &&
+          window.__imStartup.buffering(frame, fmtTime(at), port)) {
+        port.postMessage('offered');
+        return;
+      }
       port.postMessage(true);
       port.close();
     } else {
-      window.parent.postMessage({imStallCheck:true}, '*', [port]);
+      window.parent.postMessage({imStallCheck:true, at}, '*', [port]);
     }
   }
 
@@ -1892,16 +1911,22 @@
     if (window === window.top) { action(); return; }
     const channel = new MessageChannel();
     s.port = channel.port1;
+    // Progress may resume while the offer is still travelling up the frame chain.
+    s.noticePending = afterRetry;
     s.timer = setTimeout(() => { if (stall === s) clearStall(); }, 1500);
     s.port.onmessage = event => {
       if (stall !== s) return;
       clearTimeout(s.timer);
+      if (event.data === 'offered') {
+        if (!stillStuck(s, true)) clearStall();
+        return;
+      }
       s.port.close();
       s.port = null;
       if (event.data === true && stillStuck(s, afterRetry)) action();
       else clearStall();
     };
-    checkStallPath(channel.port2);
+    checkStallPath(channel.port2, afterRetry ? s.at : undefined);
   }
 
   function retryBuffer(s) {
@@ -1960,8 +1985,9 @@
       v.addEventListener('timeupdate', s.progress);
       s.timer = setTimeout(() => onActiveStream(s, false, () => retryBuffer(s)), 12000);
     };
-    root.addEventListener('waiting', waiting, true);
-    root.addEventListener('stalled', waiting, true);
+    const capture = root === document ? window : root;
+    capture.addEventListener('waiting', waiting, true);
+    capture.addEventListener('stalled', waiting, true);
     if (!TV) root.addEventListener('seeked', onMediaPlayEvent, true);
     const reset = e => {
       if (e.target.tagName !== 'VIDEO') return;
@@ -1977,7 +2003,8 @@
   watchBuffering(document);
   window.addEventListener('pagehide', clearStall);
   document.addEventListener('play', onMediaPlayEvent, true);
-  document.addEventListener('playing', onMediaPlayEvent, true);
+  // VidSrc can consume 'playing' before it reaches document on phones.
+  window.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
   document.addEventListener('ended', onMediaEndedEvent, true);
   document.addEventListener('fullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
@@ -2022,6 +2049,7 @@
   }
 
   function routeBack(id) {
+    if (window.__imStartup && window.__imStartup.key('back')) return true;
     const media = queryAllDeep('video, iframe');
     const active = largestPlayerMedia(media, true);
     syncChildOsd(active);
@@ -2075,14 +2103,15 @@
       if (active && active.tagName === 'IFRAME' && active.contentWindow === e.source &&
           !document.hidden && pipMode === 'off' &&
           (window !== window.top || inFullscreen || fullscreenTarget() || inWatchPlayer(active))) {
-        checkStallPath(port);
+        checkStallPath(port, e.data.at, active);
       } else {
         port.postMessage(false);
         port.close();
       }
       return;
     }
-    const reportsState = typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
+    const reportsState = e.data.imStarted === true ||
+      typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
       || e.data.imExitFs === true;
     // Providers also post time, buffering and analytics messages. Only our
     // frame protocol needs a walk through the page and its shadow roots.
@@ -2094,6 +2123,15 @@
       if (e.data.imPlaying === true) playingChildren.add(e.source);
       else if (e.data.imPlaying === false) playingChildren.delete(e.source);
       const active = reportsState ? playbackTarget(media) : null;
+      if (e.data.imStarted === true) {
+        // The watch player may be scrolled offscreen before the first frame.
+        // At the top level the timer is tied to the exact server iframe.
+        if (window === window.top && window.__imStartup) {
+          window.__imStartup.started(childFrame(e.source, media, false));
+        } else if (active && active.contentWindow === e.source) {
+          reportStarted(active);
+        }
+      }
       if (e.data.imFsQuery === true) {
         if (pipMode !== 'off') {
           const frame = childFrame(e.source, media, false);

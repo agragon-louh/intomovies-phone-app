@@ -1,0 +1,148 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const source = fs.readFileSync(require.resolve('../../main/assets/startup.js'), 'utf8');
+
+function watch(tv = false) {
+  const window = {__imTv:tv, addEventListener() {}};
+  window.top = window;
+  const listeners = {};
+  const document = {
+    readyState:'complete',
+    addEventListener(name, handler) { listeners[name] = handler; },
+    querySelectorAll:() => frame ? [frame] : [],
+    createElement:tag => ({
+      tag, children:[], isConnected:true,
+      append(...children) { this.children.push(...children); },
+      setAttribute() {},
+      contains(el) { return this.children.includes(el); },
+      focus() { document.activeElement = this; },
+      click() { this.onclick(); },
+      remove() { this.isConnected = false; }
+    }),
+    head:{appendChild() {}}
+  };
+  let sync, frame, timer, panel;
+  const clicks = [];
+  const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
+    textContent, getAttribute:key => String(key === 'aria-checked' && index === 0),
+    click() { clicks.push(textContent); }
+  }));
+  const page = {querySelectorAll:() => buttons};
+  const player = {appendChild(el) { panel = el; }};
+  vm.runInNewContext(source, {
+    document, window, location:{hostname:'intomovies.vercel.app'},
+    MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
+    setTimeout(fn, delay) {
+      assert.equal(delay, panel?.isConnected ? 12000 : 20000);
+      assert.equal(timer, undefined);
+      timer = fn;
+      return fn;
+    },
+    clearTimeout(fn) { if (timer === fn) timer = undefined; }
+  });
+  function load(src) {
+    if (frame) frame.isConnected = false;
+    frame = {src, tagName:'IFRAME', isConnected:true, getClientRects:() => [{}],
+      closest:selector => selector === '.watch-page' ? page : player};
+    sync([{type:'attributes', target:frame}]);
+    return frame;
+  }
+  return {
+    ...window.__imStartup, buttons, clicks, load, document, listeners,
+    expire() { const fn = timer; timer = undefined; if (fn) fn(); },
+    visible:() => panel?.isConnected ? panel.children : []
+  };
+}
+
+test('a stalled phone offers the next enabled server once, only on demand', () => {
+  const w = watch();
+  w.buttons[1].disabled = true;
+  w.load('movie');
+  assert.equal(w.visible().length, 0);
+  w.expire();
+  const [message, , change] = w.visible();
+  assert.match(message.textContent, /Taking too long/);
+  assert.equal(change.textContent, 'Try VidFast');
+  assert.deepEqual(w.clicks, []);
+  change.click();
+  change.click();
+  w.expire();
+  assert.deepEqual(w.clicks, ['VidFast']);
+  assert.equal(w.visible().length, 0);
+});
+
+test('playing before or after the deadline clears only that episode', () => {
+  const w = watch();
+  const first = w.load('episode-1');
+  w.started(first);
+  w.expire();
+  assert.equal(w.visible().length, 0);
+  const next = w.load('episode-2');
+  w.started(first);
+  w.expire();
+  assert.equal(w.visible().length, 3);
+  const previous = w.visible()[2];
+  w.started(next);
+  previous.click();
+  assert.equal(w.visible().length, 0);
+  assert.deepEqual(w.clicks, []);
+});
+
+test('TV OK defaults to waiting, Back dismisses, Right and OK switch once', () => {
+  const w = watch(true);
+  for (const key of ['ok','back']) {
+    w.load(key);
+    w.expire();
+    assert.ok(w.key(key));
+    assert.equal(w.key('ok'), false);
+    w.expire();
+    assert.equal(w.visible().length, 0);
+  }
+  assert.deepEqual(w.clicks, []);
+  w.load('next');
+  w.expire();
+  w.key('right');
+  w.key('ok');
+  assert.deepEqual(w.clicks, ['VidLink']);
+});
+
+test('a persistent 0:35 stall offers a switch and clears only its own notice on progress', () => {
+  for (const tv of [false, true]) {
+    const w = watch(tv);
+    const frame = w.load('rock-show');
+    w.started(frame);
+    const port = {close() {}};
+    assert.equal(w.buffering(frame, '0:35', port), true);
+    assert.match(w.visible()[0].textContent, /Buffering at 0:35/);
+    port.onmessage({data:'clear'});
+    assert.equal(w.visible().length, 0);
+    assert.deepEqual(w.clicks, []);
+    const next = w.load('next');
+    assert.equal(w.buffering(frame, '0:35', port), false);
+    w.started(next);
+    assert.ok(w.buffering(next, '1:05', {close() {}}));
+    port.onmessage({data:'clear'});
+    w.visible()[2].click();
+    assert.deepEqual(w.clicks, ['VidLink']);
+  }
+});
+
+test('hidden pages and PiP defer the prompt, and stale actions cannot switch a new stream', () => {
+  const w = watch();
+  w.load('first');
+  w.document.hidden = true;
+  w.expire();
+  assert.equal(w.visible().length, 0);
+  w.setPip(true);
+  w.document.hidden = false;
+  w.listeners.visibilitychange();
+  assert.equal(w.visible().length, 0);
+  w.setPip(false);
+  const change = w.visible()[2];
+  w.load('second');
+  change.click();
+  assert.deepEqual(w.clicks, []);
+  assert.equal(w.visible().length, 0);
+});
