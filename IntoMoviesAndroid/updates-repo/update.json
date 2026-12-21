@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "1.2.9",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.9/IntoMovies.apk",
-  "notes": "Improved ad blocking, TV navigation, movie runtimes and server switching. Hold OK for one second to turn the pointer on or off."
+  "versionCode": 13,
+  "versionName": "1.2.10",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.10/IntoMovies.apk",
+  "notes": "Audio and any enabled subtitles now default to the original language when available. Wave flags some dubs so you can try another server."
 }
