@@ -80,11 +80,27 @@
     return null;
   }
 
+  function clearLoading(item) {
+    if (!item.loading) return;
+    item.loading.remove();
+    item.loading = null;
+  }
+
+  function showLoading(item, text) {
+    if (document.hidden || inPip || panel) return;
+    const note = item.loading = document.createElement('div');
+    // TV focus treats .im-startup as an interactive dialog.
+    note.className = 'im-loading';
+    note.setAttribute('role', 'status');
+    note.textContent = text;
+    item.frame.closest('.player').appendChild(note);
+  }
+
   // Only leave Wave on the first attempt for this episode. Once the viewer
   // tries another server, returning to Wave is an explicit choice.
   function switchFromWave(item) {
     const frame = item.frame, record = item.episode;
-    if (attempt !== item || !item.started || item.src !== frame.src || !frame.isConnected ||
+    if (attempt !== item || item.src !== frame.src || !frame.isConnected ||
         currentFrame() !== frame || document.hidden || inPip || panel || record.triedOther ||
         !/^https:\/\/embedwave\.cc\//.test(frame.src) || serverName() !== 'Wave') return;
     const servers = Array.from(frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]'));
@@ -92,7 +108,8 @@
       !b.disabled && b.getAttribute('aria-disabled') !== 'true') || nextServer(frame);
     if (!server) return;
     record.triedOther = true;
-    record.autoStart = server.textContent.trim() === 'VidSrc';
+    record.autoStart = server.textContent.trim();
+    clearLoading(item);
     if (tv && servers.includes(document.activeElement)) server.focus({preventScroll:true});
     // The site's click handler also synchronously saves a global default.
     // Keep this automatic choice local to playback. Later manual clicks persist.
@@ -106,6 +123,17 @@
         else localStorage.setItem(key, previous);
       }
     } catch (e) {}
+    return true;
+  }
+
+  // Wave can load its wrapper but never create a playable video. This path
+  // must work without a media event or an audio-language result.
+  function startupDeadline(item) {
+    if (!isCurrent(item)) return;
+    clearLoading(item);
+    item.due = true;
+    if (!item.started && switchFromWave(item)) return;
+    show(item);
   }
 
   // VidSrc sometimes waits at a Play screen. Only activate its landing
@@ -131,6 +159,7 @@
     if (!attempt) return;
     clearTimeout(attempt.timer);
     clearTimeout(attempt.landingTimer);
+    clearLoading(attempt);
     if (attempt.port) {
       attempt.port.close();
       attempt.port = null;
@@ -224,6 +253,7 @@
       .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
     const current = options.findIndex(b => b.getAttribute('aria-checked') === 'true');
     if (current < 0 || options.length < 2) return false;
+    if (attempt) clearLoading(attempt);
     const element = document.createElement('div');
     element.className = 'im-startup im-servers';
     element.setAttribute('role', 'group');
@@ -245,8 +275,9 @@
       }
       button.onclick = () => {
         if (!panel || panel.element !== element) return;
+        if (i === current) { refresh(); return; }
         hide();
-        if (i !== current && currentFrame() === frame && frame.src === src && server.isConnected) server.click();
+        if (currentFrame() === frame && frame.src === src && server.isConnected) server.click();
       };
       element.append(button);
       return button;
@@ -265,16 +296,19 @@
     if (!frame || !frame.src || frame.src === 'about:blank') return;
     const item = attempt = {frame, src:frame.src, done:false, due:false};
     const record = item.episode = episodeState(frame);
-    if (record.autoStart && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
+    const wave = /^https:\/\/embedwave\.cc\//.test(frame.src);
+    const firstWave = wave && !record.triedOther;
+    if (wave) showLoading(item, 'Waiting for Wave…');
+    else if (record.autoStart && record.autoStart === serverName()) {
+      showLoading(item, 'Trying ' + record.autoStart + '…');
+    }
+    if (record.autoStart === 'VidSrc' && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
       item.landingTimer = setTimeout(() => startLanding(item, 12), 750);
     }
-    record.autoStart = false;
-    if (!/^https:\/\/embedwave\.cc\//.test(frame.src)) record.triedOther = true;
+    record.autoStart = null;
+    if (!wave) record.triedOther = true;
     item.language = originalLanguage(frame);
-    item.timer = setTimeout(() => {
-      item.due = true;
-      show(item);
-    }, 20000);
+    item.timer = setTimeout(() => startupDeadline(item), firstWave ? 12000 : 20000);
   }
 
   function refresh() {
@@ -287,7 +321,7 @@
     if (panel.buttons) {
       const buttons = panel.buttons;
       const index = Math.max(0, buttons.indexOf(document.activeElement));
-      if (name === 'back' || name === 'up' || name === 'down') hide();
+      if (name === 'back' || name === 'up' || name === 'down') refresh();
       else if (name === 'left') buttons[Math.max(0, index - 1)].focus({preventScroll:true});
       else if (name === 'right') buttons[Math.min(buttons.length - 1, index + 1)].focus({preventScroll:true});
       else if (name === 'ok') buttons[index].click();
@@ -320,7 +354,7 @@
           port.onmessage = event => {
             clearTimeout(expiry);
             port.close();
-            if (event.data === 'missing') switchFromWave(item);
+            if (event.data === 'missing' && item.started) switchFromWave(item);
           };
           return;
         }
@@ -331,11 +365,10 @@
       const item = attempt;
       if (!item || item.src !== src || item.due || !isCurrent(item)) return;
       clearTimeout(item.timer);
-      item.failed = item.due = true;
+      item.failed = true;
       if (tv) item.episode.names.delete(serverName());
-      if (panel && panel.buttons) hide();
       if (tv && window.__imServerStatus) window.__imServerStatus(src, false);
-      show(item);
+      startupDeadline(item);
     },
     started(frame) {
       if (attempt && attempt.frame === frame && frame.src === attempt.src) {
@@ -369,6 +402,7 @@
     },
     setPip(active) {
       inPip = active;
+      if (active && attempt) clearLoading(attempt);
       refresh();
     }
   };
@@ -404,12 +438,13 @@
   function install() {
     const style = document.createElement('style');
     style.textContent =
-      '.im-startup{position:absolute;inset:auto 0 5%;z-index:2147483647;margin:0 auto;' +
+      '.im-startup,.im-loading{position:absolute;inset:auto 0 5%;z-index:2147483647;margin:0 auto;' +
       'box-sizing:border-box;width:max-content;max-width:96%;padding:.75em;border:1px solid #ffffff38;' +
       'background:#15171bf5;color:white;border-radius:14px;text-align:center;' +
       'font:500 ' + (tv ? 'clamp(20px,2.6vh,34px)' : 'clamp(13px,3.6vw,16px)') + '/1.35 system-ui,sans-serif}' +
       'dialog.im-startup{position:fixed}' +
       'dialog.im-startup::backdrop{background:transparent}' +
+      '.im-loading{pointer-events:none;bottom:10%;padding:.45em 1em}' +
       '.im-startup button{appearance:none;font:inherit;font-weight:600;min-height:max(44px,2.6em);' +
       'padding:.45em .8em;margin:.6em .2em 0;border:0;border-radius:10px;background:#343840;color:white}' +
       '.im-startup:not(.im-servers) button:last-child,.im-startup.im-servers button:focus{background:white;color:#121418}' +

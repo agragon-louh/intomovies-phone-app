@@ -25,7 +25,7 @@ function watch(tv = false, search = '', fetch) {
     }),
     head:{appendChild() {}}
   };
-  let sync, frame, timer, panel;
+  let sync, frame, timer, panel, notice;
   const clicks = [], landing = [], media = [];
   const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
     textContent, isConnected:true, getAttribute:key => String(key === 'aria-checked' && index === 0),
@@ -33,16 +33,20 @@ function watch(tv = false, search = '', fetch) {
     click() { clicks.push(textContent); }
   }));
   const page = {querySelectorAll:() => buttons};
-  const player = {appendChild(el) { panel = el; }};
+  const player = {appendChild(el) {
+    if (el.className === 'im-loading') notice = el;
+    else panel = el;
+  }};
   vm.runInNewContext(source, {
     document, window, location:{hostname:'intomovies.vercel.app', search}, URL, fetch,
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
       if (delay === 6000) return fn;
       if (delay === 750 || delay === 1000) { landing.push(fn); return fn; }
-      assert.equal(delay, panel?.isConnected ? 12000 : 20000);
+      assert.ok(delay === 12000 || delay === 20000);
       assert.equal(timer, undefined);
       timer = fn;
+      timer.delay = delay;
       return fn;
     },
     clearTimeout(fn) {
@@ -61,6 +65,8 @@ function watch(tv = false, search = '', fetch) {
   return {
     ...window.__imStartup, buttons, clicks, load, document, listeners, status,
     media, tickLanding:() => landing.shift()?.(),
+    deadline:() => timer?.delay,
+    loading:() => notice?.isConnected ? notice.textContent : '',
     expire() { const fn = timer; timer = undefined; if (fn) fn(); },
     visible:() => panel?.isConnected ? panel.children : []
   };
@@ -107,6 +113,59 @@ function wavePage(tv = true) {
   };
   return w;
 }
+
+test('silent Wave startup and direct load errors recover once without a video or audio metadata', () => {
+  for (const trigger of ['timeout','failed']) {
+    const w = wavePage();
+    const frame = w.wave(6);
+    assert.match(w.loading(),/Wave/);
+    assert.equal(w.deadline(),12000);
+    if (trigger === 'failed') w.failed(frame.src);
+    w.expire();
+    assert.deepEqual(w.clicks,['VidSrc']);
+    assert.equal(w.visible().length,0);
+    w.buttons[0].getAttribute = ()=>'false';
+    w.buttons[3].getAttribute = k=>String(k === 'aria-checked');
+    const next = w.load('https://vidsrc.to/embed/tv/8592/1/6');
+    w.tickLanding();
+    assert.deepEqual(w.media,['startLanding']);
+    assert.match(w.loading(),/VidSrc/);
+    w.started(frame);
+    assert.equal(w.deadline(),20000);
+    w.started(next);
+    assert.equal(w.loading(),'');
+    assert.deepEqual(w.clicks,['VidSrc']);
+    w.buttons[0].getAttribute = k=>String(k === 'aria-checked');
+    w.buttons[3].getAttribute = ()=>'false';
+    w.wave(6);
+    w.expire();
+    assert.deepEqual(w.clicks,['VidSrc']);
+    assert.match(w.visible()[0].textContent,/Taking too long/);
+  }
+});
+
+test('a healthy Wave start, manual server picker, background or PiP cancels automatic recovery', () => {
+  for (const reason of ['started','picker','hidden','pip','unavailable','changed']) {
+    const w = wavePage();
+    const frame = w.wave(6);
+    if (reason === 'started') w.started(frame);
+    if (reason === 'picker') {
+      w.document.fullscreenElement = {contains:el => el === frame};
+      assert.ok(w.chooseServer());
+    }
+    if (reason === 'hidden') w.document.hidden = true;
+    if (reason === 'pip') w.setPip(true);
+    if (reason === 'unavailable') w.buttons.slice(1).forEach(b=>b.disabled = true);
+    if (reason === 'changed') w.load('https://vidlink.pro/tv/8592/1/7');
+    w.expire();
+    assert.deepEqual(w.clicks,[],reason);
+    assert.equal(w.loading(),'',reason);
+    if (reason === 'picker') {
+      assert.ok(w.key('back'));
+      assert.match(w.visible()[0].textContent,/Taking too long/);
+    }
+  }
+});
 
 test('Wave switches once per episode, starts VidSrc and respects a manual return', async () => {
   for (const tv of [true,false]) {
