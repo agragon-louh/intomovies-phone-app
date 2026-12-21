@@ -26,7 +26,7 @@ function watch(tv = false, search = '', fetch) {
     head:{appendChild() {}}
   };
   let sync, frame, timer, panel;
-  const clicks = [];
+  const clicks = [], landing = [], media = [];
   const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
     textContent, isConnected:true, getAttribute:key => String(key === 'aria-checked' && index === 0),
     focus() { document.activeElement = this; },
@@ -38,22 +38,29 @@ function watch(tv = false, search = '', fetch) {
     document, window, location:{hostname:'intomovies.vercel.app', search}, URL, fetch,
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
+      if (delay === 6000) return fn;
+      if (delay === 750 || delay === 1000) { landing.push(fn); return fn; }
       assert.equal(delay, panel?.isConnected ? 12000 : 20000);
       assert.equal(timer, undefined);
       timer = fn;
       return fn;
     },
-    clearTimeout(fn) { if (timer === fn) timer = undefined; }
+    clearTimeout(fn) {
+      if (timer === fn) timer = undefined;
+      if (landing.includes(fn)) landing.splice(landing.indexOf(fn),1);
+    }
   });
   function load(src) {
     if (frame) frame.isConnected = false;
     frame = {src, tagName:'IFRAME', isConnected:true, getClientRects:() => [{}],
+      contentWindow:{postMessage:data=>media.push(data.imMedia)},
       closest:selector => selector === '.watch-page' ? page : player};
     sync([{type:'attributes', target:frame}]);
     return frame;
   }
   return {
     ...window.__imStartup, buttons, clicks, load, document, listeners, status,
+    media, tickLanding:() => landing.shift()?.(),
     expire() { const fn = timer; timer = undefined; if (fn) fn(); },
     visible:() => panel?.isConnected ? panel.children : []
   };
@@ -85,6 +92,68 @@ test('unavailable or mismatched metadata never falls back to English', async () 
     await w.replyLanguage(w.load('https://example.com/movie/25?test=1'),
       {postMessage:code => replies.push(code), close() {}});
     assert.deepEqual(replies, ['']);
+  }
+});
+
+function wavePage(tv = true) {
+  const w = watch(tv, '?watch=tv-8592', async () => ({
+    ok:true, json:() => ({id:8592,original_language:'en'})
+  }));
+  w.wave = episode => w.load('https://embedwave.cc/embed/tv/8592/1/' + episode + '?nobrand=1');
+  w.lookup = async frame => {
+    const port = {postMessage:code=>assert.equal(code,'en'), close() {this.onmessage = null;}};
+    await w.replyLanguage(frame,port);
+    return () => port.onmessage?.({data:'missing'});
+  };
+  return w;
+}
+
+test('Wave switches once per episode, starts VidSrc and respects a manual return', async () => {
+  for (const tv of [true,false]) {
+    const w = wavePage(tv);
+    const wave = w.wave(6);
+    const first = await w.lookup(wave), duplicate = await w.lookup(wave);
+    w.started(wave);
+    first();
+    duplicate();
+    assert.deepEqual(w.clicks,['VidSrc']);
+    const vid = w.load('https://vidsrc.to/embed/tv/8592/1/6');
+    w.buttons[0].getAttribute = ()=>'false';
+    w.buttons[3].getAttribute = ()=>'true';
+    w.tickLanding();
+    w.started(vid);
+    w.tickLanding();
+    assert.deepEqual(w.media,['startLanding']);
+    w.buttons[0].getAttribute = k=>String(k === 'aria-checked');
+    w.buttons[3].getAttribute = ()=>'false';
+    const back = w.wave(6);
+    w.started(back);
+    (await w.lookup(back))();
+    assert.deepEqual(w.clicks,['VidSrc']);
+    w.buttons[3].disabled = true;
+    const next = w.wave(7);
+    w.started(next);
+    (await w.lookup(next))();
+    assert.deepEqual(w.clicks,['VidSrc','VidLink']);
+  }
+});
+
+test('a stale or hidden Wave, manual picker, PiP or unavailable alternatives never trigger a switch', async () => {
+  for (const reason of ['stale','hidden','picker','pip','disabled','preload','other']) {
+    const w = wavePage();
+    const wave = reason === 'other' ? w.load('https://vidlink.pro/tv/8592/1/6') : w.wave(6);
+    const report = await w.lookup(wave);
+    if (reason !== 'preload') w.started(wave);
+    if (reason === 'stale') w.wave(7);
+    if (reason === 'hidden') w.document.hidden = true;
+    if (reason === 'picker') {
+      w.document.fullscreenElement = {contains:el => el === wave};
+      assert.ok(w.chooseServer());
+    }
+    if (reason === 'pip') w.setPip(true);
+    if (reason === 'disabled') w.buttons.slice(1).forEach(b=>b.disabled = true);
+    report();
+    assert.deepEqual(w.clicks,[],reason);
   }
 });
 

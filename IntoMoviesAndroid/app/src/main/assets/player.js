@@ -974,18 +974,16 @@
     return (label && /^([a-z ]{2,30}) dub(?:bed)?\b/i.exec(label) || [])[1] || '';
   }
 
-  function showDub(dub, code) {
-    const name = languageName(code);
-    if (dub.toLowerCase() === name.toLowerCase()) return;
-    const note = document.createElement('div');
-    note.setAttribute('role', 'status');
-    note.style.cssText = 'position:fixed;top:8%;left:50%;transform:translateX(-50%);z-index:2147483647;' +
-      'width:max-content;max-width:90%;background:#15171bf5;color:white;text-align:center;' +
-      'padding:.6em 1em;border-radius:12px;pointer-events:none;font:500 ' +
-      (TV ? 'clamp(18px,2.8vh,34px)' : '15px') + '/1.4 system-ui,sans-serif';
-    note.textContent = dub + ' dub · Try another server for the original ' + name + ' audio.';
-    mountOverlay(note);
-    setTimeout(() => note.remove(), 6000);
+  // An unlabeled stream is not evidence of a dub. A source label or a
+  // complete list of other audio languages is required to leave Wave.
+  function missingOriginal(tracks, dub, code) {
+    const languages = tracks.map(t => languageCode(t.language || t.lang));
+    if (languages.includes(code)) return false;
+    if (dub) {
+      const name = languageName(code).toLowerCase();
+      return name !== code && name !== dub.toLowerCase() && languageCode(dub) !== code;
+    }
+    return languages.length > 0 && languages.every(Boolean);
   }
 
   // One startup choice per video. Do not reapply it on pause, seek or recovery.
@@ -1005,34 +1003,51 @@
     if (playing && !state.started) {
       state.started = true;
       setTimeout(() => {
-        if (!state.finished && playbackTarget() === v) preferOriginal(v, false);
+        if (playbackTarget() === v) preferOriginal(v, false);
         state.finished = true;
+        if (state.verifyAudio) state.verifyAudio();
       }, 1200);
     }
     const dub = !state.audio && waveDub();
     const audio = !state.audio && audioOptions(v);
     const cc = !state.cc && captionOptions(v);
-    const checkAudio = audio && (audio.tracks.length > 1 || dub);
+    const checkAudio = audio && (dub || audio.tracks.length > 1 ||
+      audio.tracks.some(track => languageCode(track.language || track.lang)));
     const checkCc = cc && cc.tracks.length > 1;
     if (!checkAudio && !checkCc) return;
     if (checkAudio) state.audio = true;
     if (checkCc) state.cc = true;
-    state.finished = state.audio && state.cc;
     const channel = new MessageChannel();
     const port = channel.port1;
-    const timeout = setTimeout(() => port.close(), 4000);
+    const timeout = setTimeout(() => port.close(), 5000);
+    const close = () => { clearTimeout(timeout); port.close(); };
     port.onmessage = ({data:code}) => {
-      clearTimeout(timeout);
-      port.close();
       if (typeof code !== 'string' || !/^(?:[a-z]{2})?$/.test(code) ||
-          playbackTarget() !== v || v.currentSrc !== state.src || v.srcObject !== state.object) return;
-      const now = checkAudio && audioOptions(v);
-      if (now && now.current === audio.current && now.tracks.length === audio.tracks.length) {
+          playbackTarget() !== v || v.currentSrc !== state.src || v.srcObject !== state.object) return close();
+      function selectAudio() {
+        const now = audioOptions(v);
+        if (now.current !== audio.current || waveDub() !== dub) return close();
         const index = originalTrack(now.tracks, code, now.current);
-        if (index >= 0 && index !== now.current) {
-          try { now.select(index); } catch (e) {}
-        } else if (index < 0 && code && dub && waveDub() === dub) showDub(dub, code);
+        if (index >= 0) {
+          if (index !== now.current) {
+            try { now.select(index); } catch (e) {}
+          }
+        } else if (code && !state.finished) {
+          // Let late tracks arrive before reporting a mismatch.
+          state.verifyAudio = () => {
+            state.verifyAudio = null;
+            if (playbackTarget() !== v || v.currentSrc !== state.src || v.srcObject !== state.object) return close();
+            selectAudio();
+          };
+          return;
+        } else if (code && !document.hidden && !v.paused && !v.seeking && !v.ended &&
+                   missingOriginal(now.tracks, dub, code)) {
+          port.postMessage('missing');
+        }
+        close();
       }
+      if (checkAudio) selectAudio();
+      else close();
       if (!checkCc || cc.current < 0 || osdState.ccOpen) return;
       const captions = captionOptions(v);
       if (captions.current !== cc.current || captions.tracks.length !== cc.tracks.length) return;
@@ -1283,10 +1298,13 @@
 
   // VidSrc creates the video only after its landing button is activated.
   // Only press a painted, unobstructed player button in the selected leaf.
-  function pressLandingPlay() {
-    if (!TV || window === window.top || !document.querySelector) return false;
+  let landingPressed = false;
+  function pressLandingPlay(automatic = false) {
+    if ((!TV && !automatic) || window === window.top || !document.querySelector ||
+        (automatic && (landingPressed || document.hidden))) return false;
     const button = document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
     if (!isPromptVisible(button)) return false;
+    landingPressed = true;
     button.click();
     return true;
   }
@@ -1860,6 +1878,7 @@
     const v = largestPlayerMedia(media, true);
     const active = shouldRelayOuter(outer, fs || inFullscreen);
     if (!v) {
+      if (cmd === 'startLanding') pressLandingPlay(true);
       if (active && (cmd === 'play' || cmd === 'toggle')) pressLandingPlay();
       return;
     }

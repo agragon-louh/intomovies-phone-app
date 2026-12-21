@@ -34,7 +34,7 @@
   }
   // Remember successes on this watch page only, separately for each episode.
   const played = new WeakMap();
-  function playedServers(frame) {
+  function episodeState(frame) {
     const page = frame.closest('.watch-page');
     const id = (frame.src.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)(?:[/?#]|$)/) || [])[1] || frame.src;
     let record = played.get(page);
@@ -42,7 +42,7 @@
       record = {id, names:new Set()};
       played.set(page, record);
     }
-    return record.names;
+    return record;
   }
 
   function currentFrame() {
@@ -80,6 +80,42 @@
     return null;
   }
 
+  // Only leave Wave on the first attempt for this episode. Once the viewer
+  // tries another server, returning to Wave is an explicit choice.
+  function switchFromWave(item) {
+    const frame = item.frame, record = item.episode;
+    if (attempt !== item || !item.started || item.src !== frame.src || !frame.isConnected ||
+        currentFrame() !== frame || document.hidden || inPip || panel || record.triedOther ||
+        !/^https:\/\/embedwave\.cc\//.test(frame.src) || serverName() !== 'Wave') return;
+    const servers = Array.from(frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]'));
+    const server = servers.find(b => b.textContent.trim() === 'VidSrc' &&
+      !b.disabled && b.getAttribute('aria-disabled') !== 'true') || nextServer(frame);
+    if (!server) return;
+    record.triedOther = true;
+    record.autoStart = server.textContent.trim() === 'VidSrc';
+    if (tv && servers.includes(document.activeElement)) server.focus({preventScroll:true});
+    // The site's click handler also synchronously saves a global default.
+    // Keep this automatic choice local to playback. Later manual clicks persist.
+    const key = record.id.startsWith('tv/') ? 'intomovies-tv-server' : 'intomovies-server';
+    let previous;
+    try { previous = localStorage.getItem(key); } catch (e) {}
+    server.click();
+    try {
+      if (previous !== undefined && localStorage.getItem(key) === server.textContent.trim().toLowerCase()) {
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+      }
+    } catch (e) {}
+  }
+
+  // VidSrc sometimes waits at a Play screen. Only activate its landing
+  // button, never toggle an existing video or resume one the viewer paused.
+  function startLanding(item, remaining) {
+    if (!isCurrent(item) || document.hidden || inPip || panel || serverName() !== 'VidSrc') return;
+    item.frame.contentWindow.postMessage({imMedia:'startLanding'}, '*');
+    if (remaining > 1) item.landingTimer = setTimeout(() => startLanding(item, remaining - 1), 1000);
+  }
+
   function hide() {
     if (!panel) return;
     const previous = panel.previous;
@@ -94,6 +130,7 @@
   function finish(keepPicker) {
     if (!attempt) return;
     clearTimeout(attempt.timer);
+    clearTimeout(attempt.landingTimer);
     if (attempt.port) {
       attempt.port.close();
       attempt.port = null;
@@ -195,7 +232,7 @@
     label.textContent = 'Choose server · ← → Move · OK Select · Back Cancel';
     element.append(label);
     const src = frame.src;
-    const previous = playedServers(frame);
+    const previous = episodeState(frame).names;
     const buttons = options.map((server, i) => {
       const button = document.createElement('button');
       button.type = 'button';
@@ -227,6 +264,12 @@
     attempt = null;
     if (!frame || !frame.src || frame.src === 'about:blank') return;
     const item = attempt = {frame, src:frame.src, done:false, due:false};
+    const record = item.episode = episodeState(frame);
+    if (record.autoStart && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
+      item.landingTimer = setTimeout(() => startLanding(item, 12), 750);
+    }
+    record.autoStart = false;
+    if (!/^https:\/\/embedwave\.cc\//.test(frame.src)) record.triedOther = true;
     item.language = originalLanguage(frame);
     item.timer = setTimeout(() => {
       item.due = true;
@@ -269,7 +312,19 @@
       const code = item && item.frame === frame && item.language ? await item.language : null;
       // Metadata may arrive after playback starts, or after switching servers.
       if (item && item === attempt && item.frame === frame && item.src === frame.src &&
-          frame === currentFrame() && code !== null) port.postMessage(code);
+          frame === currentFrame() && code !== null) {
+        port.postMessage(code);
+        if (code && !item.episode.triedOther) {
+          // The reply port binds this result to the exact lookup and player.
+          const expiry = setTimeout(() => port.close(), 6000);
+          port.onmessage = event => {
+            clearTimeout(expiry);
+            port.close();
+            if (event.data === 'missing') switchFromWave(item);
+          };
+          return;
+        }
+      }
       port.close();
     },
     failed(src) {
@@ -277,14 +332,15 @@
       if (!item || item.src !== src || item.due || !isCurrent(item)) return;
       clearTimeout(item.timer);
       item.failed = item.due = true;
-      if (tv) playedServers(item.frame).delete(serverName());
+      if (tv) item.episode.names.delete(serverName());
       if (panel && panel.buttons) hide();
       if (tv && window.__imServerStatus) window.__imServerStatus(src, false);
       show(item);
     },
     started(frame) {
       if (attempt && attempt.frame === frame && frame.src === attempt.src) {
-        if (tv) playedServers(frame).add(serverName());
+        attempt.started = true;
+        if (tv) attempt.episode.names.add(serverName());
         if (tv && window.__imServerStatus) window.__imServerStatus(frame.src, true);
         finish(true);
       }

@@ -90,7 +90,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     requestAnimationFrame(fn) { if (pipReports) frames.push(fn); },
     MessageChannel:class {
       constructor() {
-        this.port1 = {close() {this.onmessage = null;}};
+        this.port1 = {postMessage:data=>this.port2.onmessage?.({data}), close() {this.onmessage = null;}};
         this.port2 = {postMessage:data=>this.port1.onmessage?.({data}), close(){}};
       }
     },
@@ -158,6 +158,26 @@ test('only OK or Play can start the visible TV landing button before a video exi
   document.elementFromPoint = () => el('div');
   window.__imTvKey('ok',true);
   assert.equal(taps,2);
+});
+
+test('automatic landing presses only a visible Play button once and never resumes a paused video', () => {
+  for (const tv of [true,false]) {
+    const {window, document, video, nodes} = make(tv,{});
+    let taps = 0;
+    const play = el('button', {click(){taps++;}});
+    document.querySelector = s => s.includes('#bigPlay') ? play : null;
+    document.elementFromPoint = () => el('div');
+    window.__imMedia('startLanding');
+    assert.equal(taps,0);
+    document.elementFromPoint = () => play;
+    window.__imMedia('startLanding');
+    window.__imMedia('startLanding');
+    assert.equal(taps,1);
+    const film = video();
+    nodes.push(film);
+    window.__imMedia('startLanding',true);
+    assert.equal(film.paused,true);
+  }
 });
 
 function pipFixture(parent) {
@@ -325,16 +345,41 @@ test('late JW audio uses the visible player and leaves disabled captions off', (
   assert.deepEqual(selections,[1]);
 });
 
-test('Wave warns once for a confirmed different dub, with no guess from subtitle labels', () => {
+test('Wave reports a different dub once after startup, without guessing from subtitle labels', () => {
   for (const label of ['French dub...', 'English dub...', 'Russian sub : 720p']) {
-    const {film, document, requests, start} = languagePlayer(true, 'web.nxsha.app');
+    const {film, document, requests, start, advance} = languagePlayer(true, 'web.nxsha.app');
     document.querySelector = s => s.includes('lucide-video') ? {closest:()=>({textContent:label})} : null;
     start();
-    requests[0]?.postMessage('en');
+    const reports = [];
+    if (requests[0]) {
+      requests[0].onmessage = e => reports.push(e.data);
+      requests[0].postMessage('en');
+    }
+    assert.deepEqual(reports, []);
+    advance(1200);
     start();
-    const notices = document.body.children.filter(n=>n.textContent?.includes('original English'));
-    assert.equal(notices.length, label.startsWith('French') ? 1 : 0);
+    advance(3000);
+    assert.deepEqual(reports, label.startsWith('French') ? ['missing'] : []);
     assert.equal(film.paused,false);
+  }
+});
+
+test('a late original track, manual change, unknown audio or pause prevents switching', () => {
+  for (const action of ['late','manual','unknown','pause','foreign']) {
+    const {film, requests, start, advance} = languagePlayer(false);
+    const audio = film.audioTracks = [{language:'fr',enabled:true},{language:'ru',enabled:false}];
+    if (action === 'unknown') audio[1].language = 'und';
+    start();
+    const reports = [];
+    requests[0].onmessage = e => reports.push(e.data);
+    requests[0].postMessage('ja');
+    if (action === 'late') audio.push({language:'ja',enabled:false});
+    if (action === 'manual') {audio[0].enabled = false; audio[1].enabled = true;}
+    if (action === 'pause') film.paused = true;
+    advance(1300);
+    assert.deepEqual(reports, action === 'foreign' ? ['missing'] : []);
+    if (action === 'late') assert.equal(audio[2].enabled,true);
+    if (action === 'manual') assert.equal(audio[1].enabled,true);
   }
 });
 
