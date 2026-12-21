@@ -1,6 +1,6 @@
 {
-  "versionCode": 16,
-  "versionName": "1.2.13",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.13/IntoMovies.apk",
-  "notes": "Choose VidSrc subtitles from the TV's CC menu. On phones, captions sit lower, a second tap hides the controls and the screen lock follows the player."
+  "versionCode": 17,
+  "versionName": "1.2.14",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.14/IntoMovies.apk",
+  "notes": "Try another subtitle version from the TV CC menu. This update also improves server switching, stops competing videos and saves your place in History."
 }
