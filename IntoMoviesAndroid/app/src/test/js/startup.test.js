@@ -8,6 +8,8 @@ function watch(tv = false) {
   const window = {__imTv:tv, addEventListener() {}};
   window.top = window;
   const listeners = {};
+  const status = [];
+  window.__imServerStatus = (src, started) => status.push([src, started]);
   const document = {
     readyState:'complete',
     addEventListener(name, handler) { listeners[name] = handler; },
@@ -26,7 +28,8 @@ function watch(tv = false) {
   let sync, frame, timer, panel;
   const clicks = [];
   const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
-    textContent, getAttribute:key => String(key === 'aria-checked' && index === 0),
+    textContent, isConnected:true, getAttribute:key => String(key === 'aria-checked' && index === 0),
+    focus() { document.activeElement = this; },
     click() { clicks.push(textContent); }
   }));
   const page = {querySelectorAll:() => buttons};
@@ -50,11 +53,30 @@ function watch(tv = false) {
     return frame;
   }
   return {
-    ...window.__imStartup, buttons, clicks, load, document, listeners,
+    ...window.__imStartup, buttons, clicks, load, document, listeners, status,
     expire() { const fn = timer; timer = undefined; if (fn) fn(); },
     visible:() => panel?.isConnected ? panel.children : []
   };
 }
+
+test('fullscreen TV server picker skips disabled choices, preserves focus on startup and cancels safely', () => {
+  const w = watch(true);
+  const frame = w.load('episode');
+  w.buttons[1].disabled = true;
+  assert.equal(w.chooseServer(),false);
+  w.document.fullscreenElement = {contains:el => el === frame};
+  assert.ok(w.chooseServer());
+  w.key('right');
+  w.started(frame);
+  assert.equal(w.document.activeElement.textContent,'VidFast');
+  w.key('back');
+  assert.deepEqual(w.clicks,[]);
+  assert.ok(w.chooseServer());
+  w.key('right');
+  w.key('ok');
+  assert.deepEqual(w.clicks,['VidFast']);
+  assert.equal(w.visible().length,0);
+});
 
 test('a stalled phone offers the next enabled server once, only on demand', () => {
   const w = watch();
@@ -88,6 +110,30 @@ test('playing before or after the deadline clears only that episode', () => {
   previous.click();
   assert.equal(w.visible().length, 0);
   assert.deepEqual(w.clicks, []);
+});
+
+test('a denied player load offers the next server immediately and ignores unrelated failures', () => {
+  const w = watch(true);
+  const first = w.load('first');
+  w.started(first);
+  w.failed('first');
+  assert.equal(w.visible().length, 0);
+  w.load('second');
+  w.failed('first');
+  w.failed('thumbnail');
+  assert.equal(w.visible().length, 0);
+  assert.deepEqual(w.status, [['first', true]]);
+  w.failed('second');
+  assert.match(w.visible()[0].textContent, /Wave is unavailable/);
+  assert.equal(w.visible()[1].textContent, 'Dismiss');
+  assert.equal(w.document.activeElement, w.visible()[2]);
+  w.key('ok');
+  assert.deepEqual(w.clicks, ['VidLink']);
+  assert.equal(w.document.activeElement, w.buttons[1]);
+  assert.deepEqual(w.status.at(-1), ['second', false]);
+  const retry = w.load('retry');
+  w.started(retry);
+  assert.deepEqual(w.status.at(-1), ['retry', true]);
 });
 
 test('TV OK defaults to waiting, Back dismisses, Right and OK switch once', () => {

@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 /**
  * Extra ad domains from the update repo, on top of the built-in assets/blocklist.txt.
  * The last download is kept on the phone, so it works offline; a new copy is fetched at most
- * once a day. It can only add blocks: the hosts the site needs (NEVER_BLOCK) always win.
+ * once a day. It can only add blocks. Required player hosts are excluded from the download.
  */
 final class RemoteBlocklist {
 

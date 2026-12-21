@@ -105,7 +105,7 @@
   }
 
   /** Pure state machine for the Netflix-style TV fullscreen player OSD. */
-  function tvOsdStep(state, key, trackCount, hasPrompt) {
+  function tvOsdStep(state, key, trackCount, hasPrompt, hasCaptionMenu) {
     const s = state || { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
     const tc = Math.max(0, Number(trackCount) || 0);
     const next = (patch) => Object.assign({}, s, patch);
@@ -131,7 +131,9 @@
       }
       if (key === 'ok' || key === 'left' || key === 'right'
           || key === 'up' || key === 'down' || key === 'wake') {
-        return { state: next({ visible: true, row: 'buttons', index: 1, ccOpen: false }), action: null };
+        // A directional wake previews that side's seek. Only OK commits it.
+        const index = key === 'left' ? 0 : key === 'right' ? 2 : 1;
+        return { state: next({ visible: true, row: 'buttons', index, ccOpen: false }), action: key === 'ok' ? 'toggle' : null };
       }
       return { state: s, action: null };
     }
@@ -160,8 +162,12 @@
       return { state: s, action: null };
     }
 
-    if (key === 'left') return { state: next({ index: Math.max(0, s.index - 1) }), action: null };
-    if (key === 'right') return { state: next({ index: Math.min(TV_OSD_BUTTONS.length - 1, s.index + 1) }), action: null };
+    if (key === 'left' || key === 'right') {
+      const delta = key === 'left' ? -1 : 1;
+      let index = s.index + delta;
+      if (index === 3 && !tc && !hasCaptionMenu) index += delta;
+      return { state: next({ index: Math.max(0, Math.min(TV_OSD_BUTTONS.length - 1, index)) }), action: null };
+    }
     if (key === 'up') return { state: next({ row: 'scrub' }), action: null };
     if (key === 'down') return { state: next({ visible: false, ccOpen: false }), action: null };
     if (key === 'ok') {
@@ -277,6 +283,26 @@
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
   hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
+  if (window !== window.top && host !== 'intomovies.vercel.app') {
+    // Player ads often use a transparent link covering the controls. Remove its hit
+    // area too, so the viewer's first tap reaches the video. Leave local controls,
+    // blob downloads, media, and the site's own navigation alone.
+    hideCss.textContent +=
+      'a[href][target="_blank" i]:not([download]),a[href][target="_top" i],' +
+      'a[rel~="sponsored"],ins.adsbygoogle,[data-ad-slot],[data-ad-client],' +
+      '.ad-overlay,.ads-overlay,.ad-banner,.ad-container,.popunder,' +
+      'iframe[title="Advertisement" i],iframe[id^="google_ads_iframe"]' +
+      '{display:none!important;pointer-events:none!important}';
+    const blockRedirect = event => {
+      const link = event.target && event.target.closest && event.target.closest('a[href],area[href]');
+      if (!link || link.protocol === 'blob:' || link.protocol === 'data:') return;
+      if (link.origin === location.origin && !/^_(blank|top|parent)$/i.test(link.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener('click', blockRedirect, true);
+    window.addEventListener('auxclick', blockRedirect, true);
+  }
   const cineSrc = host === 'cinesrc.st' || host.endsWith('.cinesrc.st');
   if (host === 'intomovies.vercel.app') {
     hideCss.textContent +=
@@ -783,7 +809,8 @@
   // ---- Netflix-style TV fullscreen OSD ---------------------------------------------------
 
   let osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
-  let osdVideo = null;
+  let osdVideo = null, osdGuide = null;
+  let osdServer = '';
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
@@ -1104,13 +1131,23 @@
       const b = document.createElement('div');
       b.textContent = lbl;
       b.style.cssText =
-        'padding:1.2vh 1.8vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
+        'pointer-events:auto;padding:1.2vh 1.8vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
         'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap' +
         (idx === 3 ? ';max-width:20vw;overflow:hidden;text-overflow:ellipsis' : '');
+      b.addEventListener('click', event => {
+        event.stopPropagation();
+        if (!osdState.visible || osdState.ccOpen || !osdVideo || activeVideo() !== osdVideo) return;
+        osdState.row = 'buttons';
+        osdState.index = idx;
+        handleTvKey('ok', true);
+      });
       btnRow.appendChild(b);
       return b;
     });
     osdRoot.appendChild(btnRow);
+    osdGuide = document.createElement('div');
+    osdGuide.style.cssText = 'text-align:center;margin-top:1.7vh;color:#deebff;font:600 clamp(15px,2.25vh,26px) system-ui,sans-serif';
+    osdRoot.appendChild(osdGuide);
   }
 
   function isPromptVisible(el) {
@@ -1135,6 +1172,16 @@
       }
       cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
     }
+    return true;
+  }
+
+  // VidSrc creates the video only after its landing button is activated.
+  // Only press a painted, unobstructed player button in the selected leaf.
+  function pressLandingPlay() {
+    if (!TV || window === window.top || !document.querySelector) return false;
+    const button = document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
+    if (!isPromptVisible(button)) return false;
+    button.click();
     return true;
   }
 
@@ -1205,11 +1252,73 @@
     const now = performance.now();
     if (now - lastSkipCheck < 400) return;
     lastSkipCheck = now;
+    reportPosition(e.target);
     schedulePromptScan();
   }
   function onPromptSeeked(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
+    reportPosition(e.target);
     schedulePromptScan();
+  }
+
+  // Keep only the current TV title's position in memory. A new provider can
+  // take over at the same point if the episode and runtime match. Its own
+  // resume position or a viewer's seek always wins.
+  let lastPosition = null;
+  if (TV && window === window.top && host === 'intomovies.vercel.app') {
+    window.__imResumeTime = key => lastPosition && lastPosition.key === key ? fmtTime(lastPosition.at) : '';
+  }
+  const positions = new WeakMap();
+  function reportPosition(v) {
+    if (!TV || window === window.top || v.seeking || v.readyState < 2 ||
+        !Number.isFinite(v.duration) || v.duration < 120 || !Number.isFinite(v.currentTime)) return;
+    const at = Math.floor(v.currentTime);
+    const prev = positions.get(v);
+    if (prev && prev.src === v.currentSrc && Math.abs(prev.at - at) < 2) return;
+    if (playbackTarget() !== v) return;
+    const item = {src:v.currentSrc, at};
+    positions.set(v, item);
+    const data = {imPosition:at, lengthSeconds:Math.round(v.duration)};
+    if (at > 4 || (prev && prev.src === item.src)) {
+      window.parent.postMessage(data, '*');
+      return;
+    }
+    const channel = new MessageChannel();
+    const close = () => channel.port1.close();
+    const expiry = setTimeout(close, 2000);
+    channel.port1.onmessage = event => {
+      clearTimeout(expiry);
+      close();
+      const resume = event.data;
+      if (!Number.isInteger(resume) || resume < 10 || resume >= v.duration - 10 ||
+          v.currentSrc !== item.src || v.currentTime > 4 || v.seeking || playbackTarget() !== v) return;
+      try { v.currentTime = resume; } catch (e) {}
+    };
+    window.parent.postMessage(data, '*', [channel.port2]);
+  }
+
+  function receivePosition(event) {
+    const at = event.data.imPosition, duration = event.data.lengthSeconds;
+    const port = event.ports && event.ports[0];
+    const frame = playbackTarget();
+    if (!frame || frame.tagName !== 'IFRAME' || frame.contentWindow !== event.source ||
+        !Number.isInteger(duration) || duration < 120 || at < 0 || at > duration) return;
+    if (window !== window.top) {
+      window.parent.postMessage({imPosition:at, lengthSeconds:duration}, '*', port ? [port] : []);
+      return;
+    }
+    if (host !== 'intomovies.vercel.app' || !frame.closest('.watch-page .player')) return;
+    const path = new URL(frame.src).pathname;
+    const match = path.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)\/?$/);
+    if (!match) return;
+    const key = match[1];
+    if (port) {
+      const same = lastPosition && lastPosition.key === key && Math.abs(duration - lastPosition.duration) <= 5;
+      port.postMessage(same ? lastPosition.at : 0);
+      port.close();
+    } else {
+      lastPosition = at >= 10 && at < duration - 10 ? {key, at, duration} : null;
+    }
   }
 
   if (TV && host !== 'intomovies.vercel.app') {
@@ -1263,8 +1372,15 @@
         const row = document.createElement('div');
         row.textContent = (idx === activeCc ? '✓  ' : '') + name;
         row.style.cssText =
-          'padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
+          'pointer-events:auto;padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
           'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere';
+        row.addEventListener('click', event => {
+          event.stopPropagation();
+          if (!osdState.ccOpen || !osdVideo || activeVideo() !== osdVideo || osdCcList.children[idx] !== row) return;
+          osdState.ccIndex = idx;
+          if (!cinePicker) focusedCcTrack = trackFocus(tracks[idx - 1]);
+          handleTvKey('ok', true);
+        });
         osdCcList.appendChild(row);
       });
     }
@@ -1314,7 +1430,8 @@
     const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
     const cur = v.currentTime || 0;
     const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
-    const timeText = fmtTime(cur), durText = dur > 0 ? fmtTime(dur) : '--:--';
+    const timeText = (osdServer ? osdServer + (onButtons() ? '  ↓ Servers' : '') + '  ·  ' : '') + fmtTime(cur);
+    const durText = dur > 0 ? fmtTime(dur) : '--:--';
     if (osdTimeEl.textContent !== timeText) osdTimeEl.textContent = timeText;
     if (osdDurEl.textContent !== durText) osdDurEl.textContent = durText;
     osdFill.style.width = pct + '%';
@@ -1335,6 +1452,12 @@
       : (canChooseCc ? 'CC: Off' : 'CC unavailable');
     const rate = v.playbackRate || 1;
     const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
+    const guide = osdState.ccOpen ? '' : onScrub ? '← → Seek 15 seconds  ·  ↓ Controls' :
+      osdState.index === 0 ? 'OK Rewind 15 seconds  ·  ↑ Timeline' :
+      osdState.index === 2 ? 'OK Forward 15 seconds  ·  ↑ Timeline' :
+      osdState.index === 1 ? '← → Choose  ·  OK Select  ·  ↑ Timeline' :
+      'OK Select  ·  Back Close controls';
+    if (osdGuide.textContent !== guide) osdGuide.textContent = guide;
 
     for (let i = 0; i < osdBtns.length; i++) {
       const sel = osdState.row === 'buttons' && !osdState.ccOpen && osdState.index === i;
@@ -1344,8 +1467,10 @@
       b.style.color = sel ? '#111111' : '#ffffff';
       b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
       b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
-      if (i === 3 && !canChooseCc && !sel) b.style.opacity = '0.65';
-      else b.style.opacity = '1';
+      if (i === 3) {
+        b.style.opacity = canChooseCc || sel ? '1' : '0.65';
+        b.style.pointerEvents = canChooseCc ? 'auto' : 'none';
+      }
     }
 
     const pendingCcScroll = renderCcList(tracks, activeCc);
@@ -1382,12 +1507,57 @@
     }
   }
 
+  // VidSrc restores its saved speed after ratechange. Use the same menu as
+  // its own controls, scoped to this video, when the provider exposes it.
+  function setTvSpeed(v, rate) {
+    const root = v.closest('#player.jw');
+    if (root) {
+      // The first menu contains subtitles. Locate Settings by its own row.
+      const speed = Array.from(root.querySelectorAll('.jw-menu:not(.is-open) .jw-nav .jw-row-label'))
+        .find(el => el.textContent.trim() === 'Speed');
+      if (speed) speed.click();
+      const menu = Array.from(root.querySelectorAll('.jw-menu .jw-menu-back'))
+        .find(el => el.textContent.trim() === 'Speed');
+      if (menu) {
+        const target = rate === 1 ? 'Normal' : rate + '×';
+        const panel = menu.closest('.jw-menu');
+        const choice = Array.from(panel.querySelectorAll('.jw-results .jw-row-label'))
+          .find(el => el.textContent.trim() === target);
+        if (choice) choice.click();
+        // Choosing another speed can reopen the submenu even when its rows
+        // were already present. Close only the provider's speed panel.
+        const close = panel.querySelector('.jw-menu-close');
+        if (close) close.click();
+        if (choice) return;
+      }
+    }
+    v.playbackRate = rate;
+  }
+
+  function onButtons() {
+    return osdState.visible && osdState.row === 'buttons' && !osdState.ccOpen;
+  }
+
+  function requestServers() {
+    if (window !== window.top) window.parent.postMessage({imServerRequest:true}, '*');
+    else if (window.__imStartup) window.__imStartup.chooseServer();
+  }
+
   function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
     if (window.__imStartup && window.__imStartup.key(key)) return;
+    if (key === 'down' && !childOsdOpen && !osdState.visible && window.__imStartup &&
+        window.__imStartup.chooseServer && window.__imStartup.chooseServer()) return;
+    if (window.__imStartup && window.__imStartup.serverName) osdServer = window.__imStartup.serverName();
+    if (key === 'dismiss_controls' && osdState.visible) {
+      osdState.visible = osdState.ccOpen = false;
+      renderOsd(null);
+    }
     // Validate child windows against the same snapshot used for video selection and relay.
     syncPlaying(active);
     const fs = fullscreenTarget();
     const v = active && active.tagName === 'VIDEO' ? active : null;
+    if (!active && (fs || outer || inFullscreen) &&
+        (key === 'ok' || key === 'media_play' || key === 'media_toggle') && pressLandingPlay()) return;
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
       const endPrompt = findPromptButton();
       if (endPrompt) {
@@ -1398,6 +1568,12 @@
       }
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
+      if (key === 'down' && osdServer && onButtons()) {
+        osdState.visible = false;
+        renderOsd(null);
+        requestServers();
+        return;
+      }
       if (cinePicker && cinePickerKey(key, cinePicker)) {
         renderOsd(v);
         return;
@@ -1421,7 +1597,7 @@
       }
       const promptBtn = key === 'ok' && !osdState.visible ? findPromptButton() : null;
       const prevCcOpen = osdState.ccOpen;
-      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn);
+      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn, !tracks.length && !!cineTrigger(v));
       if (step.action === 'activate_prompt' && promptBtn) {
         promptBtn.click();
         promptBtn.classList.remove('im-skip-hl');
@@ -1451,13 +1627,13 @@
         applyTrackChoice(v, tracks, osdState.ccIndex, custom);
       } else if (step.action === 'speed') {
         const idx = SPEEDS.indexOf(v.playbackRate);
-        v.playbackRate = SPEEDS[(idx + 1) % SPEEDS.length];
+        setTvSpeed(v, SPEEDS[(idx + 1) % SPEEDS.length]);
       }
       renderOsd(v);
     }
     if (active && active.tagName === 'IFRAME') {
       const below = shouldRelayOuter(outer, fs || inFullscreen);
-      try { active.contentWindow.postMessage({ imTvKey: key, imOuter: below }, '*'); } catch (e) {}
+      try { active.contentWindow.postMessage({ imTvKey: key, imOuter: below, imServer: osdServer }, '*'); } catch (e) {}
     }
   }
   window.__imTvKey = handleTvKey;
@@ -1576,8 +1752,11 @@
     // Follow one visible branch at each level, even when a preview is still mounted.
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
     const v = largestPlayerMedia(media, true);
-    if (!v) return;
     const active = shouldRelayOuter(outer, fs || inFullscreen);
+    if (!v) {
+      if (active && (cmd === 'play' || cmd === 'toggle')) pressLandingPlay();
+      return;
+    }
     if (v.tagName === 'IFRAME') {
       try { v.contentWindow.postMessage({ imMedia: cmd, imOuter: active }, '*'); } catch (e) {}
     } else if (active) {
@@ -1849,6 +2028,7 @@
     const active = playbackTarget();
     syncPlaying(active);
     if (e.type === 'playing' && active === e.target) reportStarted(active);
+    if (TV && e.type === 'playing' && active === e.target) reportPosition(active);
   }
   function onMediaPauseEvent(e) {
     if (stall && stall.video === e.target) clearStall();
@@ -2071,6 +2251,12 @@
   window.addEventListener('message', e => {
     if (!e.data) return;
     if (e.source === window.parent) {
+      // VidSrc wrappers forward messages to their own children. Only our relay
+      // should route remote presses, once per WebView key and to the active frame.
+      if (window !== window.parent && (typeof e.data.imTvKey === 'string' ||
+          typeof e.data.imMedia === 'string' || Number.isInteger(e.data.imBackRequest))) {
+        e.stopImmediatePropagation();
+      }
       if (!TV && window.parent !== window && typeof e.data.imPip === 'string') {
         setPip(e.data.imPip);
         return;
@@ -2083,11 +2269,21 @@
         mediaCommand(e.data.imMedia, e.data.imOuter === true);
       }
       if (typeof e.data.imTvKey === 'string') {
+        if (typeof e.data.imServer === 'string') osdServer = e.data.imServer.slice(0, 32);
         handleTvKey(e.data.imTvKey, e.data.imOuter === true);
       }
       if (typeof e.data.imFs === 'boolean') {
         setFullscreen(e.data.imFs);
       }
+      return;
+    }
+    if (TV && e.data.imServerRequest === true) {
+      const frame = playbackTarget();
+      if (frame && frame.tagName === 'IFRAME' && frame.contentWindow === e.source) requestServers();
+      return;
+    }
+    if (TV && Number.isInteger(e.data.imPosition)) {
+      receivePosition(e);
       return;
     }
     if (TV && backRequest && backRequest.result === null && backRequest.child === e.source &&
@@ -2153,7 +2349,7 @@
         requestExitFullscreen();
       }
     }
-  });
+  }, true);
 
   // ---- Phone voice + predictive search (top frame of intomovies.vercel.app) ----------------
   if (!TV && host === 'intomovies.vercel.app' && window === window.top) {

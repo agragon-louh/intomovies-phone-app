@@ -79,7 +79,15 @@ test('hidden player controls cannot hold Back after a server switch', () => {
   assert.equal(childFrame(b.contentWindow, frames, true, {}), null);
 });
 
-test('tvOsdStep wakes OSD first on navigation buttons without registering a command', () => {
+test('TV arrows skip unavailable captions in both directions but keep provider menus reachable', () => {
+  const skip = { visible: true, row: 'buttons', index: 2, ccOpen: false };
+  const speed = tvOsdStep(skip, 'right', 0).state;
+  assert.equal(speed.index, 4);
+  assert.equal(tvOsdStep(speed, 'left', 0).state.index, 2);
+  assert.equal(tvOsdStep(skip, 'right', 0, false, true).state.index, 3);
+});
+
+test('TV OK toggles on first press while arrows preview controls without acting', () => {
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   for (const key of [
     'ok', 'left', 'right', 'up', 'down', 'wake'
@@ -87,8 +95,10 @@ test('tvOsdStep wakes OSD first on navigation buttons without registering a comm
     const res = tvOsdStep(hidden, key, 2);
     assert.strictEqual(res.state.visible, true, `key ${key} should show OSD`);
     assert.strictEqual(res.state.row, 'buttons', `key ${key} should highlight button bar`);
-    assert.strictEqual(res.state.index, 1, `key ${key} should highlight Play/Pause`);
-    assert.strictEqual(res.action, null, `first ${key} press must not act before OSD shows`);
+    const target = key === 'left' ? 'back15' : key === 'right' ? 'fwd15' : 'play';
+    assert.strictEqual(TV_OSD_BUTTONS[res.state.index], target);
+    assert.strictEqual(tvOsdStep(res.state, 'ok', 2).action, target === 'play' ? 'toggle' : target);
+    assert.strictEqual(res.action, key === 'ok' ? 'toggle' : null);
   }
 
   const secondOk = tvOsdStep(tvOsdStep(hidden, 'ok', 2).state, 'ok', 2);
@@ -99,7 +109,7 @@ test('tvOsdStep executes commands once OSD is visible: scrub, CC menu, media key
   const hidden = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   let s = tvOsdStep(hidden, 'right', 2).state; // wakes OSD first without seeking
   assert.strictEqual(s.visible, true);
-  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'play');
+  assert.strictEqual(TV_OSD_BUTTONS[s.index], 'fwd15');
 
   // Move up to scrubber and seek +15s while OSD is open
   s = tvOsdStep(s, 'up', 2).state;
@@ -153,7 +163,8 @@ test('confirming Off, the current track or a new language returns directly to vi
     assert.strictEqual(result.action, 'cc_pick');
     assert.strictEqual(result.state.ccIndex, ccIndex);
     assert.ok(!result.state.visible && !result.state.ccOpen);
-    assert.strictEqual(tvOsdStep(result.state, 'ok', 2).action, null);
+    assert.strictEqual(tvOsdStep(result.state, 'up', 2).action, null);
+    assert.strictEqual(tvOsdStep(result.state, 'ok', 2).action, 'toggle');
   }
 });
 

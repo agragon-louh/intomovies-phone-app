@@ -77,6 +77,13 @@ final class NavMode {
         invalidateFocus();
     }
 
+    void reset() {
+        cancelHold();
+        mode = Mode.HIGHLIGHT;
+        auto = false;
+        empty = 0;
+    }
+
     /** Should the page be checked for items now? */
     boolean wantsPolls() { return mode == Mode.HIGHLIGHT || auto; }
 

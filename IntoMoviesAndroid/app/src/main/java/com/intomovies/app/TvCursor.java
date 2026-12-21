@@ -14,7 +14,7 @@ import android.widget.FrameLayout;
  * Remote-control pointer, for Android TV (and a phone used with a D-pad or keyboard).
  * The site isn't built for remote controls, so the remote drives a pointer that taps instead:
  *   arrows      -> move the pointer (hold to speed up)
- *   OK / Enter  -> tap where it points; hold OK for a long press (2x speed in the player)
+ *   OK / Enter  -> tap where it points. MainActivity reserves hold OK for TV mode changes.
  *   push past an edge -> scroll the page or a row that way
  * The first arrow press only brings the pointer up. A real touch hides it, and so does
  * about 4 s without a key during a fullscreen video.
@@ -248,6 +248,14 @@ final class TvCursor {
         };
         ui.postDelayed(pendingTapUp, 60);
         send(t, down, MotionEvent.ACTION_DOWN, cx, cy);
+    }
+
+    /** TV OK was released before the mode-switch timeout. */
+    void tap() {
+        if (!isShown()) { show(); return; }
+        armIdle();
+        press();
+        release();
     }
 
     private void press() {

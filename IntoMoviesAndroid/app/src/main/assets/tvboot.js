@@ -3,7 +3,7 @@
  *  - Switches on the site's TV mode at document start, hides its toggle, and hides the top
  *    player control bar during native fullscreen (tvboot.js).
  *  - Sets the layout width (window.__imTvWidth, default 1920 CSS px) so the TV layout fits.
- *  - Enforces clean watch-page D-pad order: Middle Play -> Seasons -> Episodes -> Bottom Play -> My List.
+ *  - Moves between visible rows of controls and posters with a four-way remote.
  *  - Replaces the A-Z letter-grid modal with a slim top search bar + bottom Android keyboard
  *    (KeyboardWebView) and adds a Voice Search button when Android speech recognition is available.
  */
@@ -23,14 +23,45 @@
     return 'width=' + w;
   }
 
-  function nextWatchIndex(currentIndex, count, dir) {
-    if (dir === 'down') return currentIndex + 1 < count ? currentIndex + 1 : -1;
-    if (dir === 'up') return currentIndex > 0 ? currentIndex - 1 : -1;
-    return -1;
+  // A row is defined by overlapping button centres. Header coordinates have
+  // their own band because the sticky header can overlap scrolled content.
+  function rowTarget(items, current, key, column) {
+    var sideways = key === 'ArrowLeft' || key === 'ArrowRight';
+    var sign = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1;
+    var best = null, distance = Infinity, offset = Infinity;
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (item === current) continue;
+      var dy = item.y - current.y;
+      var same = Math.abs(dy) < Math.min(current.h, item.h) * 0.55;
+      if (sideways !== same) continue;
+      var along = sign * (sideways ? item.x - current.x : dy);
+      if (along < 1) continue;
+      // Keep vertical movement on screen even when adjacent shelves scroll independently.
+      if (!sideways && (item.offscreen || (item.sideAction && column < item.x - 230))) continue;
+      var across = sideways ? Math.abs(dy) : Math.abs(item.x - column);
+      var tolerance = sideways ? 0 : 12;
+      if (along < distance - tolerance || (Math.abs(along - distance) <= tolerance && across < offset)) {
+        best = item;
+        distance = along;
+        offset = across;
+      }
+    }
+    return best;
   }
 
   function shouldAutoFullscreen(now, until, hasToggle, inFs, hasDialog) {
     return !inFs && !hasDialog && !!hasToggle && until > 0 && now <= until;
+  }
+
+  function movieMinutes(record, id) {
+    return record && String(record.id) === id && Number.isInteger(record.runtime) && record.runtime > 0
+      ? record.runtime : 0;
+  }
+
+  function runtimeMinutes(facts) {
+    var match = facts.join(' ').match(/\b(\d+)\s*min(?:utes?)?\b/i);
+    return match ? Number(match[1]) : 0;
   }
 
   function stripSearchSuffix(text) {
@@ -43,7 +74,9 @@
     module.exports = {
       needsReload: needsReload,
       viewportContent: viewportContent,
-      nextWatchIndex: nextWatchIndex,
+      rowTarget: rowTarget,
+      movieMinutes: movieMinutes,
+      runtimeMinutes: runtimeMinutes,
       shouldAutoFullscreen: shouldAutoFullscreen,
       stripSearchSuffix: stripSearchSuffix
     };
@@ -64,11 +97,68 @@
   var style = document.createElement('style');
   style.textContent =
     '.tv-mode-toggle{display:none !important}' +
+    '.tv-mode .tv-remote-hint[data-pointer-tip]:after{content:"Hold OK · Pointer";color:#fff;font-weight:700}' +
+    '.tv-mode .tv-remote-hint[data-guide]:before{content:attr(data-guide);font-weight:600;color:#99cdff}' +
+    '.tv-mode .tv-remote-hint .tv-mode-pill,.tv-mode .tv-remote-hint[data-guide]>span{display:none}' +
+    '.tv-mode .tv-remote-hint{min-height:64px;font-size:.88rem;transition:opacity .2s}' +
+    '.tv-mode .tv-remote-hint.im-quiet{opacity:0}' +
+    '.tv-mode .continue-shelf.im-empty{display:none}' +
+    '.tv-mode .im-title{display:inline-block;vertical-align:middle;margin:-18px 0 0 32px;max-width:72%;' +
+    'font-size:1.35rem;line-height:1.25;font-weight:700;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
+    // The site animates the previous button's blue shadow for 160 ms.
+    // Draw the focus change in a single frame, including Back to Play.
+    '.tv-mode .watch-page :is(button,a){transition:none!important}' +
+    '.tv-mode .watch-page .back-button{vertical-align:middle}' +
+    '.tv-mode .watch-page .back-button:not(:focus){outline:none!important;box-shadow:none!important}' +
+    '.tv-mode .watch-page .detail-art{max-height:56vh}' +
+    '.tv-mode .detail-art .big-play{display:inline-flex;justify-content:center;align-items:center;gap:.5em;' +
+    'padding:0 1em;width:auto;min-width:168px;height:78px;border-radius:48px;font:700 1rem system-ui;margin-right:232px}' +
+    '.tv-mode .detail-art .big-play:after{content:attr(data-im-play);white-space:nowrap}' +
+    '.im-save{display:none}.tv-mode .detail-art .im-save{display:inline-flex;position:absolute;top:50%;left:calc(50% + 82px);' +
+    'transform:translateY(-50%);background:#111d;border:1px solid #fff8;color:white}' +
+    '.tv-mode .detail-art .im-save:focus{color:#111;background:white}' +
+    '.im-about{display:none;position:absolute;inset:auto 0 0;background:linear-gradient(transparent,#000e 42%);' +
+    'padding:5vh 3% 2vh;color:white;font-size:.95rem;line-height:1.36;text-shadow:0 1px 4px black;pointer-events:none}' +
+    '.tv-mode .detail-art .im-about{display:block}' +
+    '.tv-mode .watch-page.im-preview .detail-main>h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}' +
+    '.tv-mode .watch-page.im-preview .detail-meta,.tv-mode .watch-page.im-preview .genre-labels,' +
+    '.tv-mode .watch-page.im-preview .detail-actions>.primary-button,' +
+    '.tv-mode .watch-page.im-preview .detail-actions>.secondary-button:nth-child(2),' +
+    '.tv-mode .watch-page.im-preview.im-complete .synopsis{display:none}' +
+    '.tv-mode .watch-page.im-preview.im-complete.im-series .detail-actions{margin-top:66px}' +
+    '.tv-mode .hero-actions button,.tv-mode .nav-pills button{transition:none!important}' +
+    '.tv-mode .im-about strong{display:block;color:#bfdeff;margin-bottom:.28em;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}' +
+    '.tv-mode .watch-page .genre-labels span{font-size:.9rem;padding:.25em .65em}' +
+    '.tv-mode .empty-state p{font-size:1rem;line-height:1.4}' +
+    '.tv-mode .movie-card.im-retry .card-pill{background:#913d0b!important;color:white}' +
+    '.tv-mode .im-retry .resume-progress{display:none}' +
+    '.tv-mode .server-hint,.tv-mode .tv-player-help{font-size:.9rem!important;color:#f0f3fa!important;line-height:1.3}' +
+    '.tv-mode .server-bar button{min-width:6.3em}' +
+    '.tv-mode .top10-poster .card-pill,.tv-mode .hero~.catalog .section-heading .surprise-button{display:none!important}' +
+    '.tv-mode .top10-poster .card-title{font-size:.88rem;overflow-wrap:anywhere}' +
+    '.tv-mode .poster-button .poster-play{display:none!important}' +
+    '.tv-mode .tv-remote-hint[data-poster] > span:nth-child(2){display:none}' +
+    '.tv-mode .movie-card .im-remove{display:block;width:100%;min-height:50px;margin-top:14px;' +
+    'border-radius:12px;background:#29292c;color:white;font:600 .88rem system-ui}' +
+    '.tv-mode .movie-card[data-remove-focus] .poster-wrap{transform:none;box-shadow:none}' +
+    '.tv-mode .movie-card .im-remove:focus{background:white;color:#111}' +
+    '.tv-mode .genre-tabs{mask-image:none!important;-webkit-mask-image:none!important}' +
+    '.tv-mode .genre-tabs button.selected:not(:focus){color:white;background:#154b7e;box-shadow:inset 0 0 0 2px #73bbff}' +
+    '.tv-mode .genre-tabs button.selected:before{content:"✓ "}' +
+    '.tv-mode .genre-tabs button:focus{background:white!important;color:#111!important}' +
+    '.tv-mode .filter-bar .sort-label>label{flex-direction:row;align-items:center}' +
+    '.tv-mode .hero-actions .primary-button svg{display:none}' +
+    '.tv-mode .hero-actions .primary-button:after{content:"›";font-size:1.3em;line-height:.8}' +
+    '.tv-mode .server-bar button[aria-checked="true"]:before{content:"✓ ";font-weight:800}' +
+    '.tv-mode .server-bar button:focus{outline:4px solid #fff!important;outline-offset:3px!important;box-shadow:0 0 0 8px #2997ff!important}' +
+    '.tv-mode .shelf-rail,.tv-mode .genre-tabs{scroll-behavior:auto!important;scroll-snap-type:none!important}' +
+    '.tv-mode .poster-button{scroll-margin:20px}' +
     // Avoid animating every result card while the watch page is being released.
     // Preserve the site's focus ring and the watch-page exit transition.
     '.tv-mode .movie-card,.tv-mode .tv-dialog-backdrop,.tv-mode .tv-dialog{animation:none!important}' +
     '.tv-mode .poster-wrap,.tv-mode .poster-play{transition:none!important}' +
     'html.im-fs .tv-fullscreen .tv-player-controls{display:none !important}' +
+    '.tv-mode .player-shell:fullscreen .tv-player-controls{display:none!important}' +
     '.tv-dialog-backdrop.im-search-bar{background:rgba(0,0,0,0.32) !important;place-items:start center !important;padding:18px 5vw 0 !important;pointer-events:none !important}' +
     '.tv-dialog-backdrop.im-search-bar .tv-dialog{width:min(1160px,90vw) !important;max-height:none !important;padding:14px 18px !important;border-radius:18px !important;pointer-events:auto !important;overflow:visible !important}' +
     '.tv-dialog-backdrop.im-search-bar .tv-dialog>h2,.tv-dialog-backdrop.im-search-bar .tv-search-value,.tv-dialog-backdrop.im-search-bar .tv-key-grid,.tv-dialog-backdrop.im-search-bar .tv-search-actions,.tv-dialog-backdrop.im-search-bar .tv-dialog-close{display:none !important}' +
@@ -136,32 +226,8 @@
   }
 
   // ---- Watch-page focus order ------------------------------------------------------------
-  // Order: Middle Play -> Seasons -> Episodes -> Bottom Play -> My List.
-
   function isShownEl(el) {
     return !!(el && !el.disabled && el.getClientRects && el.getClientRects().length);
-  }
-
-  function watchOrder() {
-    var wp = document.querySelector('.watch-page');
-    if (!wp) return [];
-    var out = [];
-    var bigPlay = wp.querySelector('.big-play');
-    if (isShownEl(bigPlay)) {
-      out.push(bigPlay);
-    } else {
-      var fsToggle = wp.querySelector('.tv-fullscreen-toggle');
-      if (isShownEl(fsToggle)) out.push(fsToggle);
-    }
-    var selects = wp.querySelectorAll('.episode-controls .tv-select');
-    for (var i = 0; i < selects.length; i++) {
-      if (isShownEl(selects[i])) out.push(selects[i]);
-    }
-    var bottomPlay = wp.querySelector('.detail-actions .primary-button');
-    if (isShownEl(bottomPlay)) out.push(bottomPlay);
-    var myList = wp.querySelector('.detail-actions .secondary-button');
-    if (isShownEl(myList)) out.push(myList);
-    return out;
   }
 
   var autoFsUntil = 0;
@@ -186,10 +252,14 @@
     }
   }
 
+  var openedSpotlight = false;
+  var openingUntil = 0, playWhenReady = false;
   document.addEventListener('click', function (e) {
     if (!document.documentElement.classList.contains('tv-mode')) return;
     var t = e.target && e.target.closest ? e.target : (e.target && e.target.parentElement);
     if (!t || typeof t.closest !== 'function') return;
+    if (!document.querySelector('.watch-page')) openedSpotlight = !!t.closest('.hero-actions .primary-button');
+    else if (t.closest('.site-header')) openedSpotlight = false;
     if (t.closest('.watch-page .big-play, .watch-page .detail-actions .primary-button')) {
       autoFsUntil = Date.now() + 2500;
       autoFsHref = location.href;
@@ -199,25 +269,48 @@
 
   var lastWatchHref = '';
   var watchWasFs = false;
+  var hadPlayer = false;
   function ensureWatchFocus() {
     if (!document.documentElement.classList.contains('tv-mode')) return;
     var inFs = !!(document.querySelector('[data-tv-fullscreen]')
       || document.fullscreenElement || document.webkitFullscreenElement);
     if (inFs) { watchWasFs = true; return; }
+    if (document.querySelector('.im-startup')) {
+      watchWasFs = false;
+      return;
+    }
     if (document.querySelector('[data-tv-dialog]')) return;
     var wp = document.querySelector('.watch-page');
-    if (!wp) { lastWatchHref = ''; watchWasFs = false; return; }
+    if (!wp) {
+      if (lastWatchHref && openedSpotlight) {
+        openedSpotlight = false;
+        requestAnimationFrame(function () {
+          var details = document.querySelector('.hero-actions .primary-button');
+          if (isShownEl(details) && !document.querySelector('[data-tv-dialog],.watch-page')) focusRemote(details);
+        });
+      }
+      lastWatchHref = '';
+      watchWasFs = false;
+      hadPlayer = false;
+      return;
+    }
     var bigPlay = wp.querySelector('.big-play');
-    var shouldFocus = watchWasFs || (isShownEl(bigPlay) && location.href !== lastWatchHref);
+    var shouldFocus = watchWasFs || (isShownEl(bigPlay) && (hadPlayer || location.href !== lastWatchHref));
+    if (isShownEl(bigPlay)) hadPlayer = false;
+    else if (wp.querySelector('.player iframe')) hadPlayer = true;
     if (shouldFocus) {
       watchWasFs = false;
       lastWatchHref = location.href;
       requestAnimationFrame(function () {
-        if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
-        var target = watchOrder()[0];
+        if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-startup')) return;
+        var target = wp.querySelector('.big-play:not(:disabled), .tv-fullscreen-toggle');
         if (isShownEl(target)) {
-          target.focus({ preventScroll: true });
-          try { target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+          focusRemote(target);
+          // While the title loads the site briefly highlights Back. A second
+          // OK belongs to Play unless the viewer has already moved elsewhere.
+          if (playWhenReady && Date.now() < openingUntil && target.matches('.big-play')) target.click();
+          openingUntil = 0;
+          playWhenReady = false;
         }
       });
     }
@@ -238,65 +331,246 @@
     }, 50);
   }, true);
 
+  function focusRemote(el) {
+    el.focus({preventScroll:true});
+    if (el.closest('.site-header') || el.matches('.big-play,.back-button,.tv-fullscreen-toggle')) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    // Scroll only when needed. Smooth scrolling makes a held arrow aim at moving rows.
+    var rect = el.getBoundingClientRect();
+    var header = document.querySelector('.site-header');
+    var top = header ? header.getBoundingClientRect().bottom + 22 : 24;
+    var outside = rect.top < top || rect.bottom > window.innerHeight - 94;
+    el.scrollIntoView({block:outside ? 'center' : 'nearest', inline:'nearest', behavior:'instant'});
+    // When the grid first comes into view, leave the filters and posters
+    // together below the header. A cropped Spotlight can look like grid actions.
+    if (el.closest('.movie-grid,.filter-bar')) {
+      var filters = document.querySelector('.filter-bar');
+      if (filters) {
+        var offset = filters.getBoundingClientRect().top - top;
+        if (offset > 0 && el.getBoundingClientRect().bottom - offset < window.innerHeight - 85) {
+          window.scrollBy({top:offset,behavior:'instant'});
+        }
+      }
+    }
+  }
+
+  function remoteItems() {
+    var result = [];
+    var nodes = document.querySelectorAll('.site-header button, .site-header a[href], main button, main a[href]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.tabIndex < 0 || el.disabled || el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]')) continue;
+      var r = el.getBoundingClientRect();
+      if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
+      var y = r.top + r.height / 2 + window.scrollY;
+      if (el.closest('.site-header')) y = el.closest('.nav-pills') ? -100 : -200;
+      // Featured title controls form a single row with Details and My List.
+      if (el.closest('.hero-bottom')) {
+        var play = document.querySelector('.hero-actions button');
+        if (play) {
+          var pr = play.getBoundingClientRect();
+          y = pr.top + pr.height / 2 + window.scrollY;
+        }
+      }
+      var x = r.left + r.width / 2;
+      result.push({el:el, x:x, y:y, h:r.height, offscreen:x < 0 || x > window.innerWidth,
+        sideAction:el.matches('.shelf-link')});
+    }
+    return result;
+  }
+
+  var lastMove = null;
+  var helpTimer;
+  function showHelp() {
+    var hint = document.querySelector('.tv-remote-hint');
+    if (!hint || !hint.classList) return;
+    clearTimeout(helpTimer);
+    hint.classList.remove('im-quiet');
+    helpTimer = setTimeout(function () { hint.classList.add('im-quiet'); }, 6500);
+  }
+  function guideRemote(active) {
+    var hint = document.querySelector('.tv-remote-hint');
+    if (!hint || !active || !active.closest) return;
+    var text = '';
+    if (active.closest('.nav-pills') || active.matches('.big-play')) hint.setAttribute('data-pointer-tip', '');
+    else hint.removeAttribute('data-pointer-tip');
+    if (active.matches('.poster-button')) hint.setAttribute('data-poster', '');
+    else hint.removeAttribute('data-poster');
+    if (active.closest('.server-bar')) {
+      var current = active.getAttribute('aria-checked') === 'true';
+      var playing = document.querySelector('.tv-fullscreen-toggle');
+      text = '← → Choose server · OK ' + (playing && current ? 'Fullscreen' : 'Apply');
+    }
+    else if (active.matches('.big-play')) text = 'OK Play · → My List · ↓ Servers';
+    else if (active.closest('.hero-actions')) text = '← → Options · OK Select · ↓ Browse';
+    else if (active.closest('.nav-pills')) text = '← → Tabs · OK Select · ↑ Search · ↓ Browse';
+    else if (active.closest('.shelf-rail,.movie-grid')) {
+      var row = active.closest('.shelf-rail,.movie-grid');
+      var cards = row.querySelectorAll('.poster-button');
+      var index = Array.prototype.indexOf.call(cards, active);
+      if (row.querySelector('.im-later')) index = index === 0 ? cards.length - 1 : index - 1;
+      var shelf = row.closest('.shelf');
+      var link = shelf && shelf.querySelector('.shelf-link');
+      if (active.matches('.im-remove')) text = 'OK Remove · ↑ Cancel';
+      else {
+        var end = link && index === cards.length - 1 ? '→ ' + link.textContent.trim() : 'Back to tabs';
+        var cardKey = (active.getAttribute('data-focus-key') || '').match(/movie-(\d+)$/);
+        var resume = cardKey && window.__imResumeTime && window.__imResumeTime('movie/' + cardKey[1]);
+        var progress = resume ? '  ·  Left at ' + resume : '';
+        text = (index < 0 ? '' : (index + 1) + ' of ' + cards.length + progress + '  ·  OK Details  ·  ') + end;
+      }
+    }
+    if (text) hint.setAttribute('data-guide', text);
+    else hint.removeAttribute('data-guide');
+  }
+  document.addEventListener('focusin', function (e) { guideRemote(e.target); showHelp(); });
+  window.addEventListener('keydown', showHelp, true);
+
+  // A pointer tap on a player can leave DOM focus inside another origin.
+  window.__imRestoreFocus = function () {
+    if (!document.documentElement.classList.contains('tv-mode') ||
+        document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-startup')) return;
+    var active = document.activeElement;
+    if (active && active !== document.body && active.tagName !== 'IFRAME' && active.tabIndex >= 0) return;
+    var el = document.querySelector('.tv-fullscreen-toggle,.big-play:not(:disabled)') ||
+      document.querySelector('.nav-pills [aria-current="page"]');
+    if (el) focusRemote(el);
+  };
+  // Wave can focus its iframe after the browser has left fullscreen. Keep
+  // arrows on the watch page in highlight mode, even on a delayed focus.
+  function recoverPlayerFocus() {
+    if (document.fullscreenElement || document.webkitFullscreenElement ||
+        (window.__imNav && !window.__imNav.isActive())) return;
+    var active = document.activeElement;
+    if (active && active.matches('.watch-page .player iframe')) window.__imRestoreFocus();
+  }
+  window.addEventListener('blur', function () { requestAnimationFrame(recoverPlayerFocus); });
+  document.addEventListener('fullscreenchange', function () {
+    if (!document.fullscreenElement) requestAnimationFrame(recoverPlayerFocus);
+  });
+  // Return from a deep shelf to the selected tab with a single Back. Android
+  // calls this through its existing overlay probe. Escape covers keyboards.
+  window.__imBackToTabs = function () {
+    var active = document.activeElement;
+    if (!active || !active.closest || !active.closest('main') ||
+        !document.documentElement.classList.contains('tv-mode') ||
+        document.querySelector('.watch-page,[data-tv-dialog],[data-tv-fullscreen],.im-startup')) return false;
+    var tab = document.querySelector('.nav-pills [aria-current="page"]');
+    if (!isShownEl(tab)) return false;
+    lastMove = null;
+    focusRemote(tab);
+    return true;
+  };
   window.addEventListener('keydown', function (e) {
-    if (!document.documentElement.classList.contains('tv-mode')) return;
-    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')) return;
-    var wp = document.querySelector('.watch-page');
-    if (!wp) return;
-    var order = watchOrder();
-    if (!order.length) return;
+    if (!document.documentElement.classList.contains('tv-mode') || e.defaultPrevented ||
+        e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && window.__imBackToTabs()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    var select = e.key === 'Enter' || e.key === 'Select' || e.key === 'Accept';
+    if (!select) {
+      openingUntil = 0;
+      playWhenReady = false;
+    }
+    if (!select && !/^Arrow(Up|Down|Left|Right)$/.test(e.key)) return;
+    if (document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-startup') ||
+        document.fullscreenElement || document.webkitFullscreenElement) return;
     var active = document.activeElement;
-    if (e.key === 'ArrowDown' && active && ((active.matches && active.matches('.watch-page .back-button'))
-        || (active.closest && active.closest('.site-header')))) {
-      if (isShownEl(order[0])) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        order[0].focus({ preventScroll: true });
-        try { order[0].scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (err) {}
+    if (!active || !active.matches || active.matches('input,textarea,select,[contenteditable="true"]')) return;
+    if (select && Date.now() < openingUntil && active.matches('.watch-page .back-button,body')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) playWhenReady = true;
+      return;
+    }
+    if (select && active.matches('button,a[href]')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat || !isShownEl(active)) return;
+      if (active.matches('.poster-button,.hero-actions .primary-button')) {
+        openingUntil = Date.now() + 2000;
+        playWhenReady = false;
+      }
+      if (active.closest('.server-bar')) {
+        var toggle = document.querySelector('.tv-fullscreen-toggle');
+        if (isShownEl(toggle) && active.getAttribute('aria-checked') === 'true') {
+          toggle.click();
+          return;
+        }
+      }
+      active.click();
+      return;
+    }
+    // Before the catalog arrives the temporary header action can be the
+    // only item below the tabs. Don't make it the destination of Down.
+    if (e.key === 'ArrowDown' && active.closest('.nav-pills') &&
+        !document.querySelector('.hero-actions,.poster-button,.empty-state,.watch-page,.filter-bar')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      active._imBrowseUntil = Date.now() + 2000;
+      return;
+    }
+    var items = remoteItems();
+    if (!items.length) return;
+    var current = items.find(function (item) { return item.el === active; });
+    if (!current && active !== document.body && active !== document.documentElement && active.tabIndex >= 0) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!current) {
+      var start = document.querySelector('.big-play:not(:disabled),.tv-fullscreen-toggle') ||
+        document.querySelector('.nav-pills [aria-current="page"]') || items[0].el;
+      focusRemote(start);
+      return;
+    }
+    var vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+    var prior = vertical && lastMove && lastMove.to === active ? lastMove : null;
+    var column = prior ? prior.column : current.x;
+    if (active.closest('.hero-actions,.hero-bottom,.filter-bar,.nav-pills,.episode-controls,.server-bar')) column = current.x;
+    var next = rowTarget(items, current, e.key, column);
+    if (!next && e.key === 'ArrowRight' && active.closest('.shelf-rail')) {
+      var shelf = active.closest('.shelf');
+      var all = shelf && shelf.querySelector('.shelf-link');
+      if (isShownEl(all)) {
+        lastMove = null;
+        all._imReturnCard = active;
+        focusRemote(all);
       }
       return;
     }
-    var idx = order.indexOf(active);
-    if (idx < 0) return;
-
-    if (e.key === 'ArrowUp' && idx === 0) {
-      var backBtn = wp.querySelector('.back-button');
-      if (isShownEl(backBtn)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        backBtn.focus({ preventScroll: true });
-        try { backBtn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (err) {}
-      }
+    if (e.key === 'ArrowLeft' && active._imReturnCard && active._imReturnCard.isConnected) {
+      focusRemote(active._imReturnCard);
       return;
     }
-
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      var n = nextWatchIndex(idx, order.length, e.key === 'ArrowDown' ? 'down' : 'up');
-      if (n >= 0) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        order[n].focus({ preventScroll: true });
-        try { order[n].scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (err) {}
-      }
-      return;
+    if (!next) return;
+    // Backtrack to the actual item even across narrow action rows.
+    var reverse = prior && prior.key !== e.key && items.find(function (item) { return item.el === prior.from; });
+    if (reverse && Math.abs(reverse.y - next.y) < 12) next = reverse;
+    else if (vertical && next.el.closest('.filter-bar') && active.closest('.hero-actions,.empty-state')) {
+      next = items.find(function (item) { return item.el.matches('.genre-tabs button.selected'); }) || next;
+    } else if (vertical && next.el.closest('.hero-actions,.hero-bottom')) {
+      next = items.find(function (item) { return item.el.matches('.hero-actions .primary-button'); }) || next;
+    } else if (vertical && next.el.closest('.nav-pills')) {
+      next = items.find(function (item) { return item.el.matches('.nav-pills [aria-current="page"]'); }) || next;
+    } else if (vertical && next.el.closest('.detail-art')) {
+      next = items.find(function (item) { return item.el.matches('.big-play'); }) || next;
+    } else if (vertical && next.el.closest('.detail-actions')) {
+      next = items.find(function (item) { return item.el.matches('.detail-actions .primary-button'); }) || next;
+    } else if (vertical && next.el.closest('.server-bar')) {
+      var chosen = items.find(function (item) {
+        return item.el.getAttribute('aria-checked') === 'true' && Math.abs(item.y - next.y) < 12;
+      });
+      if (chosen) next = chosen;
+    } else if (vertical && next.el.closest('.tv-player-controls')) {
+      next = items.find(function (item) { return item.el.matches('.tv-fullscreen-toggle'); }) || next;
+    } else if (vertical && next.el.closest('.site-header') && !next.el.closest('.nav-pills')) {
+      next = items.find(function (item) { return item.el.matches('.tv-search'); }) || next;
     }
-
-    var active = document.activeElement;
-    if (e.key === 'ArrowRight' && active.matches('.detail-actions .primary-button')) {
-      var myList = document.querySelector('.watch-page .detail-actions .secondary-button');
-      if (isShownEl(myList)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        myList.focus({ preventScroll: true });
-      }
-    } else if (e.key === 'ArrowLeft' && active.matches('.detail-actions .secondary-button')) {
-      var bottomPlay = document.querySelector('.watch-page .detail-actions .primary-button');
-      if (isShownEl(bottomPlay)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        bottomPlay.focus({ preventScroll: true });
-      }
-    }
+    lastMove = vertical ? {from:active, to:next.el, key:e.key, column:column} : null;
+    focusRemote(next.el);
   }, true);
 
   // ---- Inline bottom-keyboard search + Voice button --------------------------------------
@@ -504,7 +778,10 @@
     var input = document.createElement('input');
     input.type = 'search';
     input.className = 'im-search-input';
-    input.placeholder = 'Search movies, TV shows or anime';
+    var scope = document.querySelector('.nav-pills [aria-current="page"]');
+    var tabName = scope && scope.textContent.trim();
+    input.placeholder = tabName === 'My List' ? 'Search saved titles in My List' :
+      tabName === 'History' ? 'Search watch history' : 'Search movies, TV shows or anime';
     input.maxLength = 100;
     input.value = readSiteSearch();
     input.setAttribute('aria-label', 'Search titles');
@@ -765,6 +1042,275 @@
     try { firstItem.scrollIntoView({ block: 'nearest' }); } catch (err) {}
   };
 
+  // Use the site's own list operation. A separate stop below the card keeps
+  // Left/Right moving through movies without stopping twice on each title.
+  function syncListActions() {
+    var tab = document.querySelector('.nav-pills [aria-current="page"]');
+    var grid = document.querySelector('.movie-grid');
+    if (!grid || !tab) return;
+    var list = tab.textContent.trim() === 'My List';
+    var cards = grid.querySelectorAll('.movie-card');
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var remove = card.querySelector('.im-remove');
+      var saved = list && card.querySelector('.save-button.saved:not(.remove-button)');
+      if (!saved && remove) remove.remove();
+      if (!saved || remove) continue;
+      remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'im-remove';
+      remove.textContent = 'Remove from My List';
+      remove.setAttribute('aria-label', saved.getAttribute('aria-label') + ' from My List');
+      remove.addEventListener('focus', function () { this.parentElement.setAttribute('data-remove-focus', ''); });
+      remove.addEventListener('blur', function () { this.parentElement.removeAttribute('data-remove-focus'); });
+      remove.addEventListener('click', function () {
+        var current = this.parentElement;
+        var button = current.querySelector('.save-button.saved:not(.remove-button)');
+        if (!button) return;
+        var neighbour = current.nextElementSibling || current.previousElementSibling;
+        var next = neighbour && neighbour.querySelector('.poster-button');
+        if (isShownEl(next)) focusRemote(next);
+        button.click();
+      });
+      card.appendChild(remove);
+    }
+  }
+
+  // Keep the first recommendation fresh when Spotlight repeats it. Preserve
+  // the same order on return and never reshuffle while the carousel rotates.
+  var firstRepeat = null;
+  function arrangeRecommendations() {
+    var first = document.querySelector('.shelf-rail .movie-card:first-child [data-focus-key^="love-"]');
+    if (!first) return;
+    var card = first.closest('.movie-card');
+    var row = card.parentElement;
+    if (row._imOrdered || row.children.length < 5) return;
+    var hero = document.querySelector('.hero h1');
+    if (!hero) return;
+    var key = first.getAttribute('data-focus-key');
+    if (firstRepeat === null) {
+      firstRepeat = first.getAttribute('aria-label') === 'View ' + hero.textContent.trim() ? key : '';
+    }
+    row._imOrdered = true;
+    if (firstRepeat === key) {
+      card.style.order = '1';
+      card.classList.add('im-later');
+      if (row.contains(document.activeElement)) guideRemote(document.activeElement);
+    }
+  }
+
+  function labelButton(selector, before, after) {
+    var action = document.querySelector(selector);
+    if (!action || action.textContent.trim() !== before) return;
+    for (var i = 0; i < action.childNodes.length; i++) {
+      var node = action.childNodes[i];
+      if (node.nodeType === 3 && node.nodeValue.trim() === before) node.nodeValue = after;
+    }
+  }
+
+  // The site writes history on opening a player, before playback is confirmed.
+  // Preserve its history and mark refused launches separately for this session.
+  var failedTitles = new Set();
+  window.__imServerStatus = function (src, started) {
+    var match = /\/(tv|movie)\/(\d+)(?:[/?#]|$)/.exec(src);
+    if (!match) return;
+    var key = match[1] + '-' + match[2];
+    if (started) failedTitles.delete(key);
+    else failedTitles.add(key);
+    scheduleTickUi();
+  };
+
+  function labelHistory() {
+    var history = document.querySelector('.continue-shelf');
+    if (history) history.classList.toggle('im-empty', !!history.querySelector('.continue-empty'));
+    var tag = document.querySelector('.watch-page .history-tag');
+    if (tag) Array.prototype.forEach.call(tag.childNodes, function (node) {
+      if (node.nodeType === 3 && /Watched/.test(node.nodeValue)) {
+        node.nodeValue = node.nodeValue.replace('Watched', 'Opened');
+      }
+    });
+    labelButton('.continue-shelf h2', 'Continue Watching', 'Recently opened');
+    var recent = document.querySelectorAll('.continue-card .poster-button[data-focus-key]');
+    for (var i = 0; i < recent.length; i++) {
+      var key = recent[i].getAttribute('data-focus-key').replace(/^continue-/, '');
+      var card = recent[i].closest('.movie-card');
+      var pill = card.querySelector('.card-pill');
+      var retry = failedTitles.has(key);
+      card.classList.toggle('im-retry', retry);
+      if (!pill) continue;
+      if (retry && pill.textContent !== 'Try again') {
+        pill._imOriginal = pill.textContent;
+        pill.textContent = 'Try again';
+      } else if (!retry && pill.textContent === 'Try again' && pill._imOriginal) {
+        pill.textContent = pill._imOriginal;
+      }
+    }
+  }
+
+  // Let the site finish its detail request first. If only the listing is
+  // available, try the same movie once, never an episode or another title.
+  var runtimeRequests = new WeakMap();
+  function missingRuntime(page, watch, ready) {
+    var movie = /^movie-(\d+)$/.exec(watch);
+    if (!movie) return '';
+    if (!ready) return 'Loading runtime…';
+    var id = movie[1], request = runtimeRequests.get(page);
+    if (!request || request.id !== id) {
+      request = {id:id, pending:true, minutes:0};
+      runtimeRequests.set(page, request);
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 6000);
+      fetch('/api/tmdb?path=movie%2F' + id, {signal:controller.signal})
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (data) { request.minutes = movieMinutes(data, id); })
+        .catch(function () { /* The title is still playable without metadata. */ })
+        .finally(function () {
+          clearTimeout(timeout);
+          request.pending = false;
+          if (page.isConnected && runtimeRequests.get(page) === request) scheduleTickUi();
+        });
+    }
+    return request.pending ? 'Loading runtime…' : request.minutes ? request.minutes + ' min' : 'Runtime unavailable';
+  }
+
+  function labelRemoteActions() {
+    labelHistory();
+    var tab = document.querySelector('.nav-pills button:focus');
+    if (tab && tab._imBrowseUntil > Date.now()) {
+      var entry = document.querySelector('.hero-actions .primary-button,.movie-grid .poster-button,.empty-state button');
+      if (isShownEl(entry)) {
+        tab._imBrowseUntil = 0;
+        focusRemote(entry);
+      }
+    }
+    labelButton('.server-hint', 'Buffering or not playing? Switch servers.',
+      'In fullscreen, press ↓ to switch servers.');
+    labelButton('.tv-player-help', 'Back / Esc exits fullscreen first. Inside the video, playback controls depend on the server.',
+      'Fullscreen · OK Play / Pause · ↑ Controls · ↓ Servers');
+    labelButton('.toast[role="status"]', 'Failed to fetch',
+      'Couldn’t load a pick. Try Surprise me again or choose a title below.');
+    labelButton('.empty-state p', 'Failed to fetch', 'Check your connection or choose another genre.');
+    // A failed genre request collapses the grid and scrolls the filter behind
+    // the fixed header. Keep the action visible without stealing later moves.
+    var focused = document.activeElement;
+    if (focused && focused.closest && focused.closest('.server-bar')) guideRemote(focused);
+    if (focused && focused.closest && focused.closest('.filter-bar')) {
+      var rect = focused.getBoundingClientRect();
+      if (rect.top < 165 || rect.bottom > window.innerHeight - 94) focusRemote(focused);
+    }
+    var retry = document.querySelector('.empty-state button');
+    if (retry && retry.textContent.trim() === 'Try again' && !retry._imSeen) {
+      retry._imSeen = true;
+      if (focused === document.body || (focused && focused.closest('.filter-bar'))) focusRemote(retry);
+    }
+    labelButton('.hero-actions .primary-button', 'Play', 'Details');
+    labelButton('.empty-state button', 'Explore movies', 'Browse Discover');
+    labelButton('.empty-state p', 'Tap + on a title to keep it here for your next movie night.',
+      'Open a title and choose My List to save it here.');
+    // React reuses the artwork div as the live player. Leave no extra
+    // children in front of the iframe, even while entering fullscreen.
+    var oldAbout = document.querySelector('.player .im-about');
+    if (oldAbout) oldAbout.remove();
+    var oldSave = document.querySelector('.player .im-save');
+    if (oldSave) oldSave.remove();
+    var back = document.querySelector('.watch-page .back-button');
+    var heading = document.querySelector('.watch-page h1');
+    if (!back || !heading) return;
+    var title = document.querySelector('.watch-page .im-title');
+    if (!title) {
+      title = document.createElement('span');
+      title.className = 'im-title';
+      title.setAttribute('aria-hidden', 'true');
+      back.insertAdjacentElement('afterend', title);
+    }
+    var value = heading.textContent.trim();
+    var episode = document.querySelector('.episode-controls [aria-label^="Episode:"]');
+    if (episode) value += '  ·  ' + episode.getAttribute('aria-label');
+    if (title.textContent !== value) title.textContent = value;
+    var art = document.querySelector('.detail-art');
+    var page = heading.closest('.watch-page');
+    page.classList.toggle('im-series', !!episode);
+    page.classList.toggle('im-preview', !!art && !!art.querySelector('.big-play:not(:disabled)'));
+    var play = art && art.querySelector('.big-play');
+    if (play) {
+      var watch = new URLSearchParams(location.search).get('watch') || '';
+      var id = watch.replace('-', '/');
+      if (episode) {
+        var season = document.querySelector('.episode-controls [aria-label^="Season:"]');
+        var sn = season && season.getAttribute('aria-label').match(/\d+/);
+        var ep = episode.getAttribute('aria-label').match(/\d+/);
+        if (sn && ep) id += '/' + sn[0] + '/' + ep[0];
+      }
+      var at = window.__imResumeTime && window.__imResumeTime(id);
+      var action = at ? 'Resume at ' + at : 'Play';
+      if (play.getAttribute('data-im-play') !== action) play.setAttribute('data-im-play', action);
+    }
+    var save = document.querySelector('.detail-actions .secondary-button');
+    if (art && save && /^(In )?My List$/.test(save.textContent.trim())) {
+      var quick = art.querySelector('.im-save');
+      if (!quick) {
+        quick = document.createElement('button');
+        quick.type = 'button';
+        quick.className = 'secondary-button im-save';
+        quick.addEventListener('click', function () {
+          var button = document.querySelector('.detail-actions .secondary-button');
+          if (button && /^(In )?My List$/.test(button.textContent.trim())) button.click();
+        });
+        art.appendChild(quick);
+      }
+      var saved = save.textContent.trim() === 'In My List';
+      var label = saved ? '✓ In My List' : '+ My List';
+      if (quick.textContent !== label) quick.textContent = label;
+      quick.setAttribute('aria-pressed', String(saved));
+    }
+    var synopsis = document.querySelector('.watch-page .synopsis');
+    if (art && synopsis) {
+      var about = art.querySelector('.im-about');
+      if (!about) {
+        about = document.createElement('div');
+        about.className = 'im-about';
+        about.setAttribute('aria-hidden', 'true');
+        about.appendChild(document.createElement('strong'));
+        about.appendChild(document.createElement('span'));
+        art.appendChild(about);
+      }
+      var facts = [], meta = document.querySelector('.watch-page .detail-meta');
+      var rating = document.querySelector('.detail-meta .meta-rating');
+      if (rating && Number(rating.textContent.trim()) > 0) facts.push('★ ' + rating.textContent.trim() + '/10');
+      if (meta) Array.prototype.forEach.call(meta.childNodes, function (node) {
+        if (node.nodeType === 3 && node.nodeValue.trim()) facts.push(node.nodeValue.trim());
+      });
+      if (!runtimeMinutes(facts) && play && /^movie-\d+$/.test(watch)) {
+        var runtimeLabel = missingRuntime(page, watch, !play.disabled);
+        var placeholder = facts.indexOf('Movie');
+        if (placeholder >= 0) facts[placeholder] = runtimeLabel;
+        else facts.push(runtimeLabel);
+      }
+      // Help viewers decide if a movie will fit tonight. The clock uses
+      // the device locale and subtracts only this title's known position.
+      var runtime = runtimeMinutes(facts);
+      if (runtime) {
+        var elapsed = at ? at.split(':').reduce(function (n, part) { return n * 60 + Number(part); }, 0) : 0;
+        var remaining = runtime * 60 - elapsed;
+        if (remaining > 0) {
+          var endTime = new Date(Date.now() + remaining * 1000);
+          facts.push('Ends around ' + endTime.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));
+        }
+      }
+      var genres = document.querySelectorAll('.watch-page .genre-labels span');
+      for (var j = 0; j < genres.length; j++) facts.push(genres[j].textContent);
+      var line = facts.join('  ·  ');
+      if (about.firstChild.textContent !== line) about.firstChild.textContent = line;
+      var summary = synopsis.textContent.trim();
+      page.classList.toggle('im-complete', summary.length <= 380);
+      if (summary.length > 380) {
+        var sentences = summary.slice(0,380).match(/^.*[.!?](?=\s|$)/);
+        summary = sentences ? sentences[0] : 'Read the full synopsis below.';
+      }
+      if (about.lastChild.textContent !== summary) about.lastChild.textContent = summary;
+    }
+  }
+
   function tickUi() {
     var dialogOpen = !!document.querySelector('.tv-dialog-backdrop.im-search-bar');
     if (searchDialogWasOpen && !dialogOpen) {
@@ -776,6 +1322,21 @@
     ensureCleanHeaderSearch();
     ensureHeaderVoice();
     enhanceSearchDialog();
+    labelRemoteActions();
+    arrangeRecommendations();
+    syncListActions();
+    // The site's "Use player controls" sends focus into a cross-origin iframe,
+    // stranding the D-pad. Use the existing frame relay without leaving the row.
+    var controls = document.querySelector('.tv-player-controls button:nth-of-type(2)');
+    if (controls && !controls._imToggle && !window.__imBootLate && window.__imMedia &&
+        controls.textContent === 'Use player controls') {
+      controls._imToggle = true;
+      controls.textContent = 'Play / Pause';
+      controls.addEventListener('click', function (event) {
+        event.stopPropagation();
+        window.__imMedia('toggle', true);
+      });
+    }
     ensureWatchFocus();
     tryAutoFullscreen();
   }
@@ -794,7 +1355,9 @@
     tickUi();
     var target = document.body || document.documentElement;
     if (target) {
-      new MutationObserver(scheduleTickUi).observe(target, { childList: true, subtree: true });
+      new MutationObserver(scheduleTickUi).observe(target, {
+        childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['disabled','data-tv-fullscreen','aria-checked']
+      });
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startUiWatch);

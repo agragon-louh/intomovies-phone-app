@@ -183,4 +183,18 @@ public class NavModeTest {
         m.pageStarted();
         assertEquals(NavMode.Poll.NONE, m.onPoll(0));
     }
+
+    @Test public void fullscreenHasAnIndependentPointerAndDropsUnfinishedPresses() {
+        NavMode page = new NavMode(), video = new NavMode();
+        video.okDown(0, null);
+        assertTrue(video.tick(1000));
+        assertEquals(NavMode.OkUp.HOLD_END, video.okUp(null));
+        assertEquals(NavMode.Mode.POINTER, video.mode());
+        assertEquals(NavMode.Mode.HIGHLIGHT, page.mode());
+        video.okDown(2000, null);
+        video.reset();
+        assertFalse(video.tick(3000));
+        assertEquals(NavMode.OkUp.NONE, video.okUp(null));
+        assertEquals(NavMode.Mode.HIGHLIGHT, video.mode());
+    }
 }

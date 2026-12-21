@@ -1,2 +1,18 @@
 # Extra ad domains for IntoMovies. One per line; subdomains are blocked too.
 # The app downloads this file once a day, so new domains work without a new APK.
+adexchangerapid.com
+yamaexchange.com
+intellipopup.com
+adeadissechl.com
+mehnjhabsx.com
+d3mr7y154d2qg5.cloudfront.net
+adsco.re
+bonesguttles.click
+scrivantath.com
+ntwkbc21.com
+ntwkbc42.com
+ijarwjciakkmj.space
+dfnljvxvovsrp.online
+nlucsdmhnfvkw.online
+rdyqeqhsbnlvd.online
+clarity.ms

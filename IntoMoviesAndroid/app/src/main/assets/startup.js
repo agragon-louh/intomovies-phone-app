@@ -8,6 +8,18 @@
   let attempt = null;
   let panel = null;
   let inPip = false;
+  // Remember successes on this watch page only, separately for each episode.
+  const played = new WeakMap();
+  function playedServers(frame) {
+    const page = frame.closest('.watch-page');
+    const id = (frame.src.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)(?:[/?#]|$)/) || [])[1] || frame.src;
+    let record = played.get(page);
+    if (!record || record.id !== id) {
+      record = {id, names:new Set()};
+      played.set(page, record);
+    }
+    return record.names;
+  }
 
   function currentFrame() {
     const frames = document.querySelectorAll(selector);
@@ -20,6 +32,16 @@
       }
     }
     return null;
+  }
+
+  function serverName() {
+    const frame = currentFrame();
+    if (!frame) return '';
+    const servers = frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]');
+    for (const button of servers) {
+      if (button.getAttribute('aria-checked') === 'true') return button.textContent.trim();
+    }
+    return '';
   }
 
   function nextServer(frame) {
@@ -40,10 +62,12 @@
     const restore = panel.element.contains(document.activeElement);
     panel.element.remove();
     panel = null;
-    if (restore && previous && previous.isConnected) previous.focus({preventScroll:true});
+    if (restore && tv && !document.fullscreenElement && !document.webkitFullscreenElement &&
+        previous && previous.tagName === 'IFRAME' && window.__imRestoreFocus) window.__imRestoreFocus();
+    else if (restore && previous && previous.isConnected) previous.focus({preventScroll:true});
   }
 
-  function finish() {
+  function finish(keepPicker) {
     if (!attempt) return;
     clearTimeout(attempt.timer);
     if (attempt.port) {
@@ -51,7 +75,7 @@
       attempt.port = null;
     }
     attempt.done = true;
-    hide();
+    if (!(keepPicker === true && panel && panel.buttons)) hide();
   }
 
   function isCurrent(item) {
@@ -71,15 +95,17 @@
     const element = document.createElement(useDialog ? 'dialog' : 'div');
     element.className = 'im-startup';
     element.setAttribute('role', 'group');
-    element.setAttribute('aria-label', 'Playback is taking longer than expected');
+    element.setAttribute('aria-label', item.failed ? 'Server unavailable' : 'Playback is taking longer than expected');
     const label = document.createElement('div');
     label.setAttribute('role', 'status');
-    label.textContent = item.at ? 'Buffering at ' + item.at + '. Try another server.' :
-      'Taking too long? Try another server.';
+    const name = serverName() || 'This server';
+    label.textContent = item.failed ? name + ' is unavailable. Try another server.' :
+      item.at ? name + ' · Buffering at ' + item.at + '. Try another server.' :
+      name + ' · Taking too long? Try another server.';
     const wait = document.createElement('button');
     const change = document.createElement('button');
     wait.type = change.type = 'button';
-    wait.textContent = 'Keep waiting';
+    wait.textContent = item.failed ? 'Dismiss' : 'Keep waiting';
     change.textContent = 'Try ' + server.textContent.trim();
     element.append(label, wait, change);
     wait.onclick = () => {
@@ -94,19 +120,80 @@
       }
       // Consume the choice before the site synchronously replaces the frame.
       finish();
+      // A programmatic click does not move focus. Don't leave OK on the failed server.
+      if (tv && !fullscreen) server.focus({preventScroll:true});
       server.click();
+      if (tv && !fullscreen && server.scrollIntoView) {
+        requestAnimationFrame(() => {
+          if (document.activeElement === server) server.scrollIntoView({block:'center',behavior:'instant'});
+        });
+      }
     };
 
     const container = frame.closest('.player');
+    // Give the two choices exclusive focus, including over a paused video.
+    if (tv && window.__imTvKey) window.__imTvKey('dismiss_controls');
     panel = {element, previous:document.activeElement, wait, change};
     if (useDialog && typeof element.showModal === 'function') {
       element.addEventListener('cancel', finish);
       document.body.appendChild(element);
       element.showModal();
+    } else if (tv && !fullscreen && document.body) {
+      // The inline player can extend below the viewport when fullscreen
+      // closes. Keep recovery in the same place above the remote hints.
+      element.style.position = 'fixed';
+      element.style.bottom = '10%';
+      document.body.appendChild(element);
     } else {
       container.appendChild(element);
     }
-    if (tv) wait.focus({preventScroll:true});
+    // Waiting is safe during slow starts. A refused request cannot recover by waiting.
+    if (tv) {
+      (item.failed ? change : wait).focus({preventScroll:true});
+    }
+  }
+
+  // The site's radio buttons remain the source of truth. Opening the picker
+  // never changes providers or interrupts playback until the viewer confirms.
+  function chooseServer() {
+    const frame = currentFrame();
+    const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!tv || !frame || panel || !fullscreen || fullscreen === frame || !fullscreen.contains(frame)) return false;
+    const options = Array.from(frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]'))
+      .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+    const current = options.findIndex(b => b.getAttribute('aria-checked') === 'true');
+    if (current < 0 || options.length < 2) return false;
+    const element = document.createElement('div');
+    element.className = 'im-startup im-servers';
+    element.setAttribute('role', 'group');
+    element.setAttribute('aria-label', 'Choose server');
+    const label = document.createElement('div');
+    label.textContent = 'Choose server · ← → Move · OK Select · Back Cancel';
+    element.append(label);
+    const src = frame.src;
+    const previous = playedServers(frame);
+    const buttons = options.map((server, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const name = server.textContent.trim();
+      button.textContent = (i === current ? '✓ ' : '') + name;
+      if (i !== current && previous.has(name)) {
+        const status = document.createElement('small');
+        status.textContent = 'Played here';
+        button.append(status);
+      }
+      button.onclick = () => {
+        if (!panel || panel.element !== element) return;
+        hide();
+        if (i !== current && currentFrame() === frame && frame.src === src && server.isConnected) server.click();
+      };
+      element.append(button);
+      return button;
+    });
+    panel = {element, previous:document.activeElement, buttons};
+    frame.closest('.player').appendChild(element);
+    buttons[current].focus({preventScroll:true});
+    return true;
   }
 
   function sync() {
@@ -129,6 +216,16 @@
 
   function key(name) {
     if (!panel || !panel.element.isConnected) return false;
+    if (panel.buttons) {
+      const buttons = panel.buttons;
+      const index = Math.max(0, buttons.indexOf(document.activeElement));
+      if (name === 'back' || name === 'up' || name === 'down') hide();
+      else if (name === 'left') buttons[Math.max(0, index - 1)].focus({preventScroll:true});
+      else if (name === 'right') buttons[Math.min(buttons.length - 1, index + 1)].focus({preventScroll:true});
+      else if (name === 'ok') buttons[index].click();
+      else return false;
+      return true;
+    }
     const {wait, change} = panel;
     if (name === 'back') finish();
     else if (name === 'left' || name === 'up') wait.focus({preventScroll:true});
@@ -140,8 +237,24 @@
 
   window.__imStartup = {
     key,
+    serverName,
+    chooseServer,
+    failed(src) {
+      const item = attempt;
+      if (!item || item.src !== src || item.due || !isCurrent(item)) return;
+      clearTimeout(item.timer);
+      item.failed = item.due = true;
+      if (tv) playedServers(item.frame).delete(serverName());
+      if (panel && panel.buttons) hide();
+      if (tv && window.__imServerStatus) window.__imServerStatus(src, false);
+      show(item);
+    },
     started(frame) {
-      if (attempt && attempt.frame === frame && frame.src === attempt.src) finish();
+      if (attempt && attempt.frame === frame && frame.src === attempt.src) {
+        if (tv) playedServers(frame).add(serverName());
+        if (tv && window.__imServerStatus) window.__imServerStatus(frame.src, true);
+        finish(true);
+      }
     },
     // The player has already tried one recovery and checked the visible frame chain.
     // Use the existing text badge if the site has no usable server selector.
@@ -150,6 +263,7 @@
       if (!item || item.frame !== frame || frame.src !== item.src || item.port) return false;
       finish();
       item.done = false;
+      item.failed = false;
       item.due = true;
       item.at = at;
       show(item);
@@ -176,6 +290,13 @@
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
+  if (tv) document.addEventListener('focusin', event => {
+    if (!panel || !panel.element.isConnected || panel.element.contains(event.target)) return;
+    if (event.target.matches('.tv-fullscreen-toggle, .player iframe')) {
+      const target = panel.change && attempt && attempt.failed ? panel.change : panel.wait;
+      if (target) target.focus({preventScroll:true});
+    }
+  });
 
   const hasFrame = node => node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
   new MutationObserver(changes => {
@@ -202,7 +323,8 @@
       'dialog.im-startup::backdrop{background:transparent}' +
       '.im-startup button{appearance:none;font:inherit;font-weight:600;min-height:max(44px,2.6em);' +
       'padding:.45em .8em;margin:.6em .2em 0;border:0;border-radius:10px;background:#343840;color:white}' +
-      '.im-startup button:last-child{background:white;color:#121418}' +
+      '.im-startup:not(.im-servers) button:last-child,.im-startup.im-servers button:focus{background:white;color:#121418}' +
+      '.im-servers button{vertical-align:middle}.im-servers small{display:block;font-size:.76em}' +
       '.im-startup button:focus{outline:3px solid #69baff;outline-offset:2px}';
     document.head.appendChild(style);
     sync();

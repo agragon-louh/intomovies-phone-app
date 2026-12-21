@@ -27,7 +27,6 @@ import android.widget.FrameLayout;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -43,11 +42,6 @@ public class MainActivity extends Activity {
      * drawn for 1920; a smaller number zooms everything in, a larger one makes it smaller.
      */
     static final int TV_PAGE_WIDTH = 1920;
-
-    /** Hosts the site needs; never blocked even if the list says otherwise. */
-    private static final Set<String> NEVER_BLOCK = new HashSet<>(Arrays.asList(
-            "intomovies.vercel.app", "vidsrc.to", "vidnest.fun", "megaplay.buzz", "embedwave.cc",
-            "image.tmdb.org", "graphql.anilist.co", "fonts.googleapis.com", "fonts.gstatic.com"));
 
     /**
      * window.open does nothing. Only needed on old WebViews that can't run player.js (which does
@@ -100,6 +94,7 @@ public class MainActivity extends Activity {
     /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
     private String tvBootJs;
     private final NavMode nav = new NavMode();
+    private final NavMode videoNav = new NavMode();
     private boolean isTv;
     private Updater updater;
     private TvCursor tvCursor;
@@ -129,10 +124,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         loadBlocklist();
-        RemoteBlocklist.load(this, bg, MainActivity::isNeverBlock, set -> remoteBlocked = set);
+        RemoteBlocklist.load(this, bg, AdRules::required, set -> remoteBlocked = set);
         android.app.UiModeManager uiMode = getSystemService(android.app.UiModeManager.class);
-        isTv = uiMode != null && uiMode.getCurrentModeType()
-                == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        isTv = (uiMode != null && uiMode.getCurrentModeType()
+                == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION)
+                || getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK);
         nav.assumeSiteTv(isTv);   // tvboot.js turns the site's TV mode on; the first poll confirms it
         float dp = getResources().getDisplayMetrics().density;
 
@@ -325,6 +321,13 @@ public class MainActivity extends Activity {
             public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse res) {
                 if (OfflineOverlay.retryHttpError(req.isForMainFrame(), req.getMethod(), res.getStatusCode())) {
                     showLoadFailure(req);
+                } else if (view == web && docStartScripts && !req.isForMainFrame()
+                        && res.getStatusCode() >= 400 && "GET".equals(req.getMethod())
+                        && AdRules.playerEntry(req.getUrl().getHost(), req.getUrl().getPath())) {
+                    // Only report the site's direct player URL. The page also checks
+                    // that this specific attempt is still waiting for its first frame.
+                    view.evaluateJavascript("window.__imStartup&&window.__imStartup.failed("
+                            + org.json.JSONObject.quote(req.getUrl().toString()) + ")", null);
                 }
             }
 
@@ -347,6 +350,7 @@ public class MainActivity extends Activity {
                 cancelFallbackAutoplay();
                 if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
                 fullscreenView = v;
+                videoNav.reset();
                 fullscreenCallback = cb;
                 if (!isTv) v.addOnLayoutChangeListener(pipLayoutListener);
                 v.setZ(dp);
@@ -394,6 +398,8 @@ public class MainActivity extends Activity {
                 fullscreenView.removeOnLayoutChangeListener(pipLayoutListener);
                 root.removeView(fullscreenView);
                 fullscreenView = null;
+                videoNav.reset();
+                ui.removeCallbacks(holdTick);
                 web.setVisibility(View.VISIBLE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
@@ -675,7 +681,12 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && fullscreenView != null) setSystemBarsHidden(true);
         if (!hasFocus && fullscreenView != null) cancelFallbackAutoplay();
-        if (!hasFocus && touchUi != null) touchUi.cancelUnlockKey();
+        if (!hasFocus) {
+            if (touchUi != null) touchUi.cancelUnlockKey();
+            ui.removeCallbacks(holdTick);
+            nav.cancelHold();
+            videoNav.cancelHold();
+        }
     }
 
     private void loadBlocklist() {
@@ -690,38 +701,8 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    /** Ad loaders rotate domains but keep this URL shape: /14, /7/<32 hex>, /11/H4sI..., /pixel/sbs, /sb/notifications/... */
-    private static final java.util.regex.Pattern AD_PATH = java.util.regex.Pattern.compile(
-            "^/(\\d{1,2}(/([0-9a-f]{32}|H4sI[^/]*))?/?|pixel/sbs.*|sb/notifications/.*)$");
-
     private boolean isBlockedUrl(Uri u) {
-        String host = u.getHost();
-        if (isBlocked(host)) return true;
-        if (host == null || isNeverBlock(host)) return false;
-        String path = u.getPath();
-        return path != null && AD_PATH.matcher(path).matches();
-    }
-
-    private static boolean isNeverBlock(String host) {
-        String h = host.toLowerCase(Locale.ROOT);
-        while (true) {
-            if (NEVER_BLOCK.contains(h)) return true;
-            int dot = h.indexOf('.');
-            if (dot < 0) return false;
-            h = h.substring(dot + 1);
-        }
-    }
-
-    private boolean isBlocked(String host) {
-        if (host == null || host.isEmpty()) return false;
-        String h = host.toLowerCase(Locale.ROOT);
-        while (true) {
-            if (NEVER_BLOCK.contains(h)) return false;
-            if (blocked.contains(h) || remoteBlocked.contains(h)) return true;
-            int dot = h.indexOf('.');
-            if (dot < 0) return false;
-            h = h.substring(dot + 1);
-        }
+        return AdRules.blocked(u.getHost(), u.getPath(), blocked, remoteBlocked);
     }
 
     private static boolean isAllowedTop(Uri u) {
@@ -747,6 +728,7 @@ public class MainActivity extends Activity {
             web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE, v -> {
                 backPending = false;
                 if (isFinishing() || isDestroyed() || web == null) return;
+                if ("\"tabs\"".equals(v)) { lastExitBackMs = 0; return; }
                 runBack("true".equals(v));
             });
         } else {
@@ -844,7 +826,13 @@ public class MainActivity extends Activity {
             touchUi.handleLockedOk(e);
             return true;
         }
+        // Keep OK down/up together. A long press must never tap Play or a pointer target.
+        if (isTv && !locked && !isInPictureInPictureMode() && isOkKey(e.getKeyCode())
+                && (fullscreenView == null || docStartScripts)) {
+            return handleOkKey(e);
+        }
         if (isTv && fullscreenView != null && !locked) {
+            if (videoNav.mode() == NavMode.Mode.POINTER && tvCursor.onKey(e)) return true;
             String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
             if (MediaKeys.TV_POINTER.equals(tvKey)) return tvCursor.onKey(e);
             if (tvKey != null) {
@@ -858,9 +846,6 @@ public class MainActivity extends Activity {
             }
         }
         if (!isTv && docStartScripts && fullscreenView != null && !locked && handleMediaKey(e)) return true;
-        // Outside fullscreen a long OK switches between the highlight and pointer.
-        if (isTv && fullscreenView == null && !locked && !isInPictureInPictureMode()
-                && isOkKey(e.getKeyCode()) && handleOkKey(e)) return true;
         if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
                 && offline != null && offline.isVisible()) {
             int k = e.getKeyCode();
@@ -962,52 +947,62 @@ public class MainActivity extends Activity {
     }
 
     // ---- TV modes: highlight or pointer ---------------------------------------------------------
-    // Hold OK for 1 s (outside a fullscreen video) to switch. Arrows always go to the page
-    // untouched. In highlight mode a short OK is held back until it is released, then replayed to
-    // the page as a normal press (the site handles Enter as from a keyboard), so a hold never
-    // presses the item under it. If a page without the site's TV mode has nothing to highlight,
-    // the pointer comes on by itself (checked by asking the page, no bridge).
-
+    // The player gets its own mode. Leaving fullscreen restores the browsing mode.
     private static final long POLL_MS = 1500;
     private int okCode;
 
     private static boolean isOkKey(int k) {
-        return k == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k == android.view.KeyEvent.KEYCODE_ENTER
-                || k == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER || k == android.view.KeyEvent.KEYCODE_BUTTON_A;
+        return MediaKeys.TV_OK.equals(MediaKeys.tvPlayerKeyFor(k));
     }
 
+    private NavMode currentNav() { return fullscreenView == null ? nav : videoNav; }
+
     private final Runnable holdTick = () -> {
-        if (nav.tick(android.os.SystemClock.uptimeMillis())) {
-            applyMode();
-            toastMode(nav.mode() == NavMode.Mode.POINTER
-                    ? "Pointer on. Hold OK for 1 second to go back to the highlight."
-                    : "Highlight on. Hold OK for 1 second to use the pointer.");
-        }
+        NavMode mode = currentNav();
+        if (!mode.tick(android.os.SystemClock.uptimeMillis())) return;
+        boolean pointer = mode.mode() == NavMode.Mode.POINTER;
+        if (fullscreenView == null) applyMode();
+        else if (pointer) tvCursor.show();
+        else tvCursor.hide();
+        toastMode(pointer ? "Pointer on. Arrows move, OK taps. Hold OK to switch back."
+                : fullscreenView == null ? "Pointer off. Use arrows to select." : "Pointer off. OK shows controls.");
     };
 
-    /** True if this OK key was used here; false lets it carry on to the pointer or the page. */
     private boolean handleOkKey(android.view.KeyEvent e) {
-        boolean highlight = nav.mode() == NavMode.Mode.HIGHLIGHT;
-        boolean holdBack = highlight;   // kept until release, so a hold never presses the item
+        NavMode mode = currentNav();
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) {
                 okCode = e.getKeyCode();
-                nav.okDown(android.os.SystemClock.uptimeMillis(), getCurrentFocus());
+                mode.okDown(android.os.SystemClock.uptimeMillis(), getCurrentFocus());
                 ui.removeCallbacks(holdTick);
                 ui.postDelayed(holdTick, NavMode.HOLD_MS);
             }
-            return holdBack;
+            return true;
         }
         if (e.getAction() != android.view.KeyEvent.ACTION_UP) return false;
         ui.removeCallbacks(holdTick);
-        if (e.isCanceled()) nav.cancelHold();
-        NavMode.OkUp up = nav.okUp(getCurrentFocus());
-        if (up == NavMode.OkUp.HOLD_END) return true;
-        if (!highlight) return false;                  // the pointer handles its own tap
-        if (up == NavMode.OkUp.TAP) {                  // replay the held-back press to the page
+        if (e.isCanceled() || okCode != e.getKeyCode()) mode.cancelHold();
+        if (mode.okUp(getCurrentFocus()) != NavMode.OkUp.TAP) return true;
+        if (mode.mode() == NavMode.Mode.POINTER) {
+            tvCursor.tap();
+        } else if (fullscreenView != null) {
+            web.evaluateJavascript(MediaKeys.tvPlayerKeyScript(MediaKeys.TV_OK), null);
+        } else {
+            // Android remotes report Center, A, Enter or Numpad Enter. The site's
+            // keyboard handler expects Enter. Native banners and Retry keep their key.
+            boolean page = web.hasFocus() || getCurrentFocus() == null;
+            if (page && !web.hasFocus()) web.requestFocus();
+            int code = page ? android.view.KeyEvent.KEYCODE_ENTER : okCode;
             long t = android.os.SystemClock.uptimeMillis();
-            super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, okCode, 0));
-            super.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, okCode, 0));
+            android.view.KeyEvent down = new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, code, 0);
+            android.view.KeyEvent up = android.view.KeyEvent.changeAction(down, android.view.KeyEvent.ACTION_UP);
+            if (page) {
+                web.dispatchKeyEvent(down);
+                web.dispatchKeyEvent(up);
+            } else {
+                super.dispatchKeyEvent(down);
+                super.dispatchKeyEvent(up);
+            }
         }
         return true;
     }
@@ -1032,7 +1027,8 @@ public class MainActivity extends Activity {
     }
 
     private void pushNavActive(WebView v, boolean active) {
-        v.evaluateJavascript("window.__imNav&&window.__imNav.setActive(" + active + ")", null);
+        v.evaluateJavascript("window.__imNav&&window.__imNav.setActive(" + active + ");"
+                + (active ? "window.__imRestoreFocus&&window.__imRestoreFocus()" : ""), null);
     }
 
     private void toastMode(String text) {
@@ -1234,6 +1230,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(pollNav);
         ui.removeCallbacks(retryVoice);
         nav.cancelHold();
+        videoNav.cancelHold();
         if (tvCursor != null) tvCursor.cancelActive();
         if (touchUi != null) touchUi.cancelUnlockKey();
         if (!isInPictureInPictureMode() && web != null && !webPaused) {

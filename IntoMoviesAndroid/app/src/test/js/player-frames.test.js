@@ -105,7 +105,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
-    Event, KeyboardEvent:class extends Event {
+    Event, URL, KeyboardEvent:class extends Event {
       constructor(type, init) { super(type, init); this.key = init.key; }
     },
     getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
@@ -122,6 +122,43 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   function paint() { for (const fn of frames.splice(0)) fn(); }
   return {nodes, document, window, video, advance, changeStyle, paint};
 }
+
+test('embedded players reject outbound overlay clicks and keep local controls', () => {
+  for (const tv of [true, false]) {
+    const {window, document} = make(tv, {});
+    assert.match(document.head.children[0].textContent, /ad-overlay/);
+    for (const type of ['click', 'auxclick']) {
+      let stopped = 0;
+      const event = link => window.emit(type, {
+        target:{closest:()=>link}, preventDefault(){stopped++;}, stopImmediatePropagation(){stopped++;}
+      });
+      event(null);
+      event({protocol:'blob:'});
+      event({target:'',protocol:'https:'});
+      assert.equal(stopped,0);
+      event({target:'',protocol:'https:',origin:'https://rotating.example'});
+      event({target:'_top',protocol:'https:'});
+      assert.equal(stopped,4);
+    }
+  }
+});
+
+test('only OK or Play can start the visible TV landing button before a video exists', () => {
+  const {window,document} = make(true,{});
+  let taps = 0;
+  const play = el('button', {click(){taps++;}});
+  document.querySelector = s => s.includes('#bigPlay') ? play : null;
+  document.elementFromPoint = () => play;
+  window.__imTvKey('ok');
+  window.__imTvKey('left',true);
+  assert.equal(taps,0);
+  window.__imTvKey('ok',true);
+  window.__imMedia('toggle',true);
+  assert.equal(taps,2);
+  document.elementFromPoint = () => el('div');
+  window.__imTvKey('ok',true);
+  assert.equal(taps,2);
+});
 
 function pipFixture(parent) {
   const reports = [];
@@ -798,6 +835,30 @@ function doubleTap(m, v) {
   }
 }
 
+test('pointer taps operate TV controls and cannot act on a replacement video', () => {
+  const m = make(), box = el('section'), v = m.video();
+  m.document.fullscreenElement = box;
+  box.appendChild(v);
+  m.nodes.push(v);
+  m.window.__imFs(true);
+  m.window.__imTvKey('up');
+  function find(node, text) {
+    return node.textContent === text ? node : node.children.map(child => find(child,text)).find(Boolean);
+  }
+  const tap = button => button.emit('click', {stopPropagation(){}});
+  const play = find(box,'▶ Play');
+  assert.ok(play);
+  tap(play);
+  assert.equal(v.paused,false);
+  tap(find(box,'15s ↻'));
+  assert.equal(v.currentTime,75);
+  const replacement = m.video();
+  box.appendChild(replacement);
+  m.nodes.splice(0,1,replacement);
+  tap(play);
+  assert.equal(replacement.paused,true);
+});
+
 test('TV OK ignores an episode control outside the fullscreen subtree', () => {
   const m = make(), box = el('section'), v = m.video();
   m.document.fullscreenElement = box;
@@ -830,7 +891,7 @@ test('phone media keys play, seek and pause only the fullscreen frame', () => {
     const v = child.video();
     child.nodes.push(v);
     const frame = el('iframe',{checkVisibility:()=>visible, contentWindow:{postMessage(data){
-      child.window.emit('message',{source:child.window.parent,data});
+      child.window.emit('message',{source:child.window.parent,data,stopImmediatePropagation() {}});
     }}});
     top.nodes.push(frame);
     return {frame,v};
@@ -930,7 +991,7 @@ function cineTv(late = false) {
     {click(){open = true;}} : open && !late && s.includes('notflix-settings-menu') ? menu : null;
   m.window.__imFs(true);
   const press = (...keys) => { keys.forEach(k => m.window.__imTvKey(k)); m.advance(10); };
-  const cc = () => press('ok','right','right','ok');
+  const cc = () => press('up','right','right','ok');
   return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group,
     mount(){ late = false; }};
 }
@@ -1179,6 +1240,85 @@ for (const tv of [true,false]) {
   });
 }
 
+test('TV carries position only through the visible server and matching title, episode and runtime', () => {
+  const site = make(true, null, false, 'intomovies.vercel.app');
+  const source = {}, frame = el('iframe', {contentWindow:source, closest:s=>s === '.watch-page .player' ? {} : null});
+  site.nodes.push(frame);
+  site.document.fullscreenElement = frame;
+  const report = (at, duration, from = source) => {
+    let result;
+    site.window.emit('message', {source:from, data:{imPosition:at,lengthSeconds:duration},
+      ports: at ? [] : [{postMessage:t=>{result=t;},close(){}}]});
+    return result;
+  };
+  frame.src = 'https://embedwave.cc/embed/tv/100/2/3';
+  report(97,1800);
+  report(250,1800,{});
+  frame.src = 'https://vidlink.pro/tv/100/2/3?lang=en';
+  assert.equal(report(0,1801),97);
+  assert.equal(report(0,1820),0);
+  frame.src = 'https://vidsrc.to/embed/tv/100/2/4';
+  assert.equal(report(0,1800),0);
+  frame.src = 'https://vidsrc.to/embed/movie/100';
+  assert.equal(report(0,1800),0);
+  report(1799,1800);
+  assert.equal(report(0,1800),0);
+});
+
+test('TV speed uses VidSrc’s own menu so its saved rate and the player agree', () => {
+  const m = make(), box = el('section'), v = box.appendChild(m.video());
+  m.nodes.push(v);
+  m.document.fullscreenElement = box;
+  v.playbackRate = 1;
+  let opened = false;
+  let selected = false;
+  const menu = {querySelector: () => ({click() {opened = false;}}), querySelectorAll: () =>
+    [{textContent:'1.25×', click(){selected = true; v.playbackRate=1.25;}}]};
+  const root = {
+    querySelectorAll: s => s.includes('.jw-nav') ? [{textContent:'Speed', click(){ opened = true; }}] :
+      opened ? [{textContent:'Speed', closest:()=>menu}] : []
+  };
+  v.closest = s => s === '#player.jw' ? root : null;
+  for (const key of ['ok','right','right','ok']) m.window.__imTvKey(key);
+  assert.equal(v.playbackRate,1.25);
+  assert.ok(selected);
+  assert.equal(opened,false);
+});
+
+test('embedded wrappers cannot duplicate remote presses, even on two fast Right presses', () => {
+  const parent = {postMessage() {}};
+  const m = make(true, parent), received = [];
+  m.nodes.push(el('iframe', {contentWindow:{postMessage(data) {
+    if (data.imTvKey) received.push(data.imTvKey);
+  }}}));
+  for (const imTvKey of ['ok', 'right', 'right', 'ok']) {
+    let consumed = false;
+    m.window.emit('message', {source:parent, data:{imTvKey, imOuter:true},
+      stopImmediatePropagation() { consumed = true; }});
+    if (!consumed) received.push(imTvKey);
+  }
+  assert.deepEqual(received, ['ok', 'right', 'right', 'ok']);
+});
+
+test('TV provider name travels to the fullscreen clock and a recovery prompt clears paused controls', () => {
+  const parent = {postMessage() {}};
+  const m = make(true, parent), box = el('section');
+  const film = box.appendChild(m.video());
+  film.paused = true;
+  m.nodes.push(film);
+  m.document.fullscreenElement = box;
+  const send = imTvKey => m.window.emit('message', {source:parent, stopImmediatePropagation() {},
+    data:{imTvKey, imOuter:true, imServer:'Wave'}});
+  send('up');
+  const labels = node => [node.textContent, ...node.children.flatMap(labels)];
+  assert.ok(labels(box).includes('Wave  ↓ Servers  ·  1:00'));
+  assert.ok(m.document.documentElement.classList.contains('im-osd-open'));
+  send('dismiss_controls');
+  m.advance(1000);
+  assert.ok(!m.document.documentElement.classList.contains('im-osd-open'));
+  assert.equal(film.paused, true);
+});
+
 test('TV clock, captions and transport stay with the same front video between presses', () => {
   const m = make(), box = el('section');
   const behind = box.appendChild(m.video()), film = box.appendChild(m.video());
@@ -1296,7 +1436,7 @@ test('Back follows a nested server switch even without a playback or visibility 
       queue.push(() => parent.window.emit('message', {source:downstream, data}));
     }};
     const downstream = {postMessage(data) {
-      queue.push(() => child.window.emit('message', {source:upstream, data}));
+      queue.push(() => child.window.emit('message', {source:upstream, data, stopImmediatePropagation() {}}));
     }};
     const child = make(true, upstream, false, host);
     const frame = el('iframe',{contentWindow:downstream, checkVisibility:visible});

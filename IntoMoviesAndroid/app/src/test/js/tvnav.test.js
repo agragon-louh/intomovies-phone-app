@@ -134,6 +134,9 @@ test('a wider item below is reached from a narrow one', () => {
 test('left and right ignore an item in another row far away', () => {
   assert.strictEqual(pickNext(row1[2], [row1[2], box(500, 600, 100, 100)], 'right'), -1);
 });
+test('a button just below a row cannot steal a sideways arrow', () => {
+  assert.equal(pickNext(box(0,0,90,40), [box(100,46,90,40)], 'right'), -1);
+});
 test('a slightly offset neighbour is still reached sideways', () => {
   const a = box(0, 100, 100, 100), b = box(120, 190, 100, 100); // overlaps 10 px
   assert.strictEqual(pickNext(a, [a, b], 'right'), 1);

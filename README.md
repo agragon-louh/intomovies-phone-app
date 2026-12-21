@@ -20,8 +20,12 @@ Direct download (always points to the latest release):
 4. Once installed, future updates can be installed directly inside the TV app using the **Update** banner.
 
 ## What it does
-- Opens only `intomovies.vercel.app`; pop-ups, redirects, and known ad domains are blocked.
-- **Android TV:** Press OK or an arrow to show playback controls. Dedicated media keys work on the first press. Choosing a subtitle or Off returns you to the video immediately. Back cancels the choice.
+- Opens only `intomovies.vercel.app`. The app blocks pop-ups, known ad domains, common player overlays and ad loaders that change domains. Ads embedded in the video itself may still appear.
+- **Android TV** — Use Left and Right within a row and Up and Down between rows. Press OK to choose. Up from the tabs highlights Search. Back from a shelf returns to the tabs. In My List, press Down from a poster to reach Remove.
+- **Watching** — Press Right from Play to save to My List or Down to pick a server. Use Left and Right, then OK to apply. A check mark shows the current server. In fullscreen, OK starts a visible VidSrc Play button or toggles playback when the controls are hidden. Up shows controls without pausing. Down with controls hidden opens the server picker. Choosing a subtitle or Off returns to the video. Back cancels the choice.
+- **Pointer** — Hold OK for one second, move with the arrows, then tap OK to click. Hold OK again to switch back. No number keys are needed. Fullscreen has its own pointer setting.
+- **Seeking** — When controls are hidden, Left or Right highlights the 15-second skip in that direction. OK confirms the jump. Press Up from the buttons to move along the timeline.
+- **Switching servers** — Press Down from the fullscreen playback buttons or when controls are hidden. Use Left or Right and OK. “Played here” marks servers that started this title during the current visit. Outside fullscreen, pressing OK on the checked server reopens fullscreen during playback. The TV app remembers the most recent playback position in memory and tries to continue if the title, episode and runtime match. A provider may still restart or use its own position.
 - **Search on phones and TV:** Edit a voice result, choose another phrase the recognizer heard, or pick a suggested title. Year and type help distinguish remakes and TV series.
 - **More TV controls:** D-pad navigation, Skip Intro and Next Episode shortcuts, a bottom search keyboard, and double-Back to exit.
 - **Phones and tablets** — In fullscreen, double-tap to seek, hold the left side to rewind or the right side for 2× speed, and swipe vertically for brightness on the left or volume on the right. To unlock the screen, hold the lock icon or hold OK on a controller for one second.

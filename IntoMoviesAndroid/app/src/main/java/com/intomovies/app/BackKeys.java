@@ -30,8 +30,9 @@ final class BackKeys {
         return lastBackMs > 0 && nowMs >= lastBackMs && (nowMs - lastBackMs) <= EXIT_CONFIRM_MS;
     }
 
-    /** Asked of the page: is the site's TV mode on with a dialog or fullscreen open? */
+    /** Let the catalog return to its tabs before going back through web history. */
     static final String SITE_OVERLAY_PROBE =
-            "(function(){return document.documentElement.classList.contains('tv-mode')"
+            "(function(){if(window.__imBackToTabs&&window.__imBackToTabs())return 'tabs';"
+            + "return document.documentElement.classList.contains('tv-mode')"
             + "&&!!document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')})()";
 }

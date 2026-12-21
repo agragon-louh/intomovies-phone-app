@@ -26,22 +26,20 @@
       if (c === cur) continue;
       var ccx = (c.l + c.r) / 2, ccy = (c.t + c.b) / 2;
       // Distance along the pressed direction, edge to edge, and the gap across it.
-      var along, perpGap, perpCenter, curPerp;
+      var along, perpGap, perpCenter;
       if (horizontal) {
         if (forward ? !(ccx > cx && c.r > cur.r) : !(ccx < cx && c.l < cur.l)) continue;
         along = forward ? c.l - cur.r : cur.l - c.r;
         perpGap = Math.max(c.t - cur.b, cur.t - c.b, 0);
         perpCenter = Math.abs(ccy - cy);
-        curPerp = cur.b - cur.t;
       } else {
         if (forward ? !(ccy > cy && c.b > cur.b) : !(ccy < cy && c.t < cur.t)) continue;
         along = forward ? c.t - cur.b : cur.t - c.b;
         perpGap = Math.max(c.l - cur.r, cur.l - c.r, 0);
         perpCenter = Math.abs(ccx - cx);
-        curPerp = cur.r - cur.l;
       }
       // Sideways in a row: never jump to another row, so the end of a row is the end.
-      if (horizontal && perpGap > 0 && perpGap > Math.max(curPerp, 80)) continue;
+      if (horizontal && (c.t >= cur.b || c.b <= cur.t)) continue;
       var score = Math.max(along, 0) + (perpGap > 0 ? 10000 + perpGap * 3 : 0) + perpCenter * 2;
       if (score < bestScore) { bestScore = score; best = i; }
     }
@@ -353,6 +351,7 @@
 
   window.__imNav = {
     SITE_TV: -2,
+    isActive: function () { return active; },
     count: function () { return siteTv() ? -2 : candidates().length; },
     setActive: function (on) {
       active = !!on;

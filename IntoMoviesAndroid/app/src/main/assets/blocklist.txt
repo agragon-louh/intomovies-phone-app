@@ -62,6 +62,23 @@ cloudpiko.com
 rgjwje5cgmqlpff.cfd
 vinnyvower.cfd
 
+# Player redirects, click overlays and popup loaders on Wave, VidLink and VidSrc
+adexchangerapid.com
+yamaexchange.com
+intellipopup.com
+adeadissechl.com
+mehnjhabsx.com
+d3mr7y154d2qg5.cloudfront.net
+adsco.re
+bonesguttles.click
+scrivantath.com
+ntwkbc21.com
+ntwkbc42.com
+ijarwjciakkmj.space
+dfnljvxvovsrp.online
+nlucsdmhnfvkw.online
+rdyqeqhsbnlvd.online
+
 # Display / native ad networks
 mgid.com
 taboola.com
@@ -97,3 +114,4 @@ moatads.com
 doubleverify.com
 adsafeprotected.com
 mc.yandex.ru
+clarity.ms

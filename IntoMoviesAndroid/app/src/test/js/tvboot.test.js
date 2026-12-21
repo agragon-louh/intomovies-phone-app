@@ -4,10 +4,28 @@ const assert = require('node:assert');
 const {
   needsReload,
   viewportContent,
-  nextWatchIndex,
+  rowTarget,
+  movieMinutes,
+  runtimeMinutes,
   shouldAutoFullscreen,
   stripSearchSuffix
 } = require('../../main/assets/tvboot.js');
+
+test('runtime does not treat the year, episode count or rating as minutes', () => {
+  assert.equal(runtimeMinutes(['★ 7.9/10', '2026', 'Movie']), 0);
+  assert.equal(runtimeMinutes(['2026', '12 episodes']), 0);
+  assert.equal(runtimeMinutes(['2026', '120 min']), 120);
+  assert.equal(runtimeMinutes(['120 minutes']), 120);
+});
+
+test('runtime recovery accepts only a matching movie and positive whole minutes', () => {
+  assert.equal(movieMinutes({id:940009, runtime:120}, '940009'), 120);
+  assert.equal(movieMinutes({id:123, runtime:120}, '940009'), 0);
+  for (const runtime of [undefined, null, -1, 0, 0.5, '120', Infinity]) {
+    assert.equal(movieMinutes({id:940009, runtime}, '940009'), 0);
+  }
+  assert.equal(movieMinutes(null, '940009'), 0);
+});
 
 test('at document start nothing needs a reload', () => {
   assert.strictEqual(needsReload(false, null, '1'), false);
@@ -35,16 +53,16 @@ test('a missing or silly width falls back to 1920', () => {
   assert.strictEqual(viewportContent(99999), 'width=1920');
 });
 
-test('nextWatchIndex walks Middle Play -> Seasons -> Episodes -> Bottom Play -> My List', () => {
-  assert.strictEqual(nextWatchIndex(0, 5, 'down'), 1);
-  assert.strictEqual(nextWatchIndex(1, 5, 'down'), 2);
-  assert.strictEqual(nextWatchIndex(2, 5, 'down'), 3);
-  assert.strictEqual(nextWatchIndex(3, 5, 'down'), 4);
-  assert.strictEqual(nextWatchIndex(4, 5, 'down'), -1);
-
-  assert.strictEqual(nextWatchIndex(4, 5, 'up'), 3);
-  assert.strictEqual(nextWatchIndex(0, 5, 'up'), -1);
-  assert.strictEqual(nextWatchIndex(1, 5, 'left'), -1);
+test('arrows stay in a row and skip offscreen neighbours on the next shelf', () => {
+  const a = {x:110, y:300, h:150}, b = {x:290, y:301, h:150};
+  const side = {x:410, y:600, h:150}, below = {x:180, y:600, h:150};
+  const clipped = {x:100, y:600, h:150, offscreen:true};
+  const items = [a,b,side,below,clipped];
+  assert.equal(rowTarget(items,a,'ArrowRight'),b);
+  assert.equal(rowTarget(items,b,'ArrowRight'),null);
+  assert.equal(rowTarget(items,a,'ArrowDown',110),below);
+  assert.equal(rowTarget(items,below,'ArrowUp',290),b);
+  assert.equal(rowTarget(items,below,'ArrowLeft'),clipped);
 });
 
 test('shouldAutoFullscreen fires only inside the click window when toggle exists outside fs/dialog', () => {
@@ -55,6 +73,14 @@ test('shouldAutoFullscreen fires only inside the click window when toggle exists
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, false, false, false), false);
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, true, false), false);
   assert.strictEqual(shouldAutoFullscreen(1000, 2000, true, false, true), false);
+});
+
+test('vertical arrows cross one row even when the following row lines up better', () => {
+  const a = {x:120,y:0,h:52}, b = {x:950,y:200,h:90};
+  const c = {x:120,y:270,h:52}, link = {x:1700,y:90,h:52,sideAction:true};
+  assert.equal(rowTarget([a,b,c,link],a,'ArrowDown',120),b);
+  assert.equal(rowTarget([a,b,c,link],a,'ArrowDown',1650),link);
+  assert.equal(rowTarget([a,b,c,link],b,'ArrowUp',120),a);
 });
 
 test('stripSearchSuffix removes permanent Search: query text while leaving plain label intact', () => {
@@ -91,6 +117,44 @@ test('only the last unmoved Up at the top can transfer focus to the banner', () 
   press('ArrowUp'); tick();
   press('ArrowUp'); document.activeElement = {}; tick();
   assert.strictEqual(window.__imNavTop, 0);
+});
+
+test('remote OK clicks a button once and leaves dialogs and text input alone', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  const keys = [];
+  let taps = 0, stopped = 0, overlay = false, editing = false;
+  const document = {
+    readyState:'loading',
+    activeElement:{
+      matches: s => editing ? s.startsWith('input') : s.startsWith('button'),
+      closest: () => null,
+      getClientRects: () => [{}], click() { taps++; }
+    },
+    documentElement:{appendChild(){},classList:{contains:()=>true}},
+    querySelector:s => overlay && s.includes('data-tv-dialog') ? {} : null,
+    querySelectorAll:()=>[], createElement:()=>({}), addEventListener(){}
+  };
+  const window = {document, addEventListener(name, fn) { if (name === 'keydown') keys.push(fn); }};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app'},
+    MutationObserver:class { observe() {} }, clearTimeout(){}
+  });
+  const press = (key, repeat = false) => keys.forEach(listener => listener({
+    key, repeat, preventDefault(){}, stopImmediatePropagation(){stopped++;}
+  }));
+  press('Enter');
+  press('Enter',true);
+  assert.equal(taps,1);
+  press('Select');
+  press('Accept');
+  overlay = true;
+  press('Enter');
+  overlay = false;
+  editing = true;
+  press('Enter');
+  assert.equal(taps,3);
+  assert.equal(stopped,4);
 });
 
 test('a late TV dialog only acknowledges a voice result after the draft is filled', () => {
