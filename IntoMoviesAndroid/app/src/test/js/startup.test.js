@@ -167,6 +167,18 @@ test('a healthy Wave start, manual server picker, background or PiP cancels auto
   }
 });
 
+test('a preselected VidSrc server starts on TV and stops requesting play at the first frame', () => {
+  const w = watch(true);
+  w.buttons[0].getAttribute = ()=>'false';
+  w.buttons[3].getAttribute = ()=>'true';
+  const vid = w.load('https://vidsrc.to/embed/tv/8592/1/6');
+  w.tickLanding();
+  w.started(vid);
+  w.tickLanding();
+  assert.deepEqual(w.media,['startLanding']);
+  assert.deepEqual(w.clicks,[]);
+});
+
 test('Wave switches once per episode, starts VidSrc and respects a manual return', async () => {
   for (const tv of [true,false]) {
     const w = wavePage(tv);
@@ -214,6 +226,16 @@ test('a stale or hidden Wave, manual picker, PiP or unavailable alternatives nev
     report();
     assert.deepEqual(w.clicks,[],reason);
   }
+});
+
+test('anime audio choices never appear as replacement servers', () => {
+  const w = watch(true);
+  const frame = w.load('https://vidnest.fun/anime/207191/1/sub');
+  w.buttons.push({textContent:'Dub',closest:s=>s.includes('Audio language')});
+  w.document.fullscreenElement = {contains:el=>el === frame};
+  assert.ok(w.chooseServer());
+  for (let n=0;n<5;n++) w.key('right');
+  assert.equal(w.document.activeElement.textContent,'VidSrc');
 });
 
 test('fullscreen TV server picker skips disabled choices, preserves focus on startup and cancels safely', () => {
@@ -279,7 +301,7 @@ test('a denied player load offers the next server immediately and ignores unrela
   w.failed('first');
   w.failed('thumbnail');
   assert.equal(w.visible().length, 0);
-  assert.deepEqual(w.status, [['first', true]]);
+  assert.deepEqual(w.status, [['first', false], ['first', true], ['second', false]]);
   w.failed('second');
   assert.match(w.visible()[0].textContent, /Wave is unavailable/);
   assert.equal(w.visible()[1].textContent, 'Dismiss');

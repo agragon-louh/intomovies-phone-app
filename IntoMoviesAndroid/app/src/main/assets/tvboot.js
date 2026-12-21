@@ -114,9 +114,15 @@
     '.tv-mode .detail-art .big-play{display:inline-flex;justify-content:center;align-items:center;gap:.5em;' +
     'padding:0 1em;width:auto;min-width:168px;height:78px;border-radius:48px;font:700 1rem system-ui;margin-right:232px}' +
     '.tv-mode .detail-art .big-play:after{content:attr(data-im-play);white-space:nowrap}' +
+    '.player .im-episodes,.player .im-save,.player .im-about{display:none!important}' +
     '.im-save{display:none}.tv-mode .detail-art .im-save{display:inline-flex;position:absolute;top:50%;left:calc(50% + 82px);' +
     'transform:translateY(-50%);background:#111d;border:1px solid #fff8;color:white}' +
     '.tv-mode .detail-art .im-save:focus{color:#111;background:white}' +
+    '.tv-mode .im-series .detail-art .big-play{margin-right:0}' +
+    '.tv-mode .im-series .detail-art .im-save{left:calc(50% + min(18vw,175px))}' +
+    '.im-episodes{display:none}.tv-mode .im-series .detail-art .im-episodes{display:inline-flex;position:absolute;' +
+    'top:50%;right:calc(50% + min(18vw,175px));transform:translateY(-50%);background:#111d;border:1px solid #fff8;color:white}' +
+    '.tv-mode .im-series .detail-art .im-episodes:focus{color:#111;background:white}' +
     '.im-about{display:none;position:absolute;inset:auto 0 0;background:linear-gradient(transparent,#000e 42%);' +
     'padding:5vh 3% 2vh;color:white;font-size:.95rem;line-height:1.36;text-shadow:0 1px 4px black;pointer-events:none}' +
     '.tv-mode .detail-art .im-about{display:block}' +
@@ -401,9 +407,11 @@
     if (active.closest('.server-bar')) {
       var current = active.getAttribute('aria-checked') === 'true';
       var playing = document.querySelector('.tv-fullscreen-toggle');
-      text = '← → Choose server · OK ' + (playing && current ? 'Fullscreen' : 'Apply');
+      text = (active.closest('[aria-label="Audio language"]') ? '← → Sub or Dub · OK ' : '← → Choose server · OK ') +
+        (playing && current ? 'Fullscreen' : 'Apply');
     }
-    else if (active.matches('.big-play')) text = 'OK Play · → My List · ↓ Servers';
+    else if (active.closest('.im-confirm-clear')) text = '← → Choose · OK Select · Back Cancel';
+    else if (active.matches('.big-play')) text = (active.closest('.im-series') ? '← Episodes · ' : '') + 'OK Play · → My List · ↓ Servers';
     else if (active.closest('.hero-actions')) text = '← → Options · OK Select · ↓ Browse';
     else if (active.closest('.nav-pills')) text = '← → Tabs · OK Select · ↑ Search · ↓ Browse';
     else if (active.closest('.shelf-rail,.movie-grid')) {
@@ -418,7 +426,7 @@
         var end = link && index === cards.length - 1 ? '→ ' + link.textContent.trim() : 'Back to tabs';
         var cardKey = (active.getAttribute('data-focus-key') || '').match(/movie-(\d+)$/);
         var resume = cardKey && window.__imResumeTime && window.__imResumeTime('movie/' + cardKey[1]);
-        var progress = resume ? '  ·  Left at ' + resume : '';
+        var progress = active._imHistory ? '  ·  ' + active._imHistory : resume ? '  ·  Left at ' + resume : '';
         text = (index < 0 ? '' : (index + 1) + ' of ' + cards.length + progress + '  ·  OK Details  ·  ') + end;
       }
     }
@@ -453,6 +461,7 @@
   // Return from a deep shelf to the selected tab with a single Back. Android
   // calls this through its existing overlay probe. Escape covers keyboards.
   window.__imBackToTabs = function () {
+    if (window.__imCancelClear && window.__imCancelClear()) return true;
     var active = document.activeElement;
     if (!active || !active.closest || !active.closest('main') ||
         !document.documentElement.classList.contains('tv-mode') ||
@@ -531,6 +540,9 @@
     var column = prior ? prior.column : current.x;
     if (active.closest('.hero-actions,.hero-bottom,.filter-bar,.nav-pills,.episode-controls,.server-bar')) column = current.x;
     var next = rowTarget(items, current, e.key, column);
+    if (e.key === 'ArrowDown' && active.closest('.nav-pills') && next && next.el.matches('.clear-history-button')) {
+      next = items.find(function (item) { return item.el.matches('.movie-grid .continue-card .poster-button'); }) || next;
+    }
     if (!next && e.key === 'ArrowRight' && active.closest('.shelf-rail')) {
       var shelf = active.closest('.shelf');
       var all = shelf && shelf.querySelector('.shelf-link');
@@ -1108,17 +1120,7 @@
     }
   }
 
-  // The site writes history on opening a player, before playback is confirmed.
-  // Preserve its history and mark refused launches separately for this session.
-  var failedTitles = new Set();
-  window.__imServerStatus = function (src, started) {
-    var match = /\/(tv|movie)\/(\d+)(?:[/?#]|$)/.exec(src);
-    if (!match) return;
-    var key = match[1] + '-' + match[2];
-    if (started) failedTitles.delete(key);
-    else failedTitles.add(key);
-    scheduleTickUi();
-  };
+  window.__imRefreshHistory = scheduleTickUi;
 
   function labelHistory() {
     var history = document.querySelector('.continue-shelf');
@@ -1130,21 +1132,7 @@
       }
     });
     labelButton('.continue-shelf h2', 'Continue Watching', 'Recently opened');
-    var recent = document.querySelectorAll('.continue-card .poster-button[data-focus-key]');
-    for (var i = 0; i < recent.length; i++) {
-      var key = recent[i].getAttribute('data-focus-key').replace(/^continue-/, '');
-      var card = recent[i].closest('.movie-card');
-      var pill = card.querySelector('.card-pill');
-      var retry = failedTitles.has(key);
-      card.classList.toggle('im-retry', retry);
-      if (!pill) continue;
-      if (retry && pill.textContent !== 'Try again') {
-        pill._imOriginal = pill.textContent;
-        pill.textContent = 'Try again';
-      } else if (!retry && pill.textContent === 'Try again' && pill._imOriginal) {
-        pill.textContent = pill._imOriginal;
-      }
-    }
+    if (window.__imHistoryCards) window.__imHistoryCards();
   }
 
   // Let the site finish its detail request first. If only the listing is
@@ -1209,10 +1197,8 @@
       'Open a title and choose My List to save it here.');
     // React reuses the artwork div as the live player. Leave no extra
     // children in front of the iframe, even while entering fullscreen.
-    var oldAbout = document.querySelector('.player .im-about');
-    if (oldAbout) oldAbout.remove();
-    var oldSave = document.querySelector('.player .im-save');
-    if (oldSave) oldSave.remove();
+    document.querySelectorAll('.player .im-episodes,.player .im-save,.player .im-about')
+      .forEach(function (node) { node.remove(); });
     var back = document.querySelector('.watch-page .back-button');
     var heading = document.querySelector('.watch-page h1');
     if (!back || !heading) return;
@@ -1240,10 +1226,35 @@
         var sn = season && season.getAttribute('aria-label').match(/\d+/);
         var ep = episode.getAttribute('aria-label').match(/\d+/);
         if (sn && ep) id += '/' + sn[0] + '/' + ep[0];
+        else if (ep && watch.startsWith('anime-')) id += '/' + ep[0];
       }
       var at = window.__imResumeTime && window.__imResumeTime(id);
-      var action = at ? 'Resume at ' + at : 'Play';
+      var action = at ? 'Resume at ' + at : sn && ep ? 'Play S' + sn[0] + ' E' + ep[0] :
+        ep ? 'Play E' + ep[0] : 'Play';
       if (play.getAttribute('data-im-play') !== action) play.setAttribute('data-im-play', action);
+      var accessibleAction = action + ' · ' + heading.textContent.trim();
+      if (play.getAttribute('aria-label') !== accessibleAction) play.setAttribute('aria-label', accessibleAction);
+      var shortcut = art.querySelector('.im-episodes');
+      if (episode && !shortcut) {
+        shortcut = document.createElement('button');
+        shortcut.type = 'button';
+        shortcut.className = 'secondary-button im-episodes';
+        shortcut.textContent = 'Episodes';
+        shortcut.onclick = function () {
+          var field = document.querySelector('.episode-controls [aria-label^="Episode:"]');
+          if (!field || field.disabled) return;
+          field.click();
+          play._imChoosingEpisode = true;
+        };
+        art.appendChild(shortcut);
+      }
+      if (shortcut) shortcut.disabled = !episode || episode.disabled;
+      if (play._imChoosingEpisode && !document.querySelector('[data-tv-dialog]')) {
+        play._imChoosingEpisode = false;
+        requestAnimationFrame(function () {
+          if (isShownEl(play) && !document.querySelector('[data-tv-dialog]')) focusRemote(play);
+        });
+      }
     }
     var save = document.querySelector('.detail-actions .secondary-button');
     if (art && save && /^(In )?My List$/.test(save.textContent.trim())) {

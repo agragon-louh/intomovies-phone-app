@@ -352,6 +352,17 @@ function searchPage() {
   return {page, follow:win.__imSearch.followSelection, listeners};
 }
 
+test('an explicit suggestion opens the correct catalogue item once and ignores a remake', () => {
+  const {page, follow} = searchPage();
+  const opened = [];
+  page.cards = [card('movie-438631',2021),card('movie-841',1984)].map(el => ({
+    ...el, getClientRects:()=>[{}], focus(){}, click(){opened.push(el.getAttribute('data-focus-key'))}
+  }));
+  follow({title:'Dune',focusKey:'movie-841'},true);
+  page.advance(7500);
+  assert.deepEqual(opened,['movie-841']);
+});
+
 test('Done focuses an already-loaded partial title on the first attempt', () => {
   const {page, follow} = searchPage();
   const poster = card('movie-841', 1984);

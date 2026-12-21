@@ -342,7 +342,7 @@
       'html.im-fs{--im-cc-edge:max(4px,env(safe-area-inset-bottom,0px))}' +
       'html.im-fs.im-controls-open{--im-cc-edge:max(92px,env(safe-area-inset-bottom,0px))}' +
       'html.im-fs.im-controls-open .notflix-controller{--im-cc-edge:108px}' +
-      'html.im-fs.im-osd-open{--im-cc-edge:20vh}' +
+      'html.im-fs.im-osd-open{--im-cc-edge:25vh}' +
       'html.im-fs #player.jw .jw-subs{bottom:var(--im-cc-edge)!important;top:auto!important;' +
       'margin-bottom:0!important;transform:none!important;left:0!important;right:0!important;text-align:center!important}';
     if (!TV) hideCss.textContent +=
@@ -368,8 +368,7 @@
         '.im-cine-cc .notflix-settings-menu{opacity:0!important;pointer-events:none!important}' +
         ':root{--subtitle-lift:0px!important}' +
         '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
-        ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:20vh!important}' +
-        ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}';
+        ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:25vh!important}';
       if (!hasCustomized) {
         hideCss.textContent +=
           ':root{--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
@@ -394,13 +393,23 @@
   // In TV fullscreen, replace built-in mouse/touch bars with our Netflix OSD, pin Video.js/native
   // subtitles to the very bottom-center, and highlight Skip Intro so OK clicks it directly.
   if (TV && host !== 'intomovies.vercel.app') {
+    // The outer VidSrc server strip and the inner transport bar otherwise
+    // wake independently of the TV remote overlay.
+    if (/^(?:[\w-]+\.)*vidsrc\.(to|sh)$/.test(host)) {
+      hideCss.textContent += 'html.im-fs #vs-bar{display:none!important}';
+    }
     hideCss.textContent +=
+      'html.im-fs #player.jw:not(.landing) :is(.jw-controls,.jw-center,.jw-gradient,.jw-menu),' +
+      'html.im-fs [data-media-player] [data-media-controls]{display:none!important}' +
+      'html.im-fs .cinematic-player .controls-bg-target,' +
+      '.im-cine-cc aside[aria-label="Subtitles"]{opacity:0!important;pointer-events:none!important}' +
       'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
       'html.im-fs .notflix-center-btn{display:none!important}' +
       'video::-webkit-media-text-track-container{transform:none!important}' +
-      ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}' +
+      ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-25vh)!important}' +
+      ':root.im-osd-open .jw-captions,:root.im-osd-open [data-media-captions]{bottom:25vh!important}' +
       '.video-js .vjs-text-track-display{inset:0 0 2.5vh!important;bottom:2.5vh!important}' +
-      ':root.im-osd-open .video-js .vjs-text-track-display{inset:0 0 20vh!important;bottom:20vh!important}' +
+      ':root.im-osd-open .video-js .vjs-text-track-display{inset:0 0 25vh!important;bottom:25vh!important}' +
       '.im-skip-hl{outline:4px solid #fff!important;outline-offset:4px!important;' +
       'box-shadow:0 0 0 8px rgba(41,151,255,0.92),0 10px 28px rgba(0,0,0,0.85)!important;' +
       'transform:scale(1.08)!important;z-index:2147483645!important}';
@@ -443,7 +452,7 @@
       sh.setAttribute('data-im-shadow', '1');
       sh.textContent =
         'video::-webkit-media-text-track-container{transform:none!important}' +
-        ':host-context(:root.im-osd-open) video::-webkit-media-text-track-container{transform:translateY(-18vh)!important}' +
+        ':host-context(:root.im-osd-open) video::-webkit-media-text-track-container{transform:translateY(-25vh)!important}' +
         '.im-skip-hl{outline:4px solid #fff!important;outline-offset:4px!important;' +
         'box-shadow:0 0 0 8px rgba(41,151,255,0.92),0 10px 28px rgba(0,0,0,0.85)!important;' +
         'transform:scale(1.08)!important;z-index:2147483645!important}';
@@ -458,7 +467,7 @@
       watchStreamChanges(sr);
       observePipMedia(sr);
     }
-    if (TV && host !== 'intomovies.vercel.app') {
+    if (host !== 'intomovies.vercel.app') {
       sr.addEventListener('timeupdate', onPromptTimeUpdate, true);
       sr.addEventListener('seeked', onPromptSeeked, true);
     }
@@ -891,6 +900,7 @@
   let osdState = { visible: false, row: 'buttons', index: 1, ccOpen: false, ccIndex: 0 };
   let osdVideo = null, osdGuide = null;
   let osdServer = '';
+  let osdCcHeading, osdCcHint;
   let osdRoot = null, osdTimeEl = null, osdDurEl = null, osdBarWrap = null, osdFill = null,
       osdThumb = null, osdBtns = [], osdCcPanel = null, osdCcList = null, focusedCcRow = null;
   let osdHideTimer = null, osdTickTimer = null, lastCcRenderKey = '';
@@ -972,7 +982,7 @@
   }
 
   // VidSrc renders captions in .jw-subs, leaving the browser's TextTrackList
-  // empty. Its language selector loads and applies the best match itself.
+  // empty. A language search populates a separate list of timed releases.
   const vidSrcOptions = new WeakMap();
   function vidSrcTracks(v) {
     const root = v.closest('#player.jw');
@@ -996,6 +1006,8 @@
       tracks.push(track);
     }
     if (!tracks.length) return null;
+    tracks.panel = panel;
+    tracks.cc = cc;
     tracks.select = index => {
       if (!index) return off.click();
       const option = tracks[index - 1].option;
@@ -1004,6 +1016,107 @@
       select.dispatchEvent(new Event('change', {bubbles:true}));
     };
     return tracks;
+  }
+
+  // File names often repeat the show and episode. Keep the release notes
+  // (cut, source, group) and a stable number even for identical names.
+  function releaseName(row, index) {
+    const name = row.querySelector('.jw-r-name');
+    const file = (name || row).textContent.trim().replace(/\.(srt|ass|vtt|ssa|sub)$/i, '');
+    const detail = file.replace(/^.*?\b(?:s\d+e\d+|\d+x\d+)\b[\s._-]*/i, '')
+      .replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return (index + 1) + '  ·  ' + (detail || file || 'Subtitles');
+  }
+
+  let vidPicker = null;
+  const lastVidFile = new WeakMap();
+  function refreshVidPicker(tracks) {
+    const picker = vidPicker;
+    if (!picker || !tracks.panel) return;
+    const language = tracks.find(t => t.option.selected);
+    const selected = tracks.cc.classList.contains('active');
+    const files = Array.from(tracks.panel.querySelectorAll('.jw-results .jw-result'));
+    const old = picker.rows[osdState.ccIndex];
+    // Never offer the previous search's files under a newly chosen language.
+    if (picker.pending && !files.some(node => picker.pending.has(node))) picker.pending = null;
+    // On a language change VidSrc lists results before applying its default.
+    // That late completion can override a quick second choice. Keep the
+    // loading state until it settles, with a deadline if the file fails.
+    if (picker.loadingDefault && !picker.pending && (performance.now() >= picker.deadline ||
+        files.some(node => node.classList.contains('active')))) picker.loadingDefault = false;
+    const versions = picker.pending || picker.loadingDefault ? [] : files;
+    const rows = [{label:'Off', button:null, selected:!selected}];
+    if (picker.languages) {
+      tracks.forEach(t => rows.push({label:t.label, button:t.option, selected:t.mode === 'showing'}));
+      picker.heading = 'Subtitle language';
+    } else {
+      versions.forEach((button, i) => rows.push({button, label:releaseName(button,i),
+        selected:selected && button.classList.contains('active')}));
+      const label = language ? language.label.split(' — ')[0] : 'Subtitles';
+      picker.heading = label + (versions.length ? '  ·  ' + versions.length +
+        (versions.length === 1 ? ' version' : ' versions') :
+        performance.now() < picker.deadline ? '  ·  Loading…' : '  ·  No versions found');
+      rows.push({label:'Change language  →', languages:true});
+    }
+    const active = rows.findIndex(row => row.selected);
+    // VidSrc can redraw the list without its active marker. Restore the
+    // viewer's place, but reserve the check mark for a confirmed selection.
+    let previous = -1;
+    if (!picker.languages && active < 0 && language) {
+      const last = lastVidFile.get(picker.v);
+      if (last && last.src === picker.v.currentSrc && last.language === language.language) {
+        previous = rows.findIndex(row => row.button && row.label === last.label);
+        if (previous > 0) rows[previous].label += ' · Last choice';
+      }
+    }
+    const kept = old ? rows.findIndex(row => row.button === old.button && row.label === old.label) : -1;
+    picker.rows = rows;
+    picker.active = active;
+    osdState.ccIndex = kept >= 0 && !(picker.waiting && versions.length) ? kept :
+      active >= 0 ? active : previous > 0 ? previous : 1;
+    picker.waiting = !picker.languages && !versions.length && (selected || picker.loadingDefault);
+  }
+
+  function vidPickerKey(key, tracks) {
+    const picker = vidPicker;
+    const old = picker.rows[osdState.ccIndex];
+    refreshVidPicker(tracks);
+    const row = picker.rows[osdState.ccIndex];
+    const switchPage = languages => {
+      picker.languages = languages;
+      picker.rows = [];
+      refreshVidPicker(tracks);
+    };
+    if (key === 'up' || key === 'down') {
+      picker.waiting = false;
+      osdState.ccIndex = Math.max(0, Math.min(picker.rows.length - 1, osdState.ccIndex + (key === 'up' ? -1 : 1)));
+    } else if (key === 'right' && !picker.languages) switchPage(true);
+    else if ((key === 'back' || key === 'left') && picker.languages) switchPage(false);
+    else if (key === 'left' || key === 'back') osdState.ccOpen = false;
+    else if (key === 'ok' && old && old.button === row.button && old.label === row.label) {
+      if (row.languages) return switchPage(true);
+      if (picker.languages && row.button) {
+        if (!row.button.selected || !tracks.cc.classList.contains('active')) {
+          picker.pending = new Set(tracks.panel.querySelectorAll('.jw-results .jw-result'));
+          picker.loadingDefault = true;
+          lastVidFile.delete(picker.v);
+          tracks.select(osdState.ccIndex);
+          picker.deadline = performance.now() + 6000;
+        }
+        return switchPage(false);
+      }
+      const language = row.button && tracks.find(t => t.option.selected);
+      if (row.button) {
+        if (language) lastVidFile.set(picker.v, {src:picker.v.currentSrc, language:language.language,
+          label:releaseName(row.button,osdState.ccIndex - 1)});
+        row.button.click();
+      } else {
+        lastVidFile.delete(picker.v);
+        tracks.select(0);
+      }
+      rememberCaptions(picker.v, language);
+      osdState.visible = osdState.ccOpen = false;
+    }
   }
 
   function getTracks(v) {
@@ -1164,7 +1277,7 @@
       }
       if (checkAudio) selectAudio();
       else close();
-      if (!checkCc || cc.current < 0 || osdState.ccOpen) return;
+      if (!checkCc || cc.current < 0 || osdState.ccOpen || chosenCaptions.has(v)) return;
       const captions = captionOptions(v);
       if (captions.current !== cc.current || captions.tracks.length !== cc.tracks.length) return;
       const index = originalTrack(captions.tracks, code, captions.current);
@@ -1177,17 +1290,28 @@
     if (e.target.tagName === 'VIDEO' && playbackTarget() === e.target) preferOriginal(e.target);
   }
 
-  // CineSrc mounts just the chosen track on the video. Mirror its actual menu
-  // in the TV picker so the provider still fetches and remembers each choice.
+  // Wave and CineSrc mount at most the selected subtitle on the video.
+  // Use their actual menu buttons so they load and remember each choice.
+  const waveCaptions = new WeakMap();
   let cinePicker = null;
   let cineRequest = 0;
   function cineTrigger(v) {
+    if (host === 'web.nxsha.app') {
+      const wave = v.closest('.cinematic-player');
+      return wave && wave.querySelector('button[aria-label="Open subtitles menu"]');
+    }
     const controller = cineSrc && v.closest('media-controller');
     return controller && controller.querySelector('button[aria-label="Subtitle settings"]');
   }
 
   function cineMenu(picker) {
+    if (picker.wave) return picker.root.querySelector('aside[role="dialog"][aria-label="Subtitles"]');
     return picker.root.querySelector('.notflix-settings-menu:not([data-closed])');
+  }
+
+  function dismissCaptionMenu(picker, menu) {
+    if (!picker.wave) dismissSettings(menu);
+    else menu.querySelector('button[aria-label="Close menu"]')?.click();
   }
 
   function closeCinePicker() {
@@ -1197,7 +1321,7 @@
     const menu = cineMenu(picker);
     if (menu) {
       picker.dismissed = true;
-      dismissSettings(menu);
+      dismissCaptionMenu(picker, menu);
     }
     picker.root.classList.remove('im-cine-cc');
     osdState.ccOpen = false;
@@ -1206,13 +1330,14 @@
   function openCinePicker(v, trigger) {
     const request = ++cineRequest;
     // The video can be fullscreen by itself while its menu remains in the controller.
-    const controller = v.closest('media-controller'), fs = fullscreenTarget();
+    const wave = host === 'web.nxsha.app';
+    const controller = v.closest(wave ? '.cinematic-player' : 'media-controller'), fs = fullscreenTarget();
     const root = fs && containsDeep(fs, controller) ? fs : controller;
-    const picker = cinePicker = { v, root, rows: [], busy: true };
+    const picker = cinePicker = { v, root, wave, trigger, rows: [], busy: true };
     root.classList.add('im-cine-cc');
     osdState.ccOpen = true;
     osdState.ccIndex = 0;
-    trigger.click();
+    if (!wave || trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
     // React commits the panel after the click. Keep the normal TextTrack
     // picker as a fallback if this version of the provider has different UI.
     const deadline = performance.now() + 500;
@@ -1222,7 +1347,7 @@
         // Don't leave its dropdown behind or close a newly opened picker.
         if (request !== cineRequest || picker.dismissed) return;
         const lateMenu = cineMenu(picker);
-        if (lateMenu) dismissSettings(lateMenu);
+        if (lateMenu) dismissCaptionMenu(picker, lateMenu);
         else if (performance.now() < deadline) setTimeout(opened, 40);
         return;
       }
@@ -1242,6 +1367,15 @@
   function refreshCineRows(picker) {
     const menu = cineMenu(picker);
     if (!menu) return false;
+    if (picker.wave) {
+      const list = menu.querySelector('.custom-scrollbar');
+      if (!list) return false;
+      const rows = Array.from(list.querySelectorAll(':scope > button'))
+        .filter(b => b.textContent.trim() === 'Off' || b.querySelector('span.truncate'))
+        .map(button => ({button, label:button.textContent.trim(), selected:!!button.querySelector('.lucide-check')}));
+      if (!rows.length || rows[0].label !== 'Off') return false;
+      return setProviderRows(picker, rows, true);
+    }
     const lists = menu.querySelectorAll('.notflix-settings-body [data-lenis-prevent]');
     const list = Array.from(lists).find(el => !el.closest('[inert], [aria-hidden="true"]'));
     if (!list) return false;
@@ -1257,6 +1391,10 @@
       return { button, label: label || button.textContent.trim(), selected };
     });
     if (!rows.length || (languages && rows[0].label !== 'Off')) return false;
+    return setProviderRows(picker, rows, languages);
+  }
+
+  function setProviderRows(picker, rows, languages) {
     const old = picker.rows[osdState.ccIndex];
     const kept = old ? rows.findIndex(r => r.button === old.button && r.label === old.label) : -1;
     picker.rows = rows;
@@ -1289,6 +1427,14 @@
     if (!button) { closeCinePicker(); return true; }
     const wasLanguages = picker.languages;
     if (!back && wasLanguages) picker.group = row.label;
+    if (picker.wave) {
+      waveCaptions.set(picker.v, row.label);
+      rememberCaptions(picker.v, osdState.ccIndex && row);
+      button.click();
+      closeCinePicker();
+      osdState.visible = false;
+      return true;
+    }
     picker.busy = true;
     button.click();
     setTimeout(() => {
@@ -1302,11 +1448,40 @@
       }
       if (!navigated) {
         closeCinePicker();
-        if (!back) osdState.visible = false;
+        if (!back) {
+          rememberCaptions(picker.v, picker.group !== 'Off' && {label:picker.group});
+          osdState.visible = false;
+        }
       }
       renderOsd(picker.v);
     }, 0);
     return true;
+  }
+
+  // Keep playback icons consistent on TVs with limited font support.
+  // Only static paths go into SVG.
+  const transportIcons = {
+    back15:'<path d="M4 4v6h6 M4 10a8.5 8.5 0 1 1 1 7"/>',
+    fwd15:'<path d="M20 4v6h-6 M20 10a8.5 8.5 0 1 0-1 7"/>',
+    play:'<path d="M6 4l13 8-13 8Z" fill="currentColor"/>',
+    pause:'<path d="M8 5v14M16 5v14" stroke-width="4"/>',
+    exit_fs:'<path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/>'
+  };
+  function labelTransport(button, index, text, paused) {
+    if (button._imText === text) return;
+    button._imText = text;
+    const action = TV_OSD_BUTTONS[index];
+    const icon = transportIcons[action === 'play' && !paused ? 'pause' : action];
+    const name = index === 0 ? 'Rewind 15 seconds' : index === 2 ? 'Forward 15 seconds' :
+      index === 4 ? 'Speed ' + text : index === 5 ? 'Exit fullscreen' : text;
+    button.title = name;
+    button.setAttribute('aria-label',name);
+    if (!icon) { button.textContent = text; return; }
+    button.innerHTML = '<svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + icon + '</svg>';
+    const label = document.createElement('span');
+    label.textContent = text;
+    button.appendChild(label);
   }
 
   function ensureOsd() {
@@ -1315,23 +1490,23 @@
     osdRoot.style.cssText =
       'position:fixed;top:auto;left:0;right:0;bottom:0;margin:0;border:none;width:auto;' +
       'z-index:2147483646;pointer-events:none;overflow:visible;' +
-      'padding:4vh 5vw 4.2vh;background:linear-gradient(transparent,rgba(0,0,0,0.9));' +
+      'padding:4vh 5vw 4.2vh;background:linear-gradient(transparent,#03070ea8 24%,#03070ef5);' +
       'color:#fff;font-family:system-ui,-apple-system,sans-serif;transition:opacity .18s ease;opacity:0;display:none';
 
     osdCcPanel = document.createElement('div');
     osdCcPanel.style.cssText =
       'display:none;position:absolute;right:5vw;bottom:100%;min-width:26vw;max-width:44vw;' +
-      'background:rgba(20,20,24,0.96);border:2px solid rgba(255,255,255,0.22);' +
+      'background:linear-gradient(145deg,#152438fa,#0d111afa 60%);border:2px solid #b6d8ff45;' +
       'border-radius:1.4vh;padding:1.2vh;box-shadow:0 1.2vh 4vh rgba(0,0,0,0.85)';
-    const heading = document.createElement('div');
+    const heading = osdCcHeading = document.createElement('div');
     heading.style.cssText = 'padding:0.5vh 1.4vw 1.2vh;font:700 clamp(16px,2.8vh,32px) system-ui,sans-serif';
     heading.textContent = 'Subtitles';
     osdCcPanel.appendChild(heading);
     osdCcList = document.createElement('div');
     osdCcList.style.cssText = 'max-height:40vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none';
     osdCcPanel.appendChild(osdCcList);
-    const hint = document.createElement('div');
-    hint.style.cssText = 'padding:1.2vh 1.4vw 0.5vh;color:#ccc;font:500 clamp(13px,2vh,24px) system-ui,sans-serif';
+    const hint = osdCcHint = document.createElement('div');
+    hint.style.cssText = 'padding:1.2vh 1.4vw 0.5vh;color:#bfdeff;font:500 clamp(13px,2vh,24px) system-ui,sans-serif';
     hint.textContent = 'OK to select · Back to cancel';
     osdCcPanel.appendChild(hint);
     osdRoot.appendChild(osdCcPanel);
@@ -1348,7 +1523,7 @@
     osdBarWrap.style.cssText =
       'position:relative;flex:1;height:1vh;border-radius:999px;background:rgba(255,255,255,0.28);padding:0';
     osdFill = document.createElement('div');
-    osdFill.style.cssText = 'height:100%;width:0%;border-radius:999px;background:#e50914';
+    osdFill.style.cssText = 'height:100%;width:0%;border-radius:999px;background:#46abff';
     osdThumb = document.createElement('div');
     osdThumb.style.cssText =
       'position:absolute;top:50%;left:0%;width:2.2vh;height:2.2vh;border-radius:50%;' +
@@ -1363,13 +1538,13 @@
 
     const btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:1.4vw';
-    const labels = ['↺ 15s', '▶ Play', '15s ↻', 'CC: Off', '1×', '⛶ Exit'];
-    osdBtns = labels.map((lbl, idx) => {
+    osdBtns = TV_OSD_BUTTONS.map((action, idx) => {
       const b = document.createElement('div');
-      b.textContent = lbl;
+      b.setAttribute('role','button');
       b.style.cssText =
         'pointer-events:auto;padding:1.2vh 1.8vw;border-radius:999px;font:600 clamp(15px,2.6vh,28px) system-ui,sans-serif;' +
         'background:rgba(255,255,255,0.14);color:#fff;border:2px solid transparent;white-space:nowrap' +
+        (transportIcons[action] ? ';display:inline-flex;align-items:center;gap:.4em' : '') +
         (idx === 3 ? ';max-width:20vw;overflow:hidden;text-overflow:ellipsis' : '');
       b.addEventListener('click', event => {
         event.stopPropagation();
@@ -1414,13 +1589,17 @@
 
   // VidSrc creates the video only after its landing button is activated.
   // Only press a painted, unobstructed player button in the selected leaf.
-  let landingPressed = false;
+  let landingPressed = false, lastLandingPress = -Infinity;
   function pressLandingPlay(automatic = false) {
     if ((!TV && !automatic) || window === window.top || !document.querySelector ||
         (automatic && (landingPressed || document.hidden))) return false;
     const button = document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
     if (!isPromptVisible(button)) return false;
+    // A loading landing page may still accept OK while it creates a new
+    // player frame. Allow a deliberate retry if it never appears.
+    if (performance.now() - lastLandingPress < 1500) return true;
     landingPressed = true;
+    lastLandingPress = performance.now();
     button.click();
     return true;
   }
@@ -1501,24 +1680,214 @@
     schedulePromptScan();
   }
 
-  // Keep only the current TV title's position in memory. A new provider can
-  // take over at the same point if the episode and runtime match. Its own
-  // resume position or a viewer's seek always wins.
+  // The site adds a history card on opening a player. Keep verified progress
+  // alongside its device history without saving provider URLs or caption choices.
   let lastPosition = null;
-  if (TV && window === window.top && host === 'intomovies.vercel.app') {
-    window.__imResumeTime = key => lastPosition && lastPosition.key === key ? fmtTime(lastPosition.at) : '';
+  const progress = new Map();
+  const progressKey = 'im-playback-v1';
+  const titleId = key => key.split('/').slice(0,2).join('-');
+  function playbackKey(src) {
+    const path = new URL(src).pathname;
+    const regular = /\/(movie\/\d+|tv\/\d+\/\d+\/\d+)\/?$/.exec(path);
+    if (regular) return regular[1];
+    // HiAnime may use a MAL id while VidNest and AnimePahe use AniList.
+    // The catalogue watch id stays the same across these providers.
+    const anime = /\/(?:stream\/(?:mal|ani)|anime|animepahe)\/\d+\/(\d+)\/(?:sub|dub)\/?$/.exec(path);
+    const title = anime && /[?&]watch=anime-(\d+)(?:&|$)/.exec(location.search);
+    return title ? 'anime/' + title[1] + '/' + anime[1] : '';
   }
-  const positions = new WeakMap();
-  function reportPosition(v) {
-    if (!TV || window === window.top || v.seeking || v.readyState < 2 ||
+  function persistProgress() {
+    try {
+      if (progress.size) localStorage.setItem(progressKey, JSON.stringify([...progress]));
+      else localStorage.removeItem(progressKey);
+    } catch (e) {}
+  }
+  function saveProgress(key, item) {
+    const id = titleId(key);
+    progress.delete(id);
+    if (item) progress.set(id, item);
+    if (progress.size > 40) progress.delete(progress.keys().next().value);
+    persistProgress();
+  }
+  if (window === window.top && host === 'intomovies.vercel.app') {
+    try {
+      const history = JSON.parse(localStorage.getItem('intomovies-history') || '[]');
+      const keys = new Set(history.map(({media,season,episode}) =>
+        media.media_type === 'tv' ? 'tv/' + media.id + '/' + season + '/' + episode :
+          media.media_type === 'anime' ? 'anime/' + media.id + '/' + episode : 'movie/' + media.id));
+      for (const [id,item] of JSON.parse(localStorage.getItem(progressKey) || '[]')) {
+        if (keys.has(item.key) && titleId(item.key) === id &&
+            Number.isInteger(item.at) && Number.isInteger(item.duration)) progress.set(id,item);
+      }
+      persistProgress();
+    } catch (e) {}
+    window.__imResumeTime = key => {
+      const item = progress.get(titleId(key));
+      return item && item.key === key && item.at >= 10 ? fmtTime(item.at) : '';
+    };
+    window.__imPlaybackKey = playbackKey;
+    window.__imServerStatus = (src, started) => {
+      const key = playbackKey(src);
+      if (!key) return;
+      const item = progress.get(titleId(key));
+      const saved = item && item.key === key ? item : {key,at:0,duration:0};
+      saveProgress(key, {...saved, retry:!started});
+      if (window.__imRefreshHistory) window.__imRefreshHistory();
+    };
+    hideCss.textContent +=
+      'html.im-history footer,html.im-history .closing-note{display:none}' +
+      'html:not(.im-history) .catalog .section-heading .section-eyebrow{display:none}' +
+      '.watch-page .server-bar .segmented-thumb{background:#104c82;border:1px solid #66bafa;border-radius:9px}' +
+      '.watch-page .server-bar button[aria-checked="true"]{color:white;font-weight:700}' +
+      '.watch-page .server-bar button[aria-checked="false"]{color:#d2d8e1}' +
+      '.continue-card .card-pill.pill-accent{background:#075aa8;color:white;font-size:12px;box-shadow:0 2px 8px #0008}' +
+      '.tv-mode .continue-card .card-pill.pill-accent{font-size:clamp(16px,1vw,22px);padding:5px 11px;inset:12px 12px auto auto}' +
+      '.continue-card.im-retry .card-pill.pill-accent{background:#913d0b}' +
+      '.im-confirm-clear{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;padding:16px;margin-bottom:20px;' +
+      'border-radius:16px;background:#19191c;color:#fff;border:1px solid #48484e}' +
+      '.im-confirm-clear strong{flex:1 0 220px;font-size:1.1em}' +
+      '.im-confirm-clear button{border:0;border-radius:32px;min-height:46px;padding:10px 20px;' +
+      'background:#39393d;color:white;font:inherit;font-weight:650;cursor:pointer}' +
+      '.im-confirm-clear button:last-child{background:#ffaaa5;color:#340403}' +
+      '.im-confirm-clear button:focus-visible,.tv-mode .im-confirm-clear button:focus{outline:3px solid white;outline-offset:3px}' +
+      '@media(max-width:600px){.im-confirm-clear button{flex:1}}';
+    let confirming, approved;
+    function cancelClear(focus) {
+      if (!confirming) return false;
+      const {panel, heading, button} = confirming;
+      confirming = null;
+      panel.remove();
+      heading.style.removeProperty('display');
+      if (focus) button.focus();
+      return true;
+    }
+    window.__imCancelClear = () => cancelClear(true);
+    function confirmClear(button) {
+      const heading = button.closest('.section-heading');
+      if (!heading || confirming) return;
+      const panel = document.createElement('div');
+      panel.className = 'im-confirm-clear';
+      panel.setAttribute('role','group');
+      panel.setAttribute('aria-labelledby','im-clear-question');
+      panel.innerHTML = '<strong id="im-clear-question">Clear history and resume times on this device?</strong>' +
+        '<button type="button">Cancel</button><button type="button">Clear all</button>';
+      confirming = {panel,heading,button};
+      heading.after(panel);
+      heading.style.display = 'none';
+      const [cancel, clear] = panel.querySelectorAll('button');
+      cancel.onclick = () => cancelClear(true);
+      clear.onclick = () => {
+        cancelClear(false);
+        if (!button.isConnected) return;
+        approved = button;
+        try { button.click(); } finally { approved = null; }
+        document.querySelector('.nav-pills [aria-current="page"]')?.focus();
+      };
+      panel.addEventListener('focusout', e => {
+        if (e.relatedTarget && !panel.contains(e.relatedTarget)) cancelClear(false);
+      });
+      cancel.focus();
+    }
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && cancelClear(true)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+    window.addEventListener('click', e => {
+      if (confirming && !confirming.panel.contains(e.target)) cancelClear(false);
+      const button = e.target.closest?.('.clear-history-button,.continue-card .remove-button');
+      if (!button) return;
+      if (button.matches('.clear-history-button') && approved !== button) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        confirmClear(button);
+        return;
+      }
+      const poster = button.closest('.continue-card')?.querySelector('.poster-button');
+      const id = poster?.getAttribute('data-focus-key')?.replace(/^(continue|hist)-/,'');
+      setTimeout(() => {
+        if (button.isConnected) return;
+        if (id) progress.delete(id);
+        else progress.clear();
+        if (!id || (lastPosition && titleId(lastPosition.key) === id)) lastPosition = null;
+        persistProgress();
+      }, 200);
+    }, true);
+    const sectionTitles = new Map([
+      ['Watch History.', 'Watch history'], ['Your next-watch list.', 'My List'],
+      ['One more episode.', 'TV shows'], ['Your next anime obsession.', 'Anime'],
+      ['Make it a movie night.', 'Movies'], ['Explore all titles.', 'Browse all']
+    ]);
+    window.__imHistoryCards = () => {
+      const section = document.querySelector('.catalog .section-heading h2');
+      const title = section && sectionTitles.get(section.textContent);
+      if (title) section.textContent = title;
+      const eyebrow = document.querySelector('.section-heading .section-eyebrow');
+      if (eyebrow && eyebrow.textContent === 'Saved locally in this browser') eyebrow.textContent = 'On this device';
+      const here = document.querySelector('.nav-pills [aria-current="page"]')?.textContent.trim() === 'History';
+      document.documentElement.classList.toggle('im-history', here);
+      const empty = here && document.querySelector('.empty-state p');
+      if (empty && empty.textContent.includes('saved locally in this browser')) {
+        empty.textContent = 'Movies and episodes you open will appear here on this device.';
+      }
+      if (confirming && (!here || !confirming.button.isConnected)) cancelClear(false);
+      for (const poster of document.querySelectorAll('.continue-card .poster-button[data-focus-key]')) {
+        const card = poster.closest('.movie-card');
+        const id = poster.getAttribute('data-focus-key').replace(/^(continue|hist)-/, '');
+        const item = progress.get(id);
+        const resume = item && item.at >= 10 && item.duration > item.at;
+        card.classList.toggle('im-retry', !!item?.retry);
+        const bar = card.querySelector('.resume-progress');
+        if (bar) {
+          bar.style.display = resume && !item.retry ? 'block' : 'none';
+          if (resume && bar.firstElementChild) bar.firstElementChild.style.width = (100 * item.at / item.duration) + '%';
+        }
+        const pill = card.querySelector('.card-pill');
+        if (!pill) continue;
+        if (!pill._imOriginal) pill._imOriginal = pill.textContent;
+        const parts = item?.key.split('/');
+        const episode = parts?.[0] === 'tv' ? 'S' + parts[2] + ' E' + parts[3] + ' · ' :
+          parts?.[0] === 'anime' ? 'E' + parts[2] + ' · ' : '';
+        const label = item?.retry ? episode + 'Try again' : resume ? (episode || 'Resume ') + fmtTime(item.at) :
+          pill._imOriginal === 'Continue' ? 'Open' : pill._imOriginal;
+        if (pill.textContent !== label) pill.textContent = label;
+        const original = poster._imTitle || (poster._imTitle = poster.getAttribute('aria-label'));
+        const name = original + (item?.retry || resume ? ', ' + (resume && episode && !item.retry ? 'Resume ' : '') + label : '');
+        if (original && poster.getAttribute('aria-label') !== name) poster.setAttribute('aria-label',name);
+        poster._imHistory = resume || item?.retry ? label : '';
+      }
+    };
+  }
+  const positions = new WeakMap(), chosenCaptions = new WeakMap();
+  function rememberCaptions(v, track) {
+    chosenCaptions.set(v, track ? languageCode(track.language) || track.label : 'off');
+    reportPosition(v, true);
+  }
+  function restoreCaptions(v, src, caption, deadline) {
+    if (v.currentSrc !== src || chosenCaptions.has(v) || osdState.ccOpen || playbackTarget() !== v) return;
+    const tracks = getTracks(v);
+    const idx = caption === 'off' ? 0 : tracks.findIndex(t =>
+      languageCode(t.language) === caption || t.label === caption) + 1;
+    if (tracks.length && (idx || caption === 'off')) {
+      chosenCaptions.set(v, caption);
+      applyTrackChoice(v, tracks, idx, usesCustomCaptions(v, tracks));
+    } else if (performance.now() < deadline) {
+      setTimeout(() => restoreCaptions(v, src, caption, deadline), 250);
+    }
+  }
+  function reportPosition(v, force = false) {
+    if (window === window.top || v.seeking || v.readyState < 2 ||
         !Number.isFinite(v.duration) || v.duration < 120 || !Number.isFinite(v.currentTime)) return;
     const at = Math.floor(v.currentTime);
     const prev = positions.get(v);
-    if (prev && prev.src === v.currentSrc && Math.abs(prev.at - at) < 2) return;
+    if (!force && prev && prev.src === v.currentSrc && Math.abs(prev.at - at) < 2) return;
     if (playbackTarget() !== v) return;
     const item = {src:v.currentSrc, at};
     positions.set(v, item);
     const data = {imPosition:at, lengthSeconds:Math.round(v.duration)};
+    if (TV && v.paused) data.paused = true;
+    if (chosenCaptions.has(v)) data.caption = chosenCaptions.get(v);
     if (at > 4 || (prev && prev.src === item.src)) {
       window.parent.postMessage(data, '*');
       return;
@@ -1529,10 +1898,13 @@
     channel.port1.onmessage = event => {
       clearTimeout(expiry);
       close();
-      const resume = event.data;
-      if (!Number.isInteger(resume) || resume < 10 || resume >= v.duration - 10 ||
-          v.currentSrc !== item.src || v.currentTime > 4 || v.seeking || playbackTarget() !== v) return;
-      try { v.currentTime = resume; } catch (e) {}
+      const state = event.data;
+      const resume = Number.isInteger(state) ? state : state && state.at;
+      if (!Number.isInteger(resume) || resume >= v.duration - 10 || v.currentSrc !== item.src ||
+          v.currentTime > 4 || v.seeking || playbackTarget() !== v) return;
+      if (state.caption) restoreCaptions(v, item.src, state.caption, performance.now() + 6000);
+      if (resume >= 10) try { v.currentTime = resume; } catch (e) {}
+      if (state.paused === true) v.pause();
     };
     window.parent.postMessage(data, '*', [channel.port2]);
   }
@@ -1543,25 +1915,29 @@
     const frame = playbackTarget();
     if (!frame || frame.tagName !== 'IFRAME' || frame.contentWindow !== event.source ||
         !Number.isInteger(duration) || duration < 120 || at < 0 || at > duration) return;
+    const caption = typeof event.data.caption === 'string' ? event.data.caption.slice(0,64) : '';
+    const paused = event.data.paused === true;
     if (window !== window.top) {
-      window.parent.postMessage({imPosition:at, lengthSeconds:duration}, '*', port ? [port] : []);
+      window.parent.postMessage({imPosition:at, lengthSeconds:duration, caption, paused}, '*', port ? [port] : []);
       return;
     }
-    if (host !== 'intomovies.vercel.app' || !frame.closest('.watch-page .player')) return;
-    const path = new URL(frame.src).pathname;
-    const match = path.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)\/?$/);
-    if (!match) return;
-    const key = match[1];
+    if (host !== 'intomovies.vercel.app' || !frame.src || !frame.closest('.watch-page .player')) return;
+    const key = playbackKey(frame.src);
+    if (!key) return;
     if (port) {
-      const same = lastPosition && lastPosition.key === key && Math.abs(duration - lastPosition.duration) <= 5;
-      port.postMessage(same ? lastPosition.at : 0);
+      const saved = lastPosition?.key === key ? lastPosition : progress.get(titleId(key));
+      const same = saved && saved.key === key && Math.abs(duration - saved.duration) <= 5;
+      const transfer = same && saved.server !== frame.src && (saved.caption || saved.paused);
+      port.postMessage(transfer ? {at:saved.at, caption:saved.caption, paused:saved.paused} : same ? saved.at : 0);
       port.close();
     } else {
-      lastPosition = at >= 10 && at < duration - 10 ? {key, at, duration} : null;
+      lastPosition = at < duration - 10 && (at >= 10 || caption || paused)
+        ? {key, at, duration, server:frame.src, caption, paused} : null;
+      saveProgress(key, lastPosition ? {key,at,duration} : null);
     }
   }
 
-  if (TV && host !== 'intomovies.vercel.app') {
+  if (host !== 'intomovies.vercel.app') {
     document.addEventListener('timeupdate', onPromptTimeUpdate, true);
     document.addEventListener('seeked', onPromptSeeked, true);
   }
@@ -1599,18 +1975,29 @@
       osdCcPanel.style.display = 'none';
       return null;
     }
-    const opts = cinePicker ? cinePicker.rows.map(row => row.label) :
+    const picker = vidPicker || cinePicker;
+    const heading = vidPicker ? vidPicker.heading : 'Subtitles';
+    const hint = !vidPicker ? 'OK to select · Back to cancel' : vidPicker.languages ?
+      'OK Switch language  ·  ← Versions' : 'OK Select  ·  → Languages  ·  Back Cancel';
+    if (osdCcHeading.textContent !== heading) osdCcHeading.textContent = heading;
+    if (osdCcHint.textContent !== hint) osdCcHint.textContent = hint;
+    const opts = picker ? picker.rows.map(row => row.label) :
       ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
-    if (cinePicker) activeCc = cinePicker.active;
+    if (picker) activeCc = picker.active;
     if (!opts.length) opts.push('Loading subtitles…');
     const key = activeCc + '|' + opts.join('\0');
     if (key !== lastCcRenderKey) {
       lastCcRenderKey = key;
       focusedCcRow = null;
       osdCcList.textContent = '';
+      // Some providers expose several tracks with exactly the same label.
+      const counts = new Map(), seen = new Map();
+      for (const name of opts) counts.set(name, (counts.get(name) || 0) + 1);
       opts.forEach((name, idx) => {
         const row = document.createElement('div');
-        row.textContent = (idx === activeCc ? '✓  ' : '') + name;
+        seen.set(name, (seen.get(name) || 0) + 1);
+        const suffix = counts.get(name) > 1 ? ' · ' + seen.get(name) + ' of ' + counts.get(name) : '';
+        row.textContent = (idx === activeCc ? '✓  ' : '') + name + suffix;
         row.style.cssText =
           'pointer-events:auto;padding:1.1vh 1.4vw;border-radius:0.9vh;font:600 clamp(14px,2.4vh,26px) system-ui,sans-serif;' +
           'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere';
@@ -1618,7 +2005,7 @@
           event.stopPropagation();
           if (!osdState.ccOpen || !osdVideo || activeVideo() !== osdVideo || osdCcList.children[idx] !== row) return;
           osdState.ccIndex = idx;
-          if (!cinePicker) focusedCcTrack = trackFocus(tracks[idx - 1]);
+          if (!cinePicker && !vidPicker) focusedCcTrack = trackFocus(tracks[idx - 1]);
           handleTvKey('ok', true);
         });
         osdCcList.appendChild(row);
@@ -1642,6 +2029,7 @@
   function renderOsd(v, fromTick) {
     if (!TV) return;
     osdVideo = osdState.visible ? v : null;
+    if (!osdState.ccOpen || !osdState.visible || vidPicker && vidPicker.v !== v) vidPicker = null;
     if (cinePicker && (!osdState.visible || cinePicker.v !== v ||
         (fromTick && !cinePicker.busy && !refreshCineRows(cinePicker)))) closeCinePicker();
     ensureOsd();
@@ -1684,32 +2072,36 @@
 
     const tracks = getTracks(v);
     const custom = usesCustomCaptions(v, tracks);
-    if (!cinePicker) refreshTrackFocus(tracks, custom);
+    if (vidPicker && !tracks.panel) { vidPicker = null; osdState.ccOpen = false; }
+    if (vidPicker) refreshVidPicker(tracks);
+    else if (!cinePicker) refreshTrackFocus(tracks, custom);
     const activeCc = activeTrackIndex(tracks, custom);
     const canChooseCc = tracks.length > 0 || !!cineTrigger(v);
     const ccLabel = activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
-      : (canChooseCc ? 'CC: Off' : 'CC unavailable');
+      : canChooseCc ? 'CC: ' + (waveCaptions.get(v) || 'Off') : osdServer ? 'CC: No tracks' : 'CC unavailable';
     const rate = v.playbackRate || 1;
-    const texts = ['↺ 15s', v.paused ? '▶ Play' : '⏸ Pause', '15s ↻', ccLabel, rate + '×', '⛶ Exit'];
+    const texts = ['15s', v.paused ? 'Play' : 'Pause', '15s', ccLabel, rate + '×', 'Exit'];
     const guide = osdState.ccOpen ? '' : onScrub ? '← → Seek 15 seconds  ·  ↓ Controls' :
       osdState.index === 0 ? 'OK Rewind 15 seconds  ·  ↑ Timeline' :
       osdState.index === 2 ? 'OK Forward 15 seconds  ·  ↑ Timeline' :
       osdState.index === 1 ? '← → Choose  ·  OK Select  ·  ↑ Timeline' :
+      osdState.index === 3 && !canChooseCc && osdServer ? 'No selectable subtitles here  ·  OK Choose another server' :
       'OK Select  ·  Back Close controls';
     if (osdGuide.textContent !== guide) osdGuide.textContent = guide;
 
     for (let i = 0; i < osdBtns.length; i++) {
       const sel = osdState.row === 'buttons' && !osdState.ccOpen && osdState.index === i;
       const b = osdBtns[i];
-      if (b.textContent !== texts[i]) b.textContent = texts[i];
+      labelTransport(b,i,texts[i],v.paused);
+      b.style.boxShadow = sel ? '0 0 0 .35vh #2997ff' : 'none';
       b.style.background = sel ? '#ffffff' : 'rgba(255,255,255,0.14)';
       b.style.color = sel ? '#111111' : '#ffffff';
       b.style.borderColor = sel ? '#ffffff' : 'rgba(255,255,255,0.18)';
       b.style.transform = sel ? 'scale(1.06)' : 'scale(1)';
       if (i === 3) {
         b.style.opacity = canChooseCc || sel ? '1' : '0.65';
-        b.style.pointerEvents = canChooseCc ? 'auto' : 'none';
+        b.style.pointerEvents = canChooseCc || osdServer ? 'auto' : 'none';
       }
     }
 
@@ -1726,7 +2118,7 @@
       clearTimeout(osdHideTimer);
       osdHideTimer = null;
     }
-    if (v.paused || osdState.ccOpen) {
+    if (v.paused) {
       clearTimeout(osdHideTimer);
       osdHideTimer = null;
     } else if (!osdHideTimer) {
@@ -1734,7 +2126,7 @@
         osdHideTimer = null;
         osdState = Object.assign({}, osdState, { visible: false, ccOpen: false });
         renderOsd(null);
-      }, OSD_HIDE_MS);
+      }, osdState.ccOpen ? 20000 : OSD_HIDE_MS);
     }
     if (!osdTickTimer) {
       osdTickTimer = setInterval(() => {
@@ -1793,7 +2185,7 @@
       renderOsd(null);
     }
     // Validate child windows against the same snapshot used for video selection and relay.
-    syncPlaying(active);
+    syncPlaying(active, media);
     const fs = fullscreenTarget();
     const v = active && active.tagName === 'VIDEO' ? active : null;
     if (!active && (fs || outer || inFullscreen) &&
@@ -1809,6 +2201,7 @@
     }
     if (v && ((fs && containsDeep(fs, v)) || (outer && !fs))) {
       if (key === 'down' && osdServer && onButtons()) {
+        reportPosition(v, true);
         osdState.visible = false;
         renderOsd(null);
         requestServers();
@@ -1829,6 +2222,21 @@
       }
       const tracks = getTracks(v);
       const custom = usesCustomCaptions(v, tracks);
+      // Keep CC at the same remote position even while a server is
+      // missing tracks. OK should never accidentally change speed.
+      if (key === 'ok' && onButtons() && osdState.index === 3 && !tracks.length && osdServer) {
+        reportPosition(v, true);
+        osdState.visible = false;
+        renderOsd(null);
+        requestServers();
+        return;
+      }
+      if (vidPicker && !key.startsWith('media_')) {
+        if (tracks.panel) vidPickerKey(key, tracks);
+        else osdState.ccOpen = false;
+        renderOsd(v);
+        return;
+      }
       const lostTrack = refreshTrackFocus(tracks, custom);
       // Never apply OK to a replacement row before the viewer has seen it.
       if (lostTrack && key === 'ok') {
@@ -1837,7 +2245,7 @@
       }
       const promptBtn = key === 'ok' && !osdState.visible ? findPromptButton() : null;
       const prevCcOpen = osdState.ccOpen;
-      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn, !tracks.length && !!cineTrigger(v));
+      const step = tvOsdStep(osdState, key, tracks.length, !!promptBtn, !tracks.length && !!(osdServer || cineTrigger(v)));
       if (step.action === 'activate_prompt' && promptBtn) {
         promptBtn.click();
         promptBtn.classList.remove('im-skip-hl');
@@ -1852,6 +2260,10 @@
       }
       if (!prevCcOpen && osdState.ccOpen) {
         osdState = Object.assign({}, osdState, { ccIndex: activeTrackIndex(tracks, custom) });
+        if (tracks.panel && tracks.panel.querySelectorAll) {
+          vidPicker = {v, rows:[], languages:!tracks.some(t => t.option.selected),
+            deadline:performance.now() + 6000};
+        }
       }
       focusedCcTrack = osdState.ccOpen ? trackFocus(tracks[osdState.ccIndex - 1]) : null;
       if (step.action === 'toggle') {
@@ -1865,6 +2277,7 @@
         v.currentTime = Math.min(dur, Math.max(0, v.currentTime + (step.action === 'fwd15' ? SEEK : -SEEK)));
       } else if (step.action === 'cc_pick') {
         applyTrackChoice(v, tracks, osdState.ccIndex, custom);
+        rememberCaptions(v, tracks[osdState.ccIndex - 1]);
       } else if (step.action === 'speed') {
         const idx = SPEEDS.indexOf(v.playbackRate);
         setTvSpeed(v, SPEEDS[(idx + 1) % SPEEDS.length]);
@@ -1971,6 +2384,7 @@
     for (let i = 0; i < frames.length; i++) {
       try { frames[i].contentWindow.postMessage({ imFs: inFullscreen }, '*'); } catch (e) {}
     }
+    if (inFullscreen) silenceOtherPlayers();
     if (!TV && window.__imLockSync) {
       window.__imLockSync(inFullscreen ? () => largestPlayerMedia(queryAllDeep('video, iframe'), true) : null);
     }
@@ -1981,7 +2395,7 @@
     const media = queryAllDeep('video, iframe');
     // Leaving the app must silence even hidden or previously active players.
     if (cmd === 'pause') {
-      for (const el of media) {
+      for (const el of media.concat(queryAllDeep('audio'))) {
         try {
           if (el.tagName === 'IFRAME') el.contentWindow.postMessage({ imMedia: cmd }, '*');
           else if (!el.paused) el.pause();
@@ -2240,10 +2654,25 @@
     return largestPlayerMedia(candidates, true, !TV && !inFullscreen);
   }
 
-  function syncPlaying(active = playbackTarget()) {
+  // An embed can retain an old video or an entire sibling server under
+  // the new picture. Pause that branch, including late starts, without
+  // seeking or resuming the foreground player.
+  function silenceOtherPlayers(media = queryAllDeep('video, iframe'), active = playbackTarget(media)) {
+    if (!active || media.length < 2 || (!inFullscreen && window === window.top &&
+        !active.closest('.watch-page .player'))) return;
+    for (const item of media) {
+      if (item === active || !activePlaying(item)) continue;
+      if (item.tagName === 'IFRAME') {
+        item.contentWindow.postMessage({imMedia:'pause'}, '*');
+      } else item.pause();
+    }
+  }
+  function syncPlaying(active, media = queryAllDeep('video, iframe')) {
+    if (active === undefined) active = playbackTarget(media);
     if (pipMode === 'inline') schedulePipCheck();
     // Switching a retained server need not produce another controls event.
     if (TV) syncChildOsd(active);
+    if (active) silenceOtherPlayers(media, active);
     const playing = activePlaying(active);
     if (!TV) refreshInlinePip(active);
     if (playing !== isPlaying) notifyPlaying(playing);
@@ -2266,13 +2695,14 @@
   function onMediaPlayEvent(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
     if (!TV && e.type === 'playing') startedStreams.add(e.target);
-    const active = playbackTarget();
-    syncPlaying(active);
+    const media = queryAllDeep('video, iframe');
+    const active = playbackTarget(media);
+    syncPlaying(active, media);
     if (e.type === 'playing' && active === e.target) {
       reportStarted(active);
       preferOriginal(active, true);
+      reportPosition(active);
     }
-    if (TV && e.type === 'playing' && active === e.target) reportPosition(active);
   }
   function onMediaPauseEvent(e) {
     if (stall && stall.video === e.target) clearStall();
@@ -2537,7 +2967,7 @@
       if (frame && frame.tagName === 'IFRAME' && frame.contentWindow === e.source) requestServers();
       return;
     }
-    if (TV && Number.isInteger(e.data.imPosition)) {
+    if (Number.isInteger(e.data.imPosition)) {
       receivePosition(e);
       return;
     }
@@ -2583,7 +3013,10 @@
           reportStarted(active);
         }
       }
-      if (e.data.imFsQuery === true) {
+      // VidSrc can replace the landing document after the last load query.
+      // Synchronize its new frame when the first picture arrives as well.
+      if (e.data.imFsQuery === true || (TV && inFullscreen && e.data.imStarted === true &&
+          active && active.contentWindow === e.source)) {
         if (pipMode !== 'off') {
           const frame = childFrame(e.source, media, false);
           if (frame) relayPip(frame);
@@ -2597,7 +3030,7 @@
         syncChildOsd(active);
       }
       if (typeof e.data.imPlaying === 'boolean') {
-        syncPlaying(active);
+        syncPlaying(active, media);
         if (!isPlaying) checkPromptSoon();
       }
       if (e.data.imExitFs === true && active && active.contentWindow === e.source) {
@@ -2614,8 +3047,71 @@
       '.search-box.im-has-voice{gap:4px;padding:6px 4px 6px 8px}' +
       '.search-box.im-has-voice input{flex:1;min-width:0}' +
       '.search-box.im-has-voice button{flex-shrink:0}' +
-      '.search-box.im-has-voice button[aria-label="Clear search"]{width:28px;height:28px}' +
+      '.search-box button[aria-label="Clear search"]{width:44px;height:44px;margin:-10px -8px;flex:none;' +
+      'color:white;background:transparent}.search-box input{min-width:0}' +
+      '.search-box.im-has-voice button[aria-label="Clear search"]{margin-right:0}' +
+      '.nav-pills button{min-height:44px}.movie-card .save-button{width:44px;height:44px;background:#101116d9}' +
+      'html .site-header{background:#08090de6}html .nav-pills button:not(.active),.site-header .brand-light{color:#d2d4dc}' +
+      '.watch-page .server-bar{background:#10151e}.watch-page .server-bar .segmented{background:#ffffff0f}' +
+      '.watch-page .server-bar .server-label{flex:1;justify-content:space-between}' +
+      '.watch-page .server-bar .server-pulse{display:none}.watch-page .server-bar .server-hint{flex-basis:auto}' +
+      '.watch-page .server-bar .segmented button{min-height:44px}' +
+      '.watch-page .episode-controls{background:#10151e;border-color:#accfff29}' +
+      '.watch-page .episode-controls label{color:#bfdeff}' +
+      '.watch-page .back-button{background:#0c1019c9;border:1px solid #ffffff38}' +
+      '.site-header .search-box input::placeholder{color:#c4c5ce}.site-header .nav-pills .nav-thumb{background:#41434b}' +
+      '.continue-shelf:has(.continue-empty){display:none}.hero-content{text-shadow:0 1px 6px #000}' +
+      '.watch-page .im-phone-title{text-shadow:0 1px 5px #000}' +
+      'html .hero .hero-content>p{color:#e1e5ee}html .hero .hero-meta{color:#d1d9e4}' +
+      '.watch-page .im-phone-title{display:none}.movie-card.im-retry .resume-progress{display:none}' +
+      '@media(max-width:760px),(orientation:landscape) and (max-height:500px){.watch-page .im-phone-title{display:inline-block;vertical-align:middle;' +
+      'width:calc(100% - 92px);margin:0 0 18px 14px;font:700 18px/1.25 system-ui;overflow-wrap:anywhere}' +
+      '.watch-page .back-button{vertical-align:middle}.im-phone-title small{display:block;color:#bfdeff;font-size:14px;margin-top:4px}' +
+      '.watch-page:has(.im-phone-title) .detail-main>h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}' +
+      '.watch-page .server-hint{color:#c2c3cd}}' +
+      '@media(orientation:landscape) and (max-height:500px){' +
+      'html .site-header{position:relative;padding-block:6px;row-gap:6px;background:#090a0e}' +
+      'html .hero{min-height:calc(100svh - 68px);padding-top:0;margin-top:0}' +
+      'html .hero-content{padding-block:14px 56px}html .hero-bottom{bottom:24px}' +
+      'html .hero h1{font-size:clamp(28px,9vh,40px);margin:7px 0 10px}' +
+      'html .hero-content>p{margin:8px 0 14px;-webkit-line-clamp:2;font-size:14px}' +
+      'body:has(.watch-page) .site-header{display:none}' +
+      'html .watch-page{padding-top:8px}.watch-page .back-button,.watch-page .im-phone-title{margin-bottom:8px}' +
+      '.watch-page .im-phone-title>span,.watch-page .im-phone-title small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
+      '.watch-page .player-shell .detail-art{max-height:calc(100svh - 68px);background-position:center}' +
+      '.watch-page .server-bar{padding:6px 12px;gap:14px;flex-wrap:nowrap}' +
+      '.watch-page .server-bar .server-label{flex:none}.watch-page .server-bar .server-hint{display:none}' +
+      '.watch-page .server-controls{flex:1;flex-wrap:nowrap}' +
+      '.watch-page .server-controls .segmented{grid-template-columns:repeat(var(--count),minmax(0,1fr))}' +
+      '.watch-page .server-controls button{min-height:44px;padding:6px 2px}' +
+      '}' +
+      '@media(orientation:landscape) and (max-height:500px) and (max-width:610px){' +
+      '.watch-page .server-bar .server-label{display:none}.watch-page .server-controls button{font-size:12px}' +
+      '}' +
+      '@media(orientation:landscape) and (max-height:500px) and (min-width:680px){' +
+      'html .site-header{grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding-inline:12px}' +
+      '.site-header .brand{font-size:16px}.site-header .brand-icon,.site-header .nav-pills svg{display:none}' +
+      '.site-header .nav-pills{order:0;grid-column:2;grid-row:1}.site-header .nav-pills button{font-size:12px;padding:6px 2px}' +
+      '.site-header .header-tools{grid-column:3}.site-header .search-box{width:136px}' +
+      '.site-header:has(.search-box:focus-within) .nav-pills{display:none}' +
+      '.site-header:has(.search-box:focus-within) .header-tools{grid-column:2/-1}' +
+      '.site-header:has(.search-box:focus-within) .search-box{width:min(480px,80%)}' +
+      '}' +
+      '@media(max-width:460px){' +
+      '.site-header .nav-pills{display:flex;overflow-x:auto;scrollbar-width:none;margin-inline:-8px;padding:3px;gap:2px}' +
+      '.site-header .nav-pills::-webkit-scrollbar,.site-header .nav-thumb{display:none}' +
+      '.site-header .nav-pills button{flex:1 0 auto;font-size:clamp(12px,3.33vw,14px);padding:6px;border-radius:32px}' +
+      '.site-header .nav-pills button.active{background:#41434b;color:white}' +
+      '}' +
+      '@media(max-width:350px){' +
+      'html .hero-actions{gap:8px}.hero-actions button:not(:last-child){padding-inline:8px;gap:6px;white-space:nowrap}' +
+      'html .shelf-head{gap:6px}.shelf-head h2{font-size:16px;gap:5px}' +
+      'html .shelf-head .shelf-link{font-size:12px;padding-inline:2px;min-height:44px;white-space:nowrap}' +
+      '.site-header .nav-pills button{padding-inline:4px;font-size:11.5px}' +
+      '}' +
       '@media(max-width:540px){' +
+      '.section-heading .clear-history-button{white-space:nowrap;font-size:13px;min-height:44px;padding:8px 12px;gap:5px}' +
+      '.section-heading:has(.clear-history-button){gap:8px}.section-heading:has(.clear-history-button) h2{font-size:22px}' +
       '.search-box.im-has-voice>svg{display:none}' +
       '.site-header:has(.search-box:focus-within) .brand{display:none}' +
       '.site-header:has(.search-box:focus-within) .header-tools{grid-column:1/-1;grid-row:1;width:100%}' +
@@ -2853,7 +3349,38 @@
       input.addEventListener('blur', onBlur);
     }
 
+    function phoneDetails() {
+      const hint = document.querySelector('.server-bar .server-hint');
+      if (hint?.textContent === 'Buffering or not playing? Switch servers.') hint.textContent = 'Switch if playback stalls';
+      if (hint?.textContent === 'Not playing? Try another server, or switch Sub/Dub.') hint.textContent = 'Try another server or audio';
+      const recent = document.querySelector('.continue-shelf h2');
+      if (recent) for (const node of recent.childNodes) {
+        if (node.nodeType === 3 && node.nodeValue.trim() === 'Continue Watching') node.nodeValue = 'Recently opened';
+      }
+      const heading = document.querySelector('.watch-page .detail-main h1');
+      const back = document.querySelector('.watch-page .back-button');
+      if (heading && back) {
+        let title = document.querySelector('.watch-page .im-phone-title');
+        if (!title) {
+          title = document.createElement('span');
+          title.className = 'im-phone-title';
+          title.setAttribute('aria-hidden','true');
+          title.append(document.createElement('span'), document.createElement('small'));
+          back.insertAdjacentElement('afterend',title);
+        }
+        const episode = Array.from(document.querySelectorAll('.episode-controls select'),
+          field => field.selectedOptions[0]?.textContent).filter(Boolean).join(' · ');
+        if (title.firstChild.textContent !== heading.textContent) title.firstChild.textContent = heading.textContent;
+        if (title.lastChild.textContent !== episode) title.lastChild.textContent = episode;
+      }
+      const tag = document.querySelector('.watch-page .history-tag');
+      if (tag) for (const node of tag.childNodes) {
+        if (node.nodeType === 3 && /Watched/.test(node.nodeValue)) node.nodeValue = node.nodeValue.replace('Watched','Opened');
+      }
+      window.__imHistoryCards();
+    }
     function ensurePhoneSearchUi() {
+      phoneDetails();
       const tools = document.querySelector('.header-tools');
       const searchBox = tools && tools.querySelector('.search-box');
       if (!tools || !searchBox) {
@@ -2871,7 +3398,7 @@
         btn.title = 'Voice search';
         btn.innerHTML = MIC_SVG;
         btn.style.cssText =
-          'width:40px;height:40px;margin-block:-6px;order:1;' +
+          'width:44px;height:44px;margin-block:-6px;order:1;' +
           'border-radius:999px;border:none;background:transparent;color:rgba(245,245,247,0.85);' +
           'display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;padding:0';
         // A cancelled retry produces no voice callback. Keep the current draft
@@ -2958,7 +3485,20 @@
       });
     };
     const bootPhoneSearch = () => {
+      window.__imRefreshHistory = schedulePhoneSearchUi;
       ensurePhoneSearchUi();
+      document.addEventListener('change', schedulePhoneSearchUi, true);
+      // A server tap below the landscape player can otherwise leave only
+      // a sliver of the new video visible. Keep automatic recovery hands-off.
+      document.addEventListener('click', event => {
+        if (!event.isTrusted || window.innerHeight > 500 || window.innerWidth <= window.innerHeight ||
+            !event.target.closest?.('.watch-page .server-bar button[role="radio"]')) return;
+        requestAnimationFrame(() => {
+          if (inFullscreen || document.fullscreenElement || document.webkitFullscreenElement) return;
+          const player = document.querySelector('.watch-page .player-shell .player');
+          if (player) player.scrollIntoView({block:'start',behavior:'instant'});
+        });
+      }, true);
       if (document.body) {
         new MutationObserver(schedulePhoneSearchUi).observe(document.body, { childList: true, subtree: true });
       }

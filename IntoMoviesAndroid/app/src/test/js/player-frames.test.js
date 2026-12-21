@@ -24,7 +24,7 @@ function el(tag, extra = {}) {
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports) {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports, search = '') {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -82,7 +82,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   }
   const observers = [], frames = [];
   vm.runInNewContext(src, {
-    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname},
+    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname,search},
     MutationObserver:class {
       constructor(fn) { this.fn = fn; }
       observe(root, opts) { if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn); }
@@ -145,7 +145,7 @@ test('embedded players reject outbound overlay clicks and keep local controls', 
 });
 
 test('only OK or Play can start the visible TV landing button before a video exists', () => {
-  const {window,document} = make(true,{});
+  const {window,document,advance} = make(true,{});
   let taps = 0;
   const play = el('button', {click(){taps++;}});
   document.querySelector = s => s.includes('#bigPlay') ? play : null;
@@ -154,6 +154,9 @@ test('only OK or Play can start the visible TV landing button before a video exi
   window.__imTvKey('left',true);
   assert.equal(taps,0);
   window.__imTvKey('ok',true);
+  window.__imMedia('toggle',true);
+  assert.equal(taps,1, 'a second press during startup cannot create another player');
+  advance(1600);
   window.__imMedia('toggle',true);
   assert.equal(taps,2);
   document.elementFromPoint = () => el('div');
@@ -993,14 +996,14 @@ test('pointer taps operate TV controls and cannot act on a replacement video', (
   m.window.__imFs(true);
   m.window.__imTvKey('up');
   function find(node, text) {
-    return node.textContent === text ? node : node.children.map(child => find(child,text)).find(Boolean);
+    return node.title === text ? node : node.children.map(child => find(child,text)).find(Boolean);
   }
   const tap = button => button.emit('click', {stopPropagation(){}});
-  const play = find(box,'▶ Play');
+  const play = find(box,'Play');
   assert.ok(play);
   tap(play);
   assert.equal(v.paused,false);
-  tap(find(box,'15s ↻'));
+  tap(find(box,'Forward 15 seconds'));
   assert.equal(v.currentTime,75);
   const replacement = m.video();
   box.appendChild(replacement);
@@ -1415,7 +1418,37 @@ test('TV carries position only through the visible server and matching title, ep
   assert.equal(report(0,1800),0);
 });
 
-test('TV VidSrc uses its own languages and Off even with no browser tracks', () => {
+test('anime progress matches the catalogue and episode across different provider ids', () => {
+  const m = make(true,null,false,'intomovies.vercel.app',null,'?watch=anime-207191');
+  const key = m.window.__imPlaybackKey;
+  assert.equal(key('https://megaplay.buzz/stream/mal/63409/1/sub'),'anime/207191/1');
+  assert.equal(key('https://vidnest.fun/anime/207191/1/sub'),'anime/207191/1');
+  assert.equal(key('https://vidnest.fun/animepahe/207191/2/dub'),'anime/207191/2');
+});
+
+for (const tv of [true,false]) test((tv?'TV':'Phone')+' pauses competing media and late starts from a covered server', () => {
+  const m = make(tv), root = el('section');
+  const background = root.appendChild(m.video()), visible = root.appendChild(m.video());
+  const messages = [];
+  const other = root.appendChild(el('iframe',{contentWindow:{postMessage:data=>messages.push(data.imMedia)}}));
+  m.nodes.push(other,background,visible);
+  m.document.fullscreenElement = root;
+  m.document.elementsFromPoint = () => [visible,background,other,root];
+  visible.paused = background.paused = false;
+  m.window.__imFs(true);
+  assert.equal(background.paused,true);
+  background.paused = false;
+  m.document.emit('playing',{target:background});
+  assert.equal(background.paused,true);
+  m.window.emit('message',{source:other.contentWindow,data:{imPlaying:true}});
+  assert.equal(messages.at(-1),'pause');
+  assert.equal(visible.paused,false);
+  assert.equal(visible.currentTime,60);
+  m.window.__imMedia('pause');
+  assert.equal(visible.paused,true);
+});
+
+function vidSrcFixture() {
   const m = make(), root = el('div'), v = root.appendChild(m.video());
   m.nodes.push(v);
   m.document.fullscreenElement = root;
@@ -1436,12 +1469,108 @@ test('TV VidSrc uses its own languages and Off even with no browser tracks', () 
   m.window.__imFs(true);
   const press = (...keys) => keys.forEach(k=>m.window.__imTvKey(k));
   const open = () => press('up','right','right','ok');
+  return {m, v, changes, panel, cc, select, press, open};
+}
+
+test('an idle subtitle menu gets out of the way without changing the playing file', () => {
+  const {m,v,open,changes} = vidSrcFixture();
+  v.paused = false;
+  open();
+  assert.equal(m.document.documentElement.classList.contains('im-osd-open'),true);
+  m.advance(20100);
+  assert.equal(m.document.documentElement.classList.contains('im-osd-open'),false);
+  assert.deepEqual(changes,[]);
+});
+
+test('TV VidSrc uses its own languages and Off even with no browser tracks', () => {
+  const {changes,press,open} = vidSrcFixture();
   open(); press('down','back','back');
   assert.deepEqual(changes,[]);
   open(); press('up','ok');
   open(); press('down','ok');
   open(); press('down','ok');
   assert.deepEqual(changes,['off','eng','spa']);
+});
+
+test('VidSrc shows every file per language and never applies stale search results', () => {
+  const {m,changes,panel,cc,select,press,open} = vidSrcFixture();
+  const files = lang => [1,2,3].map(n => {
+    const row = el('div',{textContent:'Title.S01E06.'+lang+'.HDTV.srt', click() {
+      changes.push(lang+n);
+      rows.forEach(r=>r.classList.toggle('active',r===row));
+      cc.classList.add('active');
+    }});
+    if (n===1) row.classList.add('active');
+    return row;
+  });
+  let rows = files('eng');
+  panel.querySelectorAll = () => rows;
+  const visible = () => m.document.documentElement.classList.contains('im-osd-open');
+  open(); press('down','ok');
+  assert.deepEqual(changes,['eng2']);
+  assert.equal(visible(),false);
+  open(); press('right','down','ok');
+  assert.equal(select.value,'spa');
+  assert.equal(visible(),true);
+  press('down','ok');
+  assert.deepEqual(changes,['eng2','spa']);
+  press('back');
+  rows = files('spa');
+  rows[0].classList.remove('active');
+  m.advance(550);
+  // A slow default download must finish before an alternate can be chosen.
+  press('down','ok');
+  assert.deepEqual(changes,['eng2','spa']);
+  press('back');
+  rows[0].classList.add('active');
+  m.advance(550);
+  press('down','down','ok');
+  assert.deepEqual(changes,['eng2','spa','spa3']);
+  assert.equal(visible(),false);
+  // A redraw with no provider check mark must retain focus on file 3.
+  rows = files('spa');
+  rows[0].classList.remove('active');
+  open(); press('ok');
+  assert.deepEqual(changes,['eng2','spa','spa3','spa3']);
+  open(); press('up','up','up','ok');
+  assert.equal(changes.at(-1),'off');
+  assert.equal(visible(),false);
+});
+
+test('a TV server switch can carry a paused caption choice, scoped to one episode and matching runtime', () => {
+  const m = make(true,null,false,'intomovies.vercel.app');
+  const source = {}, frame = el('iframe',{contentWindow:source,closest:()=>({})});
+  m.nodes.push(frame);
+  const post = (imPosition,lengthSeconds) => {
+    let result;
+    const port = {postMessage:data=>{result=data;},close(){}};
+    m.window.emit('message',{source,data:{imPosition,lengthSeconds,paused:true,caption:'es'},ports:imPosition?[]:[port]});
+    return result;
+  };
+  frame.src = 'https://embedwave.cc/embed/tv/8592/1/6';
+  post(32,1308);
+  frame.src = 'https://vidsrc.to/embed/tv/8592/1/6';
+  assert.deepEqual({...post(0,1308)}, {at:32,paused:true,caption:'es'});
+  assert.equal(post(0,1608),0);
+  frame.src = 'https://vidsrc.to/embed/tv/8592/1/7';
+  assert.equal(post(0,1308),0);
+});
+
+test('a paused replacement video waits for delayed captions and ignores a changed source', () => {
+  for (const changed of [false,true]) {
+    const m = make(true,{postMessage(data,origin,ports) {
+      if (data.imPosition === 0) ports[0].postMessage({at:32,paused:true,caption:'es'});
+    }});
+    const v = Object.assign(m.video(), {currentSrc:'one',currentTime:0,readyState:4,paused:false,textTracks:[]});
+    m.nodes.push(v);
+    m.document.emit('playing',{target:v});
+    assert.deepEqual([v.currentTime,v.paused],[32,true]);
+    m.advance(1500);
+    if (changed) v.currentSrc = 'two';
+    v.textTracks = [{language:'en',mode:'showing'},{language:'es',mode:'disabled'}];
+    m.advance(300);
+    assert.deepEqual(v.textTracks.map(t=>t.mode), changed ? ['showing','disabled'] : ['disabled','showing']);
+  }
 });
 
 test('TV speed uses VidSrc’s own menu so its saved rate and the player agree', () => {
@@ -1478,6 +1607,18 @@ test('embedded wrappers cannot duplicate remote presses, even on two fast Right 
     if (!consumed) received.push(imTvKey);
   }
   assert.deepEqual(received, ['ok', 'right', 'right', 'ok']);
+});
+
+test('the TV CC shortcut offers a server change instead of changing speed on a stream with no tracks', () => {
+  const sent = [], parent = {postMessage(data){sent.push(data);}};
+  const m = make(true,parent), box = el('section'), film = box.appendChild(m.video());
+  m.nodes.push(film);
+  m.document.fullscreenElement = box;
+  for (const imTvKey of ['up','right','right','ok']) {
+    m.window.emit('message',{source:parent,stopImmediatePropagation(){},data:{imTvKey,imOuter:true,imServer:'AnimePahe'}});
+  }
+  assert.equal(film.playbackRate,1);
+  assert.equal(sent.filter(msg=>msg.imServerRequest).length,1);
 });
 
 test('TV provider name travels to the fullscreen clock and a recovery prompt clears paused controls', () => {

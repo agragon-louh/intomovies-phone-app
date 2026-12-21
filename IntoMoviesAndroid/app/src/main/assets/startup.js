@@ -36,7 +36,8 @@
   const played = new WeakMap();
   function episodeState(frame) {
     const page = frame.closest('.watch-page');
-    const id = (frame.src.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)(?:[/?#]|$)/) || [])[1] || frame.src;
+    const id = window.__imPlaybackKey?.(frame.src) ||
+      (frame.src.match(/\/(movie\/\d+|tv\/\d+\/\d+\/\d+)(?:[/?#]|$)/) || [])[1] || frame.src;
     let record = played.get(page);
     if (!record || record.id !== id) {
       record = {id, names:new Set()};
@@ -58,10 +59,16 @@
     return null;
   }
 
+  // Anime has another radio group for Sub and Dub in the same bar.
+  function serverButtons(frame) {
+    const radios = frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]');
+    return Array.from(radios).filter(b => !b.closest?.('[aria-label="Audio language"]'));
+  }
+
   function serverName() {
     const frame = currentFrame();
     if (!frame) return '';
-    const servers = frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]');
+    const servers = serverButtons(frame);
     for (const button of servers) {
       if (button.getAttribute('aria-checked') === 'true') return button.textContent.trim();
     }
@@ -69,8 +76,7 @@
   }
 
   function nextServer(frame) {
-    const page = frame.closest('.watch-page');
-    const servers = Array.from(page.querySelectorAll('.server-bar button[role="radio"]'));
+    const servers = serverButtons(frame);
     const index = servers.findIndex(button => button.getAttribute('aria-checked') === 'true');
     if (index < 0) return null;
     for (let offset = 1; offset < servers.length; offset++) {
@@ -103,7 +109,7 @@
     if (attempt !== item || item.src !== frame.src || !frame.isConnected ||
         currentFrame() !== frame || document.hidden || inPip || panel || record.triedOther ||
         !/^https:\/\/embedwave\.cc\//.test(frame.src) || serverName() !== 'Wave') return;
-    const servers = Array.from(frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]'));
+    const servers = serverButtons(frame);
     const server = servers.find(b => b.textContent.trim() === 'VidSrc' &&
       !b.disabled && b.getAttribute('aria-disabled') !== 'true') || nextServer(frame);
     if (!server) return;
@@ -249,7 +255,7 @@
     const frame = currentFrame();
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
     if (!tv || !frame || panel || !fullscreen || fullscreen === frame || !fullscreen.contains(frame)) return false;
-    const options = Array.from(frame.closest('.watch-page').querySelectorAll('.server-bar button[role="radio"]'))
+    const options = serverButtons(frame)
       .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
     const current = options.findIndex(b => b.getAttribute('aria-checked') === 'true');
     if (current < 0 || options.length < 2) return false;
@@ -295,6 +301,7 @@
     attempt = null;
     if (!frame || !frame.src || frame.src === 'about:blank') return;
     const item = attempt = {frame, src:frame.src, done:false, due:false};
+    if (window.__imServerStatus) window.__imServerStatus(frame.src, false);
     const record = item.episode = episodeState(frame);
     const wave = /^https:\/\/embedwave\.cc\//.test(frame.src);
     const firstWave = wave && !record.triedOther;
@@ -302,7 +309,7 @@
     else if (record.autoStart && record.autoStart === serverName()) {
       showLoading(item, 'Trying ' + record.autoStart + '…');
     }
-    if (record.autoStart === 'VidSrc' && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
+    if ((tv || record.autoStart === 'VidSrc') && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
       item.landingTimer = setTimeout(() => startLanding(item, 12), 750);
     }
     record.autoStart = null;
@@ -374,7 +381,7 @@
       if (attempt && attempt.frame === frame && frame.src === attempt.src) {
         attempt.started = true;
         if (tv) attempt.episode.names.add(serverName());
-        if (tv && window.__imServerStatus) window.__imServerStatus(frame.src, true);
+        if (window.__imServerStatus) window.__imServerStatus(frame.src, true);
         finish(true);
       }
     },
@@ -444,10 +451,14 @@
       'font:500 ' + (tv ? 'clamp(20px,2.6vh,34px)' : 'clamp(13px,3.6vw,16px)') + '/1.35 system-ui,sans-serif}' +
       'dialog.im-startup{position:fixed}' +
       'dialog.im-startup::backdrop{background:transparent}' +
+      '.watch-page .player{position:relative}' +
       '.im-loading{pointer-events:none;bottom:10%;padding:.45em 1em}' +
       '.im-startup button{appearance:none;font:inherit;font-weight:600;min-height:max(44px,2.6em);' +
       'padding:.45em .8em;margin:.6em .2em 0;border:0;border-radius:10px;background:#343840;color:white}' +
       '.im-startup:not(.im-servers) button:last-child,.im-startup.im-servers button:focus{background:white;color:#121418}' +
+      '.im-startup.im-servers{top:50%;bottom:auto;transform:translateY(-50%);color:#bfdeff;' +
+      'background:linear-gradient(145deg,#152438fa,#0d111afa 60%);border-color:#b6d8ff45;' +
+      'box-shadow:0 1.2vh 4vh #000a;padding:1em;border-radius:1.6vh}' +
       '.im-servers button{vertical-align:middle}.im-servers small{display:block;font-size:.76em}' +
       '.im-startup button:focus{outline:3px solid #69baff;outline-offset:2px}';
     document.head.appendChild(style);

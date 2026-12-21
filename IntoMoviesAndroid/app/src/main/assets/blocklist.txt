@@ -79,6 +79,12 @@ dfnljvxvovsrp.online
 nlucsdmhnfvkw.online
 rdyqeqhsbnlvd.online
 
+# Third-party ad tags and redirects seen on the anime servers
+llvpn.com
+luugy.com
+outraveprinkledrought.cfd
+ixoraarsheen.rest
+
 # Display / native ad networks
 mgid.com
 taboola.com

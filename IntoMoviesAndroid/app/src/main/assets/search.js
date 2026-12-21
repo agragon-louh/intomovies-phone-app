@@ -175,8 +175,10 @@
   }
 
   function posterItem(el) {
-    const title = (el.getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim();
-    const focusKey = el.getAttribute('data-focus-key') || '';
+    const key = el.getAttribute('data-focus-key') || '';
+    const focusKey = key.replace(/^(?:top10|continue)-(?=(?:movie|tv|anime)-\d+$)/, '');
+    let title = (el._imTitle || el.getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim();
+    if (key.startsWith('top10-')) title = title.replace(/^#\d+\s+/, '');
     const card = el.closest('article');
     const meta = card && card.querySelector && card.querySelector('.card-meta');
     const text = meta ? meta.textContent : (card && card.innerText) || '';
@@ -365,8 +367,8 @@
       });
     }, alternatives ? 0 : 180);
   }
-  // The site's search is debounced. Wait for its grid, then highlight the
-  // chosen poster on either device. Stop as soon as the user interacts again.
+  // Open an explicitly chosen catalogue ID once its poster arrives.
+  // Free text and approximate matches still stop at the result grid.
   let posterTimer;
   function cancelPoster() { clearTimeout(posterTimer); }
   for (const event of ['keydown', 'input', 'pointerdown', 'wheel', 'touchstart', 'pagehide']) {
@@ -400,6 +402,10 @@
         if (poster && poster.getClientRects().length) {
           poster.focus({preventScroll:true});
           try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
+          if (choice.focusKey && poster.getAttribute('data-focus-key') === choice.focusKey && poster.click) {
+            poster.click();
+            return;
+          }
           if (!previous.has(identity(poster))) return;
           // Keep a match already on screen highlighted while the new grid loads.
           focused = poster;
