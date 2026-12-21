@@ -4,7 +4,7 @@
   const SITE_ORIGIN = 'https://intomovies.vercel.app';
   const MENU = '[role="menu"], [role="listbox"], [role="menuitem"], [role="menuitemradio"], ' +
     '[role="menuitemcheckbox"], .notflix-settings-menu, .jw-settings-menu, .plyr__menu__container, ' +
-    '.vjs-menu, .emb-menu, media-menu';
+    '.jw-menu, .jw-controls, .vjs-menu, .emb-menu, media-menu';
   const isTop = window === window.top;
   const bridge = isTop && location.origin === SITE_ORIGIN && window.imFullscreenSwipe;
   if (isTop && !bridge) return;

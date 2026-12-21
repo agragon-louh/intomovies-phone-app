@@ -36,6 +36,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
   const dispatchDocument = document.emit;
   document.emit = (name, event) => {
+    if (name.startsWith('touch')) window.emit(name, event);
     if (['playing','waiting','stalled'].includes(name)) window.emit(name, {type:name, ...event});
     dispatchDocument(name, event);
   };
@@ -1414,6 +1415,35 @@ test('TV carries position only through the visible server and matching title, ep
   assert.equal(report(0,1800),0);
 });
 
+test('TV VidSrc uses its own languages and Off even with no browser tracks', () => {
+  const m = make(), root = el('div'), v = root.appendChild(m.video());
+  m.nodes.push(v);
+  m.document.fullscreenElement = root;
+  const changes = [], cc = el('button'), panel = el('div');
+  cc.classList.add('active');
+  const select = {value:'eng', options:['','eng','spa'].map((value,i)=>({
+    value, textContent:['Pick','English','Spanish'][i], get selected(){return select.value === value;}
+  })), dispatchEvent(event) {
+    assert.equal(event.type,'change');
+    changes.push(this.value);
+    cc.classList.add('active');
+  }};
+  const off = {closest:()=>panel,click(){changes.push('off');cc.classList.remove('active');}};
+  panel.querySelector = () => select;
+  root.querySelector = s => s === '#ccBtn' ? cc : s.includes('data-key="off"') ? off : null;
+  v.closest = s => s === '#player.jw' ? root : null;
+  v.textTracks = [];
+  m.window.__imFs(true);
+  const press = (...keys) => keys.forEach(k=>m.window.__imTvKey(k));
+  const open = () => press('up','right','right','ok');
+  open(); press('down','back','back');
+  assert.deepEqual(changes,[]);
+  open(); press('up','ok');
+  open(); press('down','ok');
+  open(); press('down','ok');
+  assert.deepEqual(changes,['off','eng','spa']);
+});
+
 test('TV speed uses VidSrc’s own menu so its saved rate and the player agree', () => {
   const m = make(), box = el('section'), v = box.appendChild(m.video());
   m.nodes.push(v);
@@ -1424,6 +1454,7 @@ test('TV speed uses VidSrc’s own menu so its saved rate and the player agree',
   const menu = {querySelector: () => ({click() {opened = false;}}), querySelectorAll: () =>
     [{textContent:'1.25×', click(){selected = true; v.playbackRate=1.25;}}]};
   const root = {
+    querySelector: () => null,
     querySelectorAll: s => s.includes('.jw-nav') ? [{textContent:'Speed', click(){ opened = true; }}] :
       opened ? [{textContent:'Speed', closest:()=>menu}] : []
   };
@@ -1665,6 +1696,7 @@ test('a replacement stream on the same element never inherits taps or the old ho
   down(); up();
   assert.deepEqual([v.currentTime,v.paused],[0,true]);
   v.playbackRate = 1.5;
+  v.paused = false;
   down(); m.advance(500);
   assert.equal(v.playbackRate,2);
   v.currentSrc = 'film-three';
@@ -1678,6 +1710,61 @@ test('a replacement stream on the same element never inherits taps or the old ho
   assert.equal(v.playbackRate,1);
 });
 
+test('VidSrc wakes on pointerdown and a second bare tap hides the bar without pausing', () => {
+  const m = make(false), root = el('div'), v = root.appendChild(m.video());
+  m.document.fullscreenElement = root;
+  m.nodes.push(v);
+  root.classList.add('jw');
+  v.paused = false;
+  v.closest = s => s.includes('.show-ui') && root.classList.contains('show-ui') ? root : null;
+  function tap() {
+    let consumed = false;
+    m.window.emit('pointerdown', {pointerType:'touch',target:v});
+    root.classList.add('show-ui');
+    m.document.emit('touchstart',{touches:[{clientX:960,clientY:200}],composedPath:()=>[v]});
+    m.document.emit('touchend',{preventDefault(){consumed = true;},stopPropagation(){}});
+    return consumed;
+  }
+  assert.equal(tap(), false);
+  assert.ok(root.classList.contains('show-ui'));
+  assert.equal(tap(), true);
+  assert.equal(root.classList.contains('show-ui'), false);
+  assert.ok(root.classList.contains('mouse-idle'));
+  assert.equal(v.paused, false);
+  root.querySelector = () => el('div');
+  assert.equal(tap(), false);
+  assert.equal(tap(), false);
+});
+
+test('phone taps ignore options, the center and distant taps, and show only actual seek distance', () => {
+  const m = make(false), v = m.video();
+  const dialog = el('dialog', {showModal(){}, close(){}});
+  m.document.createElement = tag => tag === 'dialog' ? dialog : el(tag);
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  const option = el('div',{matches:s=>s.includes('[role="option"]')});
+  const down = (x, target) => m.document.emit('touchstart',{
+    touches:[{clientX:x,clientY:300}],composedPath:()=>[target,v]});
+  const up = () => m.document.emit('touchend',{preventDefault(){},stopPropagation(){}});
+  const tap = (x, target) => { down(x,target); up(); m.advance(60); };
+  tap(950); tap(950); tap(100); tap(500); tap(500,option); tap(500,option);
+  assert.equal(v.currentTime,60);
+  v.currentTime = 2;
+  tap(100); tap(100); tap(100);
+  assert.equal(v.currentTime,0);
+  assert.match(dialog.children[0].textContent,/−2s/);
+  down(1500); m.advance(500);
+  assert.equal(v.playbackRate,1);
+  assert.match(dialog.children[0].textContent,/Play to use/);
+  up();
+  v.paused = false;
+  v.currentTime = 6;
+  down(100); m.advance(1100);
+  v.currentTime = 7;
+  up();
+  assert.equal(v.currentTime,3);
+});
+
 test('cancel discards rewind, restores speed and separates taps without breaking normal holds', () => {
   const m = make(false), v = m.video();
   m.document.fullscreenElement = v;
@@ -1689,6 +1776,7 @@ test('cancel discards rewind, restores speed and separates taps without breaking
   assert.equal(v.currentTime,60);
   down(100); m.advance(1100); up();
   assert.equal(v.currentTime,57);
+  v.paused = false;
   v.playbackRate = 1.25;
   down(1500); m.advance(500);
   assert.equal(v.playbackRate,2);

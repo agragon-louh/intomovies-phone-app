@@ -1232,7 +1232,7 @@ public class MainActivity extends Activity {
         nav.cancelHold();
         videoNav.cancelHold();
         if (tvCursor != null) tvCursor.cancelActive();
-        if (touchUi != null) touchUi.cancelUnlockKey();
+        if (touchUi != null) touchUi.onPause();
         if (!isInPictureInPictureMode() && web != null && !webPaused) {
             web.evaluateJavascript(MediaKeys.script(MediaKeys.PAUSE_ALL), null);
             web.onPause();

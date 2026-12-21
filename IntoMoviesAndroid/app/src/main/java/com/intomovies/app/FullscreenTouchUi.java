@@ -3,14 +3,21 @@ package com.intomovies.app;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -19,6 +26,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -42,8 +50,8 @@ final class FullscreenTouchUi {
     private static final long TAP_MAX_MS = 300;
     private static final long LOCK_TAP_DELAY_MS = 320;
     private static final long UNLOCK_MS = 1000;
-    private static final String PREF_HINTS = "swipeHintShown";
-    private static final int HINT_TIMES = 3;
+    private static final String PREF_HINTS = "playerGesturesShown";
+    private static final int HINT_FADE_IN_MS = 250;
 
     private final Activity act;
     private final FrameLayout root;
@@ -130,8 +138,6 @@ final class FullscreenTouchUi {
             ui.removeCallbacks(unlockNow);
             setLocked(false);
             lockButton.animate().cancel();
-            lockButton.setScaleX(1f);
-            lockButton.setScaleY(1f);
             showLockButton();
             return true;
         });
@@ -143,7 +149,7 @@ final class FullscreenTouchUi {
         levelBadge.setTypeface(Typeface.DEFAULT_BOLD);
         levelBadge.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setColor(0x99000000);
+        badgeBg.setColor(0xD60C0E13);
         badgeBg.setCornerRadius(28 * dp);
         levelBadge.setBackground(badgeBg);
         levelBadge.setPadding((int) (20 * dp), (int) (10 * dp), (int) (20 * dp), (int) (10 * dp));
@@ -162,9 +168,11 @@ final class FullscreenTouchUi {
         hint.setOrientation(LinearLayout.HORIZONTAL);
         hint.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         hint.setZ(6 * dp);
-        leftHintHalf = hintHalf(R.drawable.ic_brightness, "Swipe up or down\nfor brightness");
-        leftHintHalf.setPadding((int) (16 * dp), 0, (int) (8 * dp), 0);
-        rightHintHalf = hintHalf(R.drawable.ic_volume, "Swipe up or down\nfor volume");
+        leftHintHalf = hintHalf(R.drawable.ic_brightness,
+                "Swipe ↕ Brightness\nDouble-tap −15s\nHold to rewind\nRelease to seek");
+        leftHintHalf.setPadding((int) (80 * dp), 0, (int) (8 * dp), 0);
+        rightHintHalf = hintHalf(R.drawable.ic_volume,
+                "Swipe ↕ Volume\nDouble-tap +15s\nHold for 2× speed\nRelease to restore");
         rightHintHalf.setPadding((int) (8 * dp), 0, (int) (16 * dp), 0);
         hint.addView(leftHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         hint.addView(rightHintHalf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
@@ -173,29 +181,62 @@ final class FullscreenTouchUi {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         swipeHint = hint;
 
-        hideHintSlowly = () -> swipeHint.animate().alpha(0f).setDuration(400)
-                .withEndAction(() -> swipeHint.setVisibility(View.GONE));
-
+        hideHintSlowly = () -> {
+            // Only retire the guide after the entire reading interval.
+            act.getPreferences(Activity.MODE_PRIVATE).edit().putBoolean(PREF_HINTS, true).apply();
+            swipeHint.animate().alpha(0f).setDuration(400)
+                    .withEndAction(() -> swipeHint.setVisibility(View.GONE));
+        };
         showSwipeHint = () -> {
             hintPending = false;
             if (!fullscreen || locked || swipe == SW_BRIGHT || swipe == SW_VOLUME
                     || act.isInPictureInPictureMode()) return;
             SharedPreferences p = act.getPreferences(Activity.MODE_PRIVATE);
-            int shown = p.getInt(PREF_HINTS, 0);
-            if (shown >= HINT_TIMES) return;
-            p.edit().putInt(PREF_HINTS, shown + 1).apply();
+            if (p.getBoolean(PREF_HINTS, false)) return;
             if (lockMode == LockMode.FALLBACK) hideLockNow();
             swipeHint.animate().cancel();
             swipeHint.setAlpha(0f);
+            fitGestureGuide();
             swipeHint.setVisibility(View.VISIBLE);
-            swipeHint.animate().alpha(1f).setDuration(250);
-            ui.postDelayed(hideHintSlowly, 4000);
+            swipeHint.animate().alpha(1f).setDuration(HINT_FADE_IN_MS);
+            ui.postDelayed(hideHintSlowly, HINT_FADE_IN_MS + overlayTimeout(5000, false));
         };
+    }
+
+    private int overlayTimeout(int defaultMs, boolean interactive) {
+        AccessibilityManager manager = act.getSystemService(AccessibilityManager.class);
+        if (manager == null) return defaultMs;
+        if (Build.VERSION.SDK_INT >= 29) {
+            int content = interactive ? AccessibilityManager.FLAG_CONTENT_CONTROLS
+                    : AccessibilityManager.FLAG_CONTENT_TEXT;
+            return manager.getRecommendedTimeoutMillis(defaultMs,
+                    content | AccessibilityManager.FLAG_CONTENT_ICONS);
+        }
+        return manager.isTouchExplorationEnabled() ? 15000 : defaultMs;
     }
 
     /** Touch and accessibility activation share the standard button click actions. */
     private final class LockButton extends ImageButton {
-        LockButton(Activity context) { super(context); }
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private long pressStart;
+
+        LockButton(Activity context) {
+            super(context);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(3 * dp);
+            ring.setStrokeCap(Paint.Cap.ROUND);
+            ring.setColor(Color.WHITE);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!locked || !lockPressActive) return;
+            float progress = Math.min(1f, (SystemClock.uptimeMillis() - pressStart) / (float) UNLOCK_MS);
+            float edge = 2 * dp;
+            canvas.drawArc(edge, edge, getWidth() - edge, getHeight() - edge,
+                    -90, 360 * progress, false, ring);
+            if (progress < 1f) postInvalidateOnAnimation();
+        }
 
         @Override public boolean performClick() {
             return isEnabled() && isShown() && super.performClick();
@@ -204,12 +245,14 @@ final class FullscreenTouchUi {
         @Override public boolean onTouchEvent(MotionEvent e) {
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
+                if (!isEnabled()) return false;
                 lockPressActive = true;
                 ui.removeCallbacks(hideLock);
                 animate().cancel();
                 setAlpha(1f);
                 if (locked) {
-                    animate().scaleX(1.3f).scaleY(1.3f).setDuration(UNLOCK_MS);
+                    pressStart = SystemClock.uptimeMillis();
+                    invalidate();
                     ui.postDelayed(unlockNow, UNLOCK_MS);
                 }
                 return true;
@@ -221,8 +264,7 @@ final class FullscreenTouchUi {
             lockPressActive = false;
             ui.removeCallbacks(unlockNow);
             animate().cancel();
-            setScaleX(1f);
-            setScaleY(1f);
+            invalidate();
             if (inside && action == MotionEvent.ACTION_UP) performClick();
             else showLockButton();
             return true;
@@ -231,7 +273,9 @@ final class FullscreenTouchUi {
 
     private FrameLayout hintHalf(int iconRes, String text) {
         TextView pill = new TextView(act);
-        pill.setText(text);
+        SpannableString lines = new SpannableString(text);
+        lines.setSpan(new StyleSpan(Typeface.BOLD), 0, text.indexOf('\n'), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        pill.setText(lines);
         pill.setTextColor(Color.WHITE);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         pill.setGravity(Gravity.CENTER);
@@ -239,14 +283,36 @@ final class FullscreenTouchUi {
         pill.setCompoundDrawablesRelativeWithIntrinsicBounds(0, iconRes, 0, 0);
         pill.setCompoundDrawablePadding((int) (8 * dp));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x99000000);
+        bg.setColor(0xD60C0E13);
         bg.setCornerRadius(20 * dp);
         pill.setBackground(bg);
-        pill.setPadding((int) (18 * dp), (int) (14 * dp), (int) (18 * dp), (int) (14 * dp));
+        pill.setPadding((int) (12 * dp), (int) (12 * dp), (int) (12 * dp), (int) (12 * dp));
         FrameLayout half = new FrameLayout(act);
         half.addView(pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         return half;
+    }
+
+    // Keep both columns at the same size. Only reduce scaled text when a
+    // line would wrap into the transport controls on a compact screen.
+    private void fitGestureGuide() {
+        TextView left = (TextView) leftHintHalf.getChildAt(0);
+        TextView right = (TextView) rightHintHalf.getChildAt(0);
+        int inset = Math.max(leftHintHalf.getPaddingLeft() + leftHintHalf.getPaddingRight(),
+                rightHintHalf.getPaddingLeft() + rightHintHalf.getPaddingRight());
+        int padding = left.getPaddingLeft() + left.getPaddingRight();
+        int available = root.getWidth() / 2 - inset - padding;
+        if (available <= 0) return;
+        left.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        float longest = Math.max(Layout.getDesiredWidth(left.getText(), left.getPaint()),
+                Layout.getDesiredWidth(right.getText(), left.getPaint()));
+        float size = left.getTextSize();
+        float fitted = Math.min(size, Math.max(14 * dp, size * (available - 2 * dp) / longest));
+        left.setTextSize(TypedValue.COMPLEX_UNIT_PX, fitted);
+        right.setTextSize(TypedValue.COMPLEX_UNIT_PX, fitted);
+        int width = padding + Math.min(available, (int) Math.ceil(longest * fitted / size + 2 * dp));
+        left.setMinWidth(width);
+        right.setMinWidth(width);
     }
 
     boolean isLocked() { return locked; }
@@ -265,6 +331,11 @@ final class FullscreenTouchUi {
     }
 
     void cancelUnlockKey() { unlockHold.cancel(); }
+
+    void onPause() {
+        cancelUnlockKey();
+        hideSwipeHint();
+    }
 
     // A controller can lock the screen with the pointer. Keep the pointer blocked
     // while locked and accept a matching OK hold even after the button fades out.
@@ -300,8 +371,9 @@ final class FullscreenTouchUi {
         badgeLp.topMargin = Math.max((int) (40 * dp), cutoutTop + (int) (16 * dp));
         levelBadge.setLayoutParams(badgeLp);
 
-        leftHintHalf.setPadding(Math.max((int) (16 * dp), cutoutLeft + (int) (16 * dp)), 0, (int) (8 * dp), 0);
+        leftHintHalf.setPadding(lockLp.leftMargin + lockLp.width + (int) (8 * dp), 0, (int) (8 * dp), 0);
         rightHintHalf.setPadding((int) (8 * dp), 0, Math.max((int) (16 * dp), cutoutRight + (int) (16 * dp)), 0);
+        if (swipeHint.getVisibility() == View.VISIBLE) fitGestureGuide();
     }
 
     void onEnterFullscreen() {
@@ -322,8 +394,6 @@ final class FullscreenTouchUi {
         lastTapUpTime = 0;
         setLocked(false);
         lockButton.animate().cancel();
-        lockButton.setScaleX(1f);
-        lockButton.setScaleY(1f);
         lockButton.setVisibility(View.GONE);
         levelBadge.animate().cancel();
         levelBadge.setVisibility(View.GONE);
@@ -344,8 +414,6 @@ final class FullscreenTouchUi {
         endSwipe();
         hideSwipeHint();
         lockButton.animate().cancel();
-        lockButton.setScaleX(1f);
-        lockButton.setScaleY(1f);
         lockButton.setVisibility(View.GONE);
         levelBadge.animate().cancel();
         levelBadge.setVisibility(View.GONE);
@@ -374,8 +442,18 @@ final class FullscreenTouchUi {
         ui.removeCallbacks(showLockDelayed);
         lastTapUpTime = 0;
         if (locked || lockPressActive || act.isInPictureInPictureMode()) return;
-        if (lockMode == LockMode.SHOWN) showLockButton();
-        else hideLockNow();
+        if (lockMode == LockMode.SHOWN) {
+            float from = lockButton.getVisibility() == View.VISIBLE ? lockButton.getAlpha() : 0f;
+            showLockButton();
+            if (from < 1f) {
+                lockButton.setAlpha(from);
+                lockButton.animate().alpha(1f).setDuration(140);
+            }
+        } else if (lockMode == LockMode.HIDDEN && lockButton.getVisibility() == View.VISIBLE) {
+            // Fade with the bar but release the touch target immediately.
+            lockButton.setEnabled(false);
+            hideLock.run();
+        } else hideLockNow();
     }
 
     private void hideLockNow() {
@@ -392,10 +470,11 @@ final class FullscreenTouchUi {
             return;
         }
         lockButton.animate().cancel();
+        lockButton.setEnabled(true);
         lockButton.setAlpha(1f);
         lockButton.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideLock);
-        if (mode == LockMode.FALLBACK) ui.postDelayed(hideLock, 3000);
+        if (mode == LockMode.FALLBACK) ui.postDelayed(hideLock, overlayTimeout(3000, true));
     }
 
     private void setLocked(boolean on) {
@@ -469,6 +548,7 @@ final class FullscreenTouchUi {
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     ui.removeCallbacks(showLockDelayed);
+                    if (hintPending || swipeHint.getVisibility() == View.VISIBLE) hideSwipeHint();
                     downX = e.getX();
                     downY = e.getY();
                     movedBeyondSlop = false;
@@ -548,9 +628,6 @@ final class FullscreenTouchUi {
         lastTapUpTime = 0;
         boolean left = downX < root.getWidth() / 2f;
         swipe = left ? SW_BRIGHT : SW_VOLUME;
-        if (hintPending || swipeHint.getVisibility() == View.VISIBLE) {
-            act.getPreferences(Activity.MODE_PRIVATE).edit().putInt(PREF_HINTS, HINT_TIMES).apply();
-        }
         hideSwipeHint();
         if (left) {
             float b = act.getWindow().getAttributes().screenBrightness;

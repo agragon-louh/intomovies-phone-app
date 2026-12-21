@@ -19,7 +19,10 @@ function frame(parent) {
   };
   window.top = parent ? parent.window.top : window;
   window.parent = parent ? parent.window : window;
-  const document = {};
+  const document = {documentElement:{classList:{
+    toggle(key, value) { this[key] = value; },
+    remove(key) { delete this[key]; }
+  }}};
   vm.runInNewContext(source, {
     window, document, location:{origin:'https://intomovies.vercel.app'},
     MutationObserver:class {
@@ -32,6 +35,7 @@ function frame(parent) {
   });
   return {
     window, messages,
+    controlsOpen: () => !!document.documentElement.classList['im-controls-open'],
     asFrame: {tagName:'IFRAME', contentWindow:window, getRootNode:()=>document},
     enter(el) { active = el; sender = window; window.__imLockSync(() => active); },
     exit() { window.__imLockSync(null); },
@@ -53,7 +57,7 @@ function player(tagName, ...classes) {
   const flags = new Set(classes);
   const controls = {
     tagName, classList:{contains:key=>flags.has(key)}, hasAttribute:key=>flags.has(key),
-    getAttribute:()=>null
+    getAttribute:()=>null, querySelector:()=>null
   };
   return {
     tagName:'VIDEO', flags, closest:()=>tagName ? controls : null,
@@ -75,6 +79,28 @@ test('CineSrc visibility follows the controller, including auto-hide with no tap
   assert.equal(f.messages.length, 4);
   f.enter(v); f.flush();
   assert.equal(f.messages.at(-1), 'shown');
+});
+
+test('VidSrc, Wave and CineSrc keep the lock and caption offset in sync across repeated fullscreen messages', () => {
+  const f = frame(), v = player('DIV','jw','landing','show-ui');
+  f.enter(v);
+  assert.equal(f.controlsOpen(), false);
+  v.flags.delete('landing');
+  f.change(); f.flush(); f.enter(v);
+  assert.equal(f.controlsOpen(), true);
+  v.flags.delete('show-ui');
+  f.change(); f.flush();
+  assert.equal(f.controlsOpen(), false);
+  const wave = player('DIV','cinematic-player','opacity-100');
+  wave.closest().querySelector = () => wave.closest();
+  f.enter(wave);
+  wave.flags.delete('opacity-100');
+  f.change(); f.flush();
+  f.enter(player('MEDIA-CONTROLLER','userinactive'));
+  f.enter(player('DIV','data-media-player','data-controls'));
+  f.exit();
+  assert.equal(f.controlsOpen(), false);
+  assert.deepEqual(f.messages, ['hidden','shown','hidden','shown','hidden','shown']);
 });
 
 test('JW, Plyr and Video.js use their own controls and unknown players restore native taps', () => {

@@ -4,14 +4,25 @@
   const bridge = top && location.origin === 'https://intomovies.vercel.app' && window.imLockVisibility;
   if (top && !bridge) return;
 
+  // Wave draws its own buttons over a disabled Video.js control bar.
+  // VidSrc also uses its own markup instead of JW Player's normal flags.
   function visibility(video) {
+    const wave = video.closest('.cinematic-player');
+    if (wave && wave.classList.contains('cinematic-player')) {
+      const overlay = wave.querySelector('.controls-bg-target.opacity-100, .controls-bg-target.opacity-0');
+      if (overlay) return overlay.classList.contains('opacity-100');
+    }
     let controls;
     for (let el = video; el && !controls; el = el.getRootNode().host) {
-      controls = el.closest('media-controller, .jwplayer, .plyr, .video-js, [data-controls-visible]');
+      controls = el.closest('media-controller, #player.jw, .jwplayer, .plyr, .video-js, [data-controls-visible], [data-media-player]');
     }
     if (!controls) return null;
     const has = name => controls.classList.contains(name);
-    if (controls.tagName === 'MEDIA-CONTROLLER') return !controls.hasAttribute('user-inactive');
+    if (controls.tagName === 'MEDIA-CONTROLLER') {
+      return !controls.hasAttribute('userinactive') && !controls.hasAttribute('user-inactive');
+    }
+    if (has('jw')) return has('show-ui') && !has('landing') && !controls.querySelector('.jw-menu.is-open');
+    if (controls.hasAttribute('data-media-player')) return controls.hasAttribute('data-controls');
     if (has('jwplayer')) {
       return !has('jw-flag-controls-hidden') &&
         !(has('jw-flag-user-inactive') && (has('jw-state-playing') || has('jw-state-buffering')));
@@ -33,7 +44,13 @@
 
   function refresh() {
     const active = resolve();
+    const visible = active && active.tagName === 'VIDEO' ? visibility(active) : null;
+    if (document.documentElement) document.documentElement.classList.toggle('im-controls-open', visible === true);
     if (!active) return report(null);
+    // VidSrc replaces its landing page with a new player document. Observe
+    // the actual player tree even if the frame window was retained.
+    const player = active.tagName === 'VIDEO' && active.closest('#player.jw');
+    if (player && player.id === 'player') observer.observe(player, options);
     for (let root = active.getRootNode(); root.host; root = root.host.getRootNode()) {
       observer.observe(root, options);
     }
@@ -41,7 +58,7 @@
       const child = active.contentWindow;
       return report(children.has(child) ? children.get(child) : null);
     }
-    report(visibility(active));
+    report(visible);
   }
 
   function schedule() {
@@ -63,7 +80,7 @@
   // Ignore clock text, progress bars and the player's temporary hit-test styles.
   const media = 'video, iframe';
   const options = {subtree:true, childList:true, attributeOldValue:true,
-    attributeFilter:['user-inactive', 'data-controls-visible', 'class', 'style', 'hidden']};
+    attributeFilter:['userinactive', 'user-inactive', 'data-controls', 'data-controls-visible', 'class', 'style', 'hidden']};
   const observer = new MutationObserver(changes => {
     const styles = new Set();
     for (const change of changes) {
@@ -78,7 +95,7 @@
           styles.add(el);
           if (el.getAttribute('style') === change.oldValue) continue;
         }
-        if (el.matches(media) || el.querySelector(media) || el.shadowRoot) return schedule();
+        if (el.matches('video, iframe, .controls-bg-target, .jw-menu') || el.querySelector(media) || el.shadowRoot) return schedule();
       }
     }
   });
@@ -98,7 +115,10 @@
       pending = 0;
       children = new WeakMap();
     }
-    last = undefined;
+    if (!getActive) {
+      last = undefined;
+      if (document.documentElement) document.documentElement.classList.remove('im-controls-open');
+    }
     resolve = getActive;
     if (resolve) refresh();
   };

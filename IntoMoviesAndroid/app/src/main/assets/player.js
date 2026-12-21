@@ -4,7 +4,8 @@
 (() => {
   const INTERACTIVE_SELECTOR =
     'button, a, input, select, textarea, [role="button"], [role="slider"], [role="menu"], ' +
-    '[role="menuitem"], [role="menuitemradio"], [role="dialog"], media-control-bar, ' +
+    '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="dialog"], ' +
+    '[role="listbox"], [role="option"], .jw-menu, .jw-controls, .notflix-settings-menu, media-control-bar, ' +
     'media-time-range, media-volume-range, .notflix-controlbar, .notflix-custom-time-range, ' +
     '.vjs-control-bar, .emb-bar, .emb-menu';
 
@@ -334,6 +335,26 @@
       'html.im-fs .emb-bar,html.im-fs .emb-badge,' +
       'html.im-playing .emb-bar,html.im-playing .emb-badge{display:none!important}';
   }
+  // Place the text at the viewport edge during playback. Leave room for
+  // the progress bar only while the player is actually showing controls.
+  if (host !== 'intomovies.vercel.app') {
+    hideCss.textContent +=
+      'html.im-fs{--im-cc-edge:max(4px,env(safe-area-inset-bottom,0px))}' +
+      'html.im-fs.im-controls-open{--im-cc-edge:max(92px,env(safe-area-inset-bottom,0px))}' +
+      'html.im-fs.im-controls-open .notflix-controller{--im-cc-edge:108px}' +
+      'html.im-fs.im-osd-open{--im-cc-edge:20vh}' +
+      'html.im-fs #player.jw .jw-subs{bottom:var(--im-cc-edge)!important;top:auto!important;' +
+      'margin-bottom:0!important;transform:none!important;left:0!important;right:0!important;text-align:center!important}';
+    if (!TV) hideCss.textContent +=
+      'html.im-fs{--subtitle-lift:0px!important}' +
+      'html.im-fs [style*="--subtitle-overlay-bottom"]>div,html.im-fs .plyr__captions,' +
+      'html.im-fs .jw-captions,html.im-fs .shaka-text-container,html.im-fs [data-media-captions]{' +
+      'bottom:var(--im-cc-edge)!important;margin-bottom:0!important;padding-bottom:0!important;text-align:center!important}' +
+      'html.im-fs [style*="--subtitle-overlay-bottom"]>div{transform:none!important;top:auto!important}' +
+      'html.im-fs .video-js .vjs-text-track-display{inset:0 0 var(--im-cc-edge)!important;transform:none!important}' +
+      'html.im-fs .vjs-text-track-display>div{margin-bottom:0!important}' +
+      'html.im-fs video::-webkit-media-text-track-container{transform:none!important}';
+  }
   // Cinesrc subtitle fixes + pin TV subtitles to very bottom-center across players.
   if (cineSrc) {
     hideCss.textContent += 'video::-webkit-media-text-track-container{transform:none!important}';
@@ -356,7 +377,7 @@
       }
     } else if (!hasCustomized) {
       hideCss.textContent +=
-        ':root.im-cinesrc-lift{--subtitle-lift:20px!important}' +
+        ':root.im-cinesrc-lift:not(.im-fs){--subtitle-lift:20px!important}' +
         '@media (max-width:500px){:root{--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
       const syncCinesrcLift = () => {
         if (!document.documentElement) return;
@@ -548,7 +569,7 @@
     document.addEventListener('contextmenu', e => e.preventDefault(), true);
   }
 
-  // Bubble shown on the left or right of the video (22% clears the phone lock button).
+  // Keep gesture feedback above the touch area and clear of captions.
   let badge = null, hideTimer = null;
   function overlayContainer(fs) {
     if (fs && fs.tagName !== 'VIDEO') return fs.shadowRoot || fs;
@@ -596,7 +617,7 @@
   function show(text, side, sticky) {
     if (!badge) {
       badge = document.createElement('div');
-      const pad = TV ? '1.8vh 2.8vh' : '14px 22px';
+      const pad = TV ? '1.8vh 2.8vh' : '9px 16px';
       const font = TV ? '600 clamp(18px,3.3vh,36px) system-ui,sans-serif' : '600 18px system-ui,sans-serif';
       badge.style.cssText = 'position:fixed;inset:auto;top:50%;margin:0;border:none;transform:translateY(-50%);z-index:2147483647;' +
         `pointer-events:none;padding:${pad};border-radius:999px;background:rgba(0,0,0,.55);` +
@@ -604,8 +625,17 @@
     }
     mountOverlay(badge);
     badge.textContent = text;
-    badge.style.left = side === 'L' ? '22%' : 'auto';
-    badge.style.right = side === 'R' ? '22%' : 'auto';
+    if (TV) {
+      badge.style.left = side === 'L' ? '22%' : 'auto';
+      badge.style.right = side === 'R' ? '22%' : 'auto';
+    } else {
+      badge.style.top = 'max(12px,env(safe-area-inset-top,0px))';
+      badge.style.left = '50%';
+      badge.style.transform = 'translateX(-50%)';
+      badge.style.background = 'rgba(12,14,19,.84)';
+      badge.style.maxWidth = '85vw';
+      badge.style.textAlign = 'center';
+    }
     badge.style.opacity = '1';
     promoteTopLayer(badge, true);
     clearTimeout(hideTimer);
@@ -624,6 +654,7 @@
   let gestureSrc, gestureCurrentSrc, gestureObject;
   let holdTimer = null, holding = null, rewindTimer = null, savedRate = 1, rewound = 0;
   let lastTapTime = -Infinity, lastSide = null, seekTotal = 0, wasPlaying = false;
+  let tapX = 0, tapY = 0, rewindStart = 0, controlsAtDown = null;
 
   function sameStream() {
     return video && video.src === gestureSrc && video.currentSrc === gestureCurrentSrc &&
@@ -646,7 +677,7 @@
     clearInterval(rewindTimer);
     rewindTimer = null;
     if (commit && holding === 'L' && sameStream() && rewound > 0) {
-      video.currentTime = Math.max(0, video.currentTime - rewound);
+      video.currentTime = Math.max(0, rewindStart - rewound);
     }
     rewound = 0;
     holding = null;
@@ -661,6 +692,24 @@
     lastTapTime = -Infinity;
     lastSide = null;
     seekTotal = 0;
+    controlsAtDown = null;
+  }
+
+  // VidSrc keeps resetting its idle timer on every touch. Use its own
+  // visibility flags, preserving playback, menus and the landing button.
+  function dismissPhoneControls(v) {
+    const root = controlsAtDown;
+    if (!root || !containsDeep(root, v) || root.querySelector('.jw-menu.is-open')) return false;
+    if (root.classList.contains('jw')) {
+      root.classList.remove('show-ui');
+      root.classList.add('mouse-idle');
+      return true;
+    }
+    if (root.controls && typeof root.controls.hide === 'function') {
+      root.controls.hide();
+      return true;
+    }
+    return false;
   }
 
   // CineSrc keeps all settings panels mounted. A language with several tracks
@@ -718,7 +767,17 @@
   // Touch gestures (phones/tablets; never interferes with TV remote D-pad).
   if (!TV) {
     watchStreamChanges(document);
-    document.addEventListener('touchstart', e => {
+    // VidSrc wakes the bar on pointerdown, before the touchstart event.
+    const openControls = '#player.jw.show-ui:not(.landing), [data-media-player][data-controls]';
+    let beforeTouch;
+    window.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch') beforeTouch = e.target.closest(openControls);
+    }, { capture: true, passive: true });
+    // Some embeds consume touch events at window capture before the
+    // document sees them. Leave interactive targets to the provider.
+    window.addEventListener('touchstart', e => {
+      const initialControls = beforeTouch;
+      beforeTouch = undefined;
       if (holding || e.touches.length !== 1) { cancelGesture(); return; }
       const previous = sameStream() ? video : null;
       video = null;
@@ -738,33 +797,43 @@
         return;
       }
       noSelect();
+      controlsAtDown = initialControls === undefined ? video.closest(openControls) : initialControls;
       startX = t.clientX; startY = t.clientY;
-      side = startX < r.left + r.width / 2 ? 'L' : 'R';
-      if (previous !== video || side !== lastSide || performance.now() - lastTapTime >= DOUBLE_MS) {
+      const x = (startX - r.left) / r.width;
+      side = x < 0.4 ? 'L' : x > 0.6 ? 'R' : null;
+      if (!side || previous !== video || side !== lastSide || Math.hypot(tapX - startX, tapY - startY) > 64 ||
+          performance.now() - lastTapTime >= DOUBLE_MS) {
         lastTapTime = -Infinity;
         wasPlaying = !video.paused;
       }
 
       clearTimeout(holdTimer);
+      if (!side) return;
       holdTimer = setTimeout(() => {
         if (!sameStream()) { cancelGesture(); return; }
         holding = side;
         if (side === 'R') {
+          if (video.paused) {
+            holding = 'paused';
+            show('Play to use 2×', 'R', true);
+            return;
+          }
           savedRate = video.playbackRate || 1;
           video.playbackRate = HOLD_RATE;
           show(HOLD_RATE + '×  ▶▶', 'R', true);
         } else {
+          rewindStart = video.currentTime;
           rewound = 0;
-          show('◀◀  −0s', 'L', true);
+          show('Rewind to ' + fmtTime(rewindStart), 'L', true);
           rewindTimer = setInterval(() => {
-            rewound = Math.min(video.currentTime, rewound + 1);
-            show('◀◀  −' + Math.round(rewound) + 's', 'L', true);
+            rewound = Math.min(rewindStart, rewound + 1);
+            show('Rewind to ' + fmtTime(rewindStart - rewound), 'L', true);
           }, REWIND_TICK_MS);
         }
       }, HOLD_MS);
     }, { capture: true, passive: true });
 
-    document.addEventListener('touchmove', e => {
+    window.addEventListener('touchmove', e => {
       const t = e.touches[0];
       if (t && Math.hypot(t.clientX - startX, t.clientY - startY) > 15) {
         moved = true;
@@ -772,7 +841,7 @@
       }
     }, { capture: true, passive: true });
 
-    document.addEventListener('touchend', e => {
+    window.addEventListener('touchend', e => {
       clearTimeout(holdTimer);
       if (!sameStream()) { cancelGesture(); return; }
       if (holding) {
@@ -786,12 +855,16 @@
         return;
       }
       const now = performance.now();
-      if (now - lastTapTime < DOUBLE_MS && side === lastSide) {
-        seekTotal += SEEK;
+      if (side && now - lastTapTime < DOUBLE_MS && side === lastSide) {
         const d = side === 'R' ? SEEK : -SEEK;
         const dur = isFinite(video.duration) ? video.duration : Infinity;
-        video.currentTime = Math.min(dur, Math.max(0, video.currentTime + d));
-        show(side === 'R' ? `${seekTotal}s  ▶▶` : `◀◀  ${seekTotal}s`, side, false);
+        const before = video.currentTime;
+        const target = Math.min(dur, Math.max(0, before + d));
+        seekTotal += Math.abs(target - before);
+        video.currentTime = target;
+        const delta = Math.round(seekTotal);
+        show(delta ? (side === 'R' ? '+' : '−') + delta + 's  ·  ' + fmtTime(target) :
+          (side === 'R' ? 'End' : 'Start'), side, false);
         // The first tap may have toggled playback in the provider's own UI.
         if (wasPlaying && video.paused) video.play().catch(() => {});
         else if (!wasPlaying && !video.paused) video.pause();
@@ -800,11 +873,17 @@
         return;
       }
       seekTotal = 0;
+      tapX = startX;
+      tapY = startY;
       lastTapTime = now;
       lastSide = side;
+      if (dismissPhoneControls(video)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     }, { capture: true, passive: false });
 
-    document.addEventListener('touchcancel', cancelGesture, true);
+    window.addEventListener('touchcancel', cancelGesture, true);
   }
 
   // ---- Netflix-style TV fullscreen OSD ---------------------------------------------------
@@ -892,7 +971,44 @@
     } catch (e) { return null; }
   }
 
+  // VidSrc renders captions in .jw-subs, leaving the browser's TextTrackList
+  // empty. Its language selector loads and applies the best match itself.
+  const vidSrcOptions = new WeakMap();
+  function vidSrcTracks(v) {
+    const root = v.closest('#player.jw');
+    if (!root) return null;
+    const cc = root.querySelector('#ccBtn');
+    const off = root.querySelector('.jw-menu .jw-row[data-key="off"]');
+    const panel = off && off.closest('.jw-panel');
+    const select = panel && panel.querySelector('select.jw-select');
+    if (!cc || !select) return null;
+    const tracks = [];
+    for (const option of select.options) {
+      if (!option.value || option.disabled) continue;
+      let track = vidSrcOptions.get(option);
+      if (!track) {
+        track = {option};
+        vidSrcOptions.set(option, track);
+      }
+      track.label = option.textContent.trim();
+      track.language = option.value;
+      track.mode = option.selected && cc.classList.contains('active') ? 'showing' : 'disabled';
+      tracks.push(track);
+    }
+    if (!tracks.length) return null;
+    tracks.select = index => {
+      if (!index) return off.click();
+      const option = tracks[index - 1].option;
+      if (option.selected && cc.classList.contains('active')) return;
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    return tracks;
+  }
+
   function getTracks(v) {
+    const provider = TV && v && vidSrcTracks(v);
+    if (provider) return provider;
     const jw = v && jwTracks(v);
     if (jw) return jw;
     if (!v || !v.textTracks) return [];
