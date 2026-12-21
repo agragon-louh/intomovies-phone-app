@@ -1,6 +1,6 @@
 {
-  "versionCode": 14,
-  "versionName": "1.2.11",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.11/IntoMovies.apk",
-  "notes": "If Wave starts with a different dub and the original audio is unavailable, IntoMovies tries another server once. Choose Wave again to stay there."
+  "versionCode": 15,
+  "versionName": "1.2.12",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.12/IntoMovies.apk",
+  "notes": "If Wave fails to load or playback hasn't started after 12 seconds, IntoMovies tries another server once. A loading message shows which server is starting."
 }
