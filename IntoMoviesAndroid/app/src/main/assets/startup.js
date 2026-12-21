@@ -8,6 +8,30 @@
   let attempt = null;
   let panel = null;
   let inPip = false;
+  // A series shares its language across episodes and servers. Only use the
+  // site's own title ID, and only when the embedded player's path agrees.
+  let titleKey, language;
+  function originalLanguage(frame) {
+    const watch = /[?&]watch=(movie|tv)-(\d+)(?:&|$)/.exec(location.search);
+    if (!watch) return null;
+    const key = watch[1] + '/' + watch[2];
+    const path = /^https:\/\/[^/?#]+\/(?:embed\/)?((?:movie|tv)\/\d+)(?:[/?#]|$)/.exec(frame.src);
+    if (!path || path[1] !== key) return null;
+    if (key !== titleKey) {
+      titleKey = key;
+      language = fetch('/api/tmdb?path=' + encodeURIComponent(key))
+        .then(response => response.ok ? response.json() : null)
+        .then(data => data && String(data.id) === watch[2] && /^[a-z]{2}$/.test(data.original_language)
+          ? data.original_language : '')
+        .catch(() => '')
+        .then(code => {
+          // Allow the next server to retry a failed lookup.
+          if (!code && titleKey === key) titleKey = null;
+          return code;
+        });
+    }
+    return language;
+  }
   // Remember successes on this watch page only, separately for each episode.
   const played = new WeakMap();
   function playedServers(frame) {
@@ -203,6 +227,7 @@
     attempt = null;
     if (!frame || !frame.src || frame.src === 'about:blank') return;
     const item = attempt = {frame, src:frame.src, done:false, due:false};
+    item.language = originalLanguage(frame);
     item.timer = setTimeout(() => {
       item.due = true;
       show(item);
@@ -239,6 +264,14 @@
     key,
     serverName,
     chooseServer,
+    async replyLanguage(frame, port) {
+      const item = attempt;
+      const code = item && item.frame === frame && item.language ? await item.language : null;
+      // Metadata may arrive after playback starts, or after switching servers.
+      if (item && item === attempt && item.frame === frame && item.src === frame.src &&
+          frame === currentFrame() && code !== null) port.postMessage(code);
+      port.close();
+    },
     failed(src) {
       const item = attempt;
       if (!item || item.src !== src || item.due || !isCurrent(item)) return;

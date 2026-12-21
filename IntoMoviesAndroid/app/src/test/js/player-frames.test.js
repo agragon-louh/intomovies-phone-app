@@ -234,6 +234,110 @@ test('a nested player reports startup on window capture even when document never
   }
 });
 
+function languagePlayer(tv, hostname) {
+  const requests = [];
+  const env = make(tv, {postMessage(data, origin, ports) {
+    if (data.imLanguage) requests.push(ports[0]);
+  }}, false, hostname);
+  const film = env.video();
+  film.paused = false;
+  film.readyState = 4;
+  env.nodes.push(film);
+  return {...env, film, requests, start:() => env.document.emit('playing', {target:film})};
+}
+
+test('native audio and active subtitles start in the original language once, even after seeking', () => {
+  for (const tv of [true, false]) {
+    const {film, start, requests, advance} = languagePlayer(tv);
+    const audio = film.audioTracks = [{language:'en',enabled:true},{language:'ja',enabled:false}];
+    const cc = film.textTracks = [{label:'English',mode:'showing'},{label:'Japanese',mode:'disabled'}];
+    start();
+    requests[0].postMessage('ja');
+    assert.deepEqual(audio.map(t=>t.enabled), [false,true]);
+    assert.deepEqual(cc.map(t=>t.mode), ['disabled','showing']);
+    audio[0].enabled = true;
+    audio[1].enabled = false;
+    cc[1].mode = 'disabled';
+    start();
+    advance(5000);
+    assert.equal(requests.length,1);
+    assert.equal(audio[0].enabled,true);
+    assert.ok(cc.every(t=>t.mode === 'disabled'));
+  }
+});
+
+test('late language results respect independent audio and subtitle changes and video replacement', () => {
+  for (const change of ['audio','cc','source']) {
+    const {film, start, requests} = languagePlayer(true);
+    const audio = film.audioTracks = [{language:'fr',enabled:true},{language:'en'},{language:'es'}];
+    const cc = film.textTracks = [{language:'fr',mode:'showing'},{language:'en',mode:'disabled'}];
+    start();
+    if (change === 'source') film.currentSrc = 'different';
+    if (change === 'audio') { audio[0].enabled = false; audio[2].enabled = true; }
+    if (change === 'cc') cc[0].mode = 'disabled';
+    requests[0].postMessage('en');
+    assert.equal(audio.find(t=>t.enabled).language, {audio:'es',cc:'en',source:'fr'}[change]);
+    assert.equal(cc[1].mode, change === 'audio' ? 'showing' : 'disabled');
+  }
+});
+
+test('an early subtitle list cannot prevent a later audio default or undo a CC change', () => {
+  const {film, window, start, requests, advance} = languagePlayer(true);
+  const cc = film.textTracks = [{language:'fr',mode:'showing'},{language:'en',mode:'disabled'}];
+  window.emit('loadedmetadata',{target:film});
+  requests[0].postMessage('en');
+  assert.equal(cc[1].mode,'showing');
+  cc[1].mode = 'disabled';
+  start();
+  const audio = film.audioTracks = [{language:'fr',enabled:true},{language:'en'}];
+  advance(1200);
+  requests[1].postMessage('en');
+  assert.equal(audio[1].enabled,true);
+  assert.equal(cc[1].mode,'disabled');
+  start();
+  advance(5000);
+  assert.equal(requests.length,2);
+});
+
+test('CineSrc keeps its own caption preference while audio follows the title', () => {
+  const {film, start, requests} = languagePlayer(true, 'cinesrc.st');
+  film.textTracks = [{language:'es',mode:'showing'},{language:'en',mode:'disabled'}];
+  film.audioTracks = [{language:'fr',enabled:true},{language:'en'}];
+  start();
+  requests[0].postMessage('en');
+  assert.equal(film.audioTracks[1].enabled,true);
+  assert.equal(film.textTracks[0].mode,'showing');
+});
+
+test('late JW audio uses the visible player and leaves disabled captions off', () => {
+  const {film, window, start, advance, requests} = languagePlayer(true);
+  const box = el('div',{id:'movie'});
+  film.closest = s => s === '.jwplayer' ? box : null;
+  const selections = [];
+  const api = {getContainer:()=>box, getAudioTracks:()=>[{name:'French'},{name:'Original'}],
+    getCurrentAudioTrack:()=>0, setCurrentAudioTrack:i=>selections.push(i),
+    getCaptionsList:()=>[{id:'off'},{id:'en',language:'en'}],
+    getCurrentCaptions:()=>0, setCurrentCaptions:()=>selections.push('cc')};
+  start();
+  window.jwplayer = id => id === 'movie' ? api : null;
+  advance(1300);
+  requests[0].postMessage('en');
+  assert.deepEqual(selections,[1]);
+});
+
+test('Wave warns once for a confirmed different dub, with no guess from subtitle labels', () => {
+  for (const label of ['French dub...', 'English dub...', 'Russian sub : 720p']) {
+    const {film, document, requests, start} = languagePlayer(true, 'web.nxsha.app');
+    document.querySelector = s => s.includes('lucide-video') ? {closest:()=>({textContent:label})} : null;
+    start();
+    requests[0]?.postMessage('en');
+    start();
+    const notices = document.body.children.filter(n=>n.textContent?.includes('original English'));
+    assert.equal(notices.length, label.startsWith('French') ? 1 : 0);
+    assert.equal(film.paused,false);
+  }
+});
+
 test('TV crosses one small buffer gap and stops retrying until playback advances', () => {
   const {advance, film, emit, document} = bufferingTv();
   advance(11999);

@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('../../main/assets/startup.js'), 'utf8');
 
-function watch(tv = false) {
+function watch(tv = false, search = '', fetch) {
   const window = {__imTv:tv, addEventListener() {}};
   window.top = window;
   const listeners = {};
@@ -35,7 +35,7 @@ function watch(tv = false) {
   const page = {querySelectorAll:() => buttons};
   const player = {appendChild(el) { panel = el; }};
   vm.runInNewContext(source, {
-    document, window, location:{hostname:'intomovies.vercel.app'},
+    document, window, location:{hostname:'intomovies.vercel.app', search}, URL, fetch,
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
       assert.equal(delay, panel?.isConnected ? 12000 : 20000);
@@ -58,6 +58,35 @@ function watch(tv = false) {
     visible:() => panel?.isConnected ? panel.children : []
   };
 }
+
+test('only the current title and server get original language, shared across episodes', async () => {
+  const requests = [], replies = [];
+  const w = watch(true, '?watch=tv-8592', async path => {
+    requests.push(path);
+    return {ok:true, json:() => ({id:8592, original_language:'en'})};
+  });
+  const port = {postMessage:code => replies.push(code), close() {}};
+  await w.replyLanguage(w.load('https://example.com/tv/8593/1/6'), port);
+  const old = w.replyLanguage(w.load('https://example.com/embed/tv/8592/1/6'), port);
+  const next = w.load('https://example.com/tv/8592/1/7');
+  w.started(next);
+  await old;
+  assert.deepEqual(replies, []);
+  await w.replyLanguage(next, port);
+  assert.deepEqual(replies, ['en']);
+  assert.deepEqual(requests, ['/api/tmdb?path=tv%2F8592']);
+});
+
+test('unavailable or mismatched metadata never falls back to English', async () => {
+  for (const fetch of [async () => { throw Error('offline'); },
+    async () => ({ok:true, json:() => ({id:12, original_language:'en'})})]) {
+    const w = watch(false, '?watch=movie-25', fetch);
+    const replies = [];
+    await w.replyLanguage(w.load('https://example.com/movie/25?test=1'),
+      {postMessage:code => replies.push(code), close() {}});
+    assert.deepEqual(replies, ['']);
+  }
+});
 
 test('fullscreen TV server picker skips disabled choices, preserves focus on startup and cancels safely', () => {
   const w = watch(true);

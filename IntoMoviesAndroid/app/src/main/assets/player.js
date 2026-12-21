@@ -212,33 +212,36 @@
     return { index: index + 1, lost: false };
   }
 
-  function resetCinesrcSubPrefs(storage) {
-    if (!storage) return false;
-    try {
-      if (storage.getItem('im_cinesrc_sub_reset_v1') === '1') return false;
-      storage.removeItem('cinesrc-subtitle-preference');
-      const keys = [];
-      for (let i = 0; i < storage.length; i++) {
-        const k = storage.key(i);
-        if (k && k.indexOf('cinesrc-subtitle-selection:') === 0) keys.push(k);
-      }
-      for (let i = 0; i < keys.length; i++) storage.removeItem(keys[i]);
-      const raw = storage.getItem('cinesrc_player_settings');
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object') {
-            parsed.preferredSubtitleLanguage = 'English';
-            parsed.subtitlesEnabled = true;
-            storage.setItem('cinesrc_player_settings', JSON.stringify(parsed));
-          }
-        } catch (e) {}
-      }
-      storage.setItem('im_cinesrc_sub_reset_v1', '1');
-      return true;
-    } catch (e) {
-      return false;
-    }
+  function languageCode(value) {
+    const code = String(value || '').trim().split(/[-_]/)[0].toLowerCase();
+    if (!/^[a-z]{2,3}$/.test(code) || /^(und|mul|zxx)$/.test(code)) return '';
+    try { return Intl.getCanonicalLocales(code)[0]; } catch (e) { return code; }
+  }
+
+  function languageName(code, locale = 'en') {
+    try { return new Intl.DisplayNames([locale], {type:'language'}).of(code); }
+    catch (e) { return code.toUpperCase(); }
+  }
+
+  // Providers disagree on ISO codes, region suffixes and display names.
+  // Never infer the audio language from a subtitle or quality label.
+  function originalTrack(tracks, code, current) {
+    const names = code ? [languageName(code), languageName(code, code)].map(n => n.toLowerCase()) : [];
+    let best = -1, score = 0;
+    tracks.forEach((track, i) => {
+      const label = String(track.label || track.name || '').trim().toLowerCase();
+      if (/\b(dub(?:bed)?|commentary|descriptions?|descriptive|ad|forced|sub)\b/.test(label) ||
+          /commentary|descriptions/.test(track.kind)) return;
+      const lang = languageCode(track.language || track.lang);
+      if (code && lang && lang !== code) return;
+      const original = /\boriginal\b/.test(label);
+      const plain = label.split(/\s*[(\[]|\s+-\s+/)[0].trim();
+      const match = code && (lang === code || languageCode(plain) === code || names.includes(plain));
+      if (!original && !match) return;
+      const rank = (match ? 4 : 0) + (original ? 2 : 0) + (current === i ? 1 : 0);
+      if (rank > score) { score = rank; best = i; }
+    });
+    return best;
   }
 
   if (typeof module === 'object' && module.exports) {
@@ -257,7 +260,7 @@
       activeTrackIndex,
       trackFocus,
       reconcileTrackFocus,
-      resetCinesrcSubPrefs,
+      originalTrack,
       containsDeep
     };
   }
@@ -333,9 +336,6 @@
   }
   // Cinesrc subtitle fixes + pin TV subtitles to very bottom-center across players.
   if (cineSrc) {
-    if (TV) {
-      try { resetCinesrcSubPrefs(localStorage); } catch (e) {}
-    }
     hideCss.textContent += 'video::-webkit-media-text-track-container{transform:none!important}';
     let hasCustomized = false;
     try {
@@ -430,6 +430,7 @@
     }
     sr.addEventListener('play', onMediaPlayEvent, true);
     sr.addEventListener('playing', onMediaPlayEvent, true);
+    sr.addEventListener('loadedmetadata', onMetadata, true);
     sr.addEventListener('pause', onMediaPauseEvent, true);
     sr.addEventListener('ended', onMediaEndedEvent, true);
     if (!TV) {
@@ -938,6 +939,111 @@
       try { tracks[i].mode = (idx > 0 && i === idx - 1) ? onMode : 'disabled'; } catch (e) {}
     }
     try { v.textTracks.dispatchEvent(new Event('change')); } catch (e) {}
+  }
+
+  function audioOptions(v) {
+    const api = jwFor(v);
+    if (api && typeof api.setCurrentAudioTrack === 'function') {
+      try {
+        const tracks = api.getAudioTracks();
+        if (Array.isArray(tracks) && tracks.length > 1) {
+          return {tracks, current:api.getCurrentAudioTrack(), select:i => api.setCurrentAudioTrack(i)};
+        }
+      } catch (e) {}
+    }
+    const tracks = Array.from(v.audioTracks || []);
+    return {tracks, current:tracks.findIndex(t => t.enabled), select(i) {
+      tracks[i].enabled = true;
+      if (tracks[i].enabled) tracks.forEach((t, j) => { if (i !== j && t.enabled) t.enabled = false; });
+    }};
+  }
+
+  function captionOptions(v) {
+    const tracks = getTracks(v);
+    const custom = usesCustomCaptions(v, tracks);
+    return {tracks, current:activeTrackIndex(tracks, custom) - 1,
+      select:i => applyTrackChoice(v, tracks, i + 1, custom)};
+  }
+
+  // A Wave source can be a single dubbed file with no selectable audio.
+  // Only report the selected source, never infer audio from a "sub" label.
+  function waveDub() {
+    if (host !== 'web.nxsha.app') return '';
+    const icon = document.querySelector('button.cinematic-pill[aria-haspopup="dialog"] svg.lucide-video');
+    const label = icon && icon.closest('button').textContent.trim();
+    return (label && /^([a-z ]{2,30}) dub(?:bed)?\b/i.exec(label) || [])[1] || '';
+  }
+
+  function showDub(dub, code) {
+    const name = languageName(code);
+    if (dub.toLowerCase() === name.toLowerCase()) return;
+    const note = document.createElement('div');
+    note.setAttribute('role', 'status');
+    note.style.cssText = 'position:fixed;top:8%;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+      'width:max-content;max-width:90%;background:#15171bf5;color:white;text-align:center;' +
+      'padding:.6em 1em;border-radius:12px;pointer-events:none;font:500 ' +
+      (TV ? 'clamp(18px,2.8vh,34px)' : '15px') + '/1.4 system-ui,sans-serif';
+    note.textContent = dub + ' dub · Try another server for the original ' + name + ' audio.';
+    mountOverlay(note);
+    setTimeout(() => note.remove(), 6000);
+  }
+
+  // One startup choice per video. Do not reapply it on pause, seek or recovery.
+  // A change while the title lookup is pending takes priority, independently
+  // for each menu. Off stays off, and CineSrc owns its saved caption choices.
+  const languageDefaults = new WeakMap();
+  function preferOriginal(v, playing) {
+    if (window === window.top) return;
+    let state = languageDefaults.get(v);
+    if (!state) {
+      state = {src:v.currentSrc, object:v.srcObject, cc:cineSrc};
+      languageDefaults.set(v, state);
+    }
+    if (state.finished || state.src !== v.currentSrc || state.object !== v.srcObject) return;
+    // Caption and audio lists can arrive in either order. Give each menu
+    // one chance, with a single final check just after playback starts.
+    if (playing && !state.started) {
+      state.started = true;
+      setTimeout(() => {
+        if (!state.finished && playbackTarget() === v) preferOriginal(v, false);
+        state.finished = true;
+      }, 1200);
+    }
+    const dub = !state.audio && waveDub();
+    const audio = !state.audio && audioOptions(v);
+    const cc = !state.cc && captionOptions(v);
+    const checkAudio = audio && (audio.tracks.length > 1 || dub);
+    const checkCc = cc && cc.tracks.length > 1;
+    if (!checkAudio && !checkCc) return;
+    if (checkAudio) state.audio = true;
+    if (checkCc) state.cc = true;
+    state.finished = state.audio && state.cc;
+    const channel = new MessageChannel();
+    const port = channel.port1;
+    const timeout = setTimeout(() => port.close(), 4000);
+    port.onmessage = ({data:code}) => {
+      clearTimeout(timeout);
+      port.close();
+      if (typeof code !== 'string' || !/^(?:[a-z]{2})?$/.test(code) ||
+          playbackTarget() !== v || v.currentSrc !== state.src || v.srcObject !== state.object) return;
+      const now = checkAudio && audioOptions(v);
+      if (now && now.current === audio.current && now.tracks.length === audio.tracks.length) {
+        const index = originalTrack(now.tracks, code, now.current);
+        if (index >= 0 && index !== now.current) {
+          try { now.select(index); } catch (e) {}
+        } else if (index < 0 && code && dub && waveDub() === dub) showDub(dub, code);
+      }
+      if (!checkCc || cc.current < 0 || osdState.ccOpen) return;
+      const captions = captionOptions(v);
+      if (captions.current !== cc.current || captions.tracks.length !== cc.tracks.length) return;
+      const index = originalTrack(captions.tracks, code, captions.current);
+      if (index >= 0 && index !== captions.current) captions.select(index);
+    };
+    window.parent.postMessage({imLanguage:true}, '*', [channel.port2]);
+  }
+
+  function onMetadata(e) {
+    if (e.target.tagName === 'VIDEO' && playbackTarget() === e.target) preferOriginal(e.target);
   }
 
   // CineSrc mounts just the chosen track on the video. Mirror its actual menu
@@ -2027,7 +2133,10 @@
     if (!TV && e.type === 'playing') startedStreams.add(e.target);
     const active = playbackTarget();
     syncPlaying(active);
-    if (e.type === 'playing' && active === e.target) reportStarted(active);
+    if (e.type === 'playing' && active === e.target) {
+      reportStarted(active);
+      preferOriginal(active, true);
+    }
     if (TV && e.type === 'playing' && active === e.target) reportPosition(active);
   }
   function onMediaPauseEvent(e) {
@@ -2183,6 +2292,7 @@
   watchBuffering(document);
   window.addEventListener('pagehide', clearStall);
   document.addEventListener('play', onMediaPlayEvent, true);
+  window.addEventListener('loadedmetadata', onMetadata, true);
   // VidSrc can consume 'playing' before it reaches document on phones.
   window.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
@@ -2275,6 +2385,16 @@
       if (typeof e.data.imFs === 'boolean') {
         setFullscreen(e.data.imFs);
       }
+      return;
+    }
+    if (e.data.imLanguage === true && e.ports && e.ports.length === 1) {
+      const port = e.ports[0];
+      const frame = playbackTarget();
+      if (frame && frame.tagName === 'IFRAME' && frame.contentWindow === e.source) {
+        if (window !== window.top) window.parent.postMessage({imLanguage:true}, '*', [port]);
+        else if (window.__imStartup) window.__imStartup.replyLanguage(frame, port);
+        else port.close();
+      } else port.close();
       return;
     }
     if (TV && e.data.imServerRequest === true) {

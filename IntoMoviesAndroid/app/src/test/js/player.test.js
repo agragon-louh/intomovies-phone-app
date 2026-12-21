@@ -16,7 +16,7 @@ const {
   activeTrackIndex,
   trackFocus,
   reconcileTrackFocus,
-  resetCinesrcSubPrefs,
+  originalTrack,
   containsDeep
 } = require('../../main/assets/player.js');
 
@@ -237,36 +237,24 @@ test('preferredTrackMode preserves hidden mode so custom subtitle renderers do n
   assert.strictEqual(preferredTrackMode([], undefined), 'showing');
 });
 
-test('resetCinesrcSubPrefs clears stale non-English selections once and preserves user changes afterward', () => {
-  const map = new Map([
-    ['cinesrc-subtitle-preference', '{"language":"ar"}'],
-    ['cinesrc-subtitle-selection:123:movie:', '{"language":"es","id":"99"}'],
-    ['cinesrc_player_settings', JSON.stringify({ preferredQuality: '1080p', preferredSubtitleLanguage: 'Spanish', subtitlesEnabled: true })],
-    ['unrelated-key', 'keep']
-  ]);
-  const storage = {
-    get length() { return map.size; },
-    key: (i) => Array.from(map.keys())[i] || null,
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
-    setItem: (k, v) => map.set(k, String(v)),
-    removeItem: (k) => map.delete(k)
-  };
+test('original tracks use each title’s language, including region codes, ISO aliases and labels', () => {
+  const tracks = [{language:'fr-FR'}, {lang:'eng'}, {label:'Japanese (Stereo)'}, {name:'한국어'}];
+  assert.equal(originalTrack(tracks, 'en', 0), 1);
+  assert.equal(originalTrack(tracks, 'ja', 0), 2);
+  assert.equal(originalTrack(tracks, 'ko', 0), 3);
+  assert.equal(originalTrack(tracks, 'fr', 1), 0);
+  assert.equal(originalTrack(tracks, 'es', 0), -1);
+  assert.equal(originalTrack([{language:'en'}, {label:'Original'}], '', 0), 1);
+  assert.equal(originalTrack([{language:'en'}, {language:'en-GB'}], 'en', 1), 1);
+});
 
-  assert.strictEqual(resetCinesrcSubPrefs(storage), true);
-  assert.strictEqual(map.get('im_cinesrc_sub_reset_v1'), '1');
-  assert.strictEqual(map.has('cinesrc-subtitle-preference'), false);
-  assert.strictEqual(map.has('cinesrc-subtitle-selection:123:movie:'), false);
-  assert.strictEqual(map.get('unrelated-key'), 'keep');
-  assert.deepStrictEqual(JSON.parse(map.get('cinesrc_player_settings')), {
-    preferredQuality: '1080p',
-    preferredSubtitleLanguage: 'English',
-    subtitlesEnabled: true
-  });
-
-  // Subsequent user choices must not be overwritten on future loads.
-  map.set('cinesrc-subtitle-preference', '{"language":"fr"}');
-  assert.strictEqual(resetCinesrcSubPrefs(storage), false);
-  assert.strictEqual(map.get('cinesrc-subtitle-preference'), '{"language":"fr"}');
+test('ambiguous subs, dubs and commentary are never selected as the original audio', () => {
+  const tracks = [{label:'Russian sub : 720p'}, {label:'French dub : 1080p'},
+    {label:'Original', language:'fr'}, {label:'English commentary', language:'en'},
+    {kind:'descriptions', language:'en'}, {label:'Unknown', language:'und'}];
+  assert.equal(originalTrack(tracks, 'en', 1), -1);
+  assert.equal(originalTrack(tracks.slice(0,2), 'ru', 0), -1);
+  assert.equal(originalTrack(tracks.slice(0,2), 'fr', 1), -1);
 });
 
 test('isInteractiveTarget checks shadow hosts and composedPath across shadow boundaries', () => {
