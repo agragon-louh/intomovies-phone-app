@@ -8,8 +8,10 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Prepared v1.2.16 (versionCode 19) in `IntoMoviesAndroid/`. The shared phone
-  and TV updater stays on v1.2.15 until the public download has been verified.
+- Published [IntoMovies v1.2.16](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.16)
+  (versionCode 19, tag at `b3dc2cc`) as the latest stable GitHub release. The shared
+  phone and TV updater on `main` offers the verified `IntoMovies.apk` through
+  `IntoMoviesAndroid/updates-repo/update.json`. The Android project is in `IntoMoviesAndroid/`.
 - The installed version handles the upgrade. If its banner is hidden or dismissed,
   install the signed release APK over the existing app to keep settings and history.
 - In v1.2.16, update controls remain accessible on the catalogue error page. On TV,
@@ -62,6 +64,7 @@ WebView. The website is the owner's brother's; this repo never changes it.
   signing certificate as the downloaded v1.2.15 release, and four packaged scripts.
   The APK is 493,192 bytes, SHA-256
   `7df1248b3624eb4ec73fca563d0bde7c7e060f0ea4ced402276d17cb27c38ba3`.
+  Both GitHub's latest download and the v1.2.16 download returned that exact build.
 - Seven Android 14 simulations passed for v1.2.15 → v1.2.16. Five exercised the
   previous updater with the new APK, a fixture feed and a simulated installer.
   Two checked the first two launches after upgrading on phone and TV. The offer
