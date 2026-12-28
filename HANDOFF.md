@@ -1,55 +1,115 @@
 # Handoff
 
 Where the work stands, so any session (or person) can pick it up. Newest state only; history is
-in Git. **Updated: 15 Dec 2026.**
+in Git. **Updated: 28 Dec 2026.**
 
 ## The app in one line
 An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in a locked-down
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Version 1.2.1 (versionCode 4). Working on `tv-subtitle-and-review-fixes` based on `ab61393`.
-  The subtitle and search changes are local. No version change, push, merge, tag or publication.
-- The Android project is in `IntoMoviesAndroid/`. The current plan is the section "Revised after
-  the TV test" of `IntoMoviesAndroid/ROADMAP-v1.2.md`. Keep the site's own TV navigation in charge.
-- In the TV fullscreen CC picker, OK applies the selected track or Off and immediately clears
-  the picker and controls. Back cancels to the controls. Playback keeps its play/pause state.
-  Long focused labels wrap and the rows are reused when moving the highlight.
-- Phone and TV now share `search.js`, loaded only on the site. The first speech result stays
-  editable. Up to two alternatives help rank titles locally or appear as "Also heard".
-  The app checks recent posters, cached suggestions and the current tab's search provider.
-  It can retry once with a shorter part of the original query. Corrections are optional.
-- The search field expands on narrow phones. TV search focuses the chosen result and no
-  longer replaces a suggestion under the highlight. TV navigation now waits for the page
-  root when WebView injects scripts early.
+- The subtitle and fullscreen autoplay changes are on `main` after `cca106a`.
+  The Android project is in `IntoMoviesAndroid/`. The app remains at v1.2.14
+  (versionCode 17). No new tag, GitHub release or in-app update was published.
+- Wave and VidSrc now remember explicit subtitle choices across app restarts on each device.
+  The top-level catalogue saves language or Off and compatible appearance settings in
+  `im-subtitles-v1`. Up to 40 timing adjustments are keyed by movie or series. Removing a
+  title or clearing history removes the corresponding adjustments. Session snapshots for
+  autoplay and server switches still take priority. Automatic defaults and missing languages
+  must never change the saved preference. Each player chooses its own file for the language.
+- Wave and VidSrc TV menus reuse the list during scrolling and recheck the selection on OK.
+  Wave waits up to 2.5 seconds for slow panels and keeps focus as languages arrive. Right
+  opens timing and appearance. Changing movie subtitle color leaves the TV position alone.
+  On phones, swipes in the Wave dialog stay in the player. Off clears the loading message.
+- VidSrc respects choices made before playback and checks the release name and runtime
+  when available. It filters mismatched titles, episodes, double episodes, discs, years,
+  cuts, languages and partial tracks. If an automatic replacement fails and turns CC off,
+  the app tries the previous working file once. Matching cannot guarantee dialogue sync.
+  TV CC shows match scores. Left opens timing and Right switches languages. The list
+  waits for the requested language's captions.
+- Manual server switches on phones and TVs now use the watch page's subtitle preferences
+  independently of resume time and runtime. Wave series, Wave movies (CineSrc) and VidSrc
+  share language or Off, timing and compatible appearance choices. Keep the exact requested
+  offset across different step sizes and the original server's extra settings on return.
+  A late download must respect Off and timing edits made during the switch.
+- TV and anime advance at the end of the active episode using the site's own controls.
+  Series can cross seasons. In expanded TV view, Back closes the controls before exiting.
+  Switching servers preserves pause with the controls hidden.
+  No automatic change during PiP, in the background or for clips under two minutes.
+- On phones and TVs, autoplay carries Wave and VidSrc language or Off, timing and supported
+  appearance settings. The watch page keeps these in memory across the automatic transition,
+  separately from playback position. Each episode uses its own subtitle file. A missing
+  translation keeps the preferred language for the next episode. Manual changes take priority.
+- On phones, automatic next episodes now keep the fullscreen session in landscape.
+  Android keeps immersive mode while the watch page expands the replacement player.
+  Back returns to inline playback. Starting inline stays inline. If the Android bridge
+  is missing or unresponsive, autoplay can still continue on the page.
+- Completed another blind review and fix loop for phone and TV autoplay. Fullscreen shows
+  a loading message during series changes and waits up to 20 seconds for the new season.
+  Taps on the message leave autoplay running. TV Back cancels the wait. Replay and Android
+  pause cancel a pending switch. TV expanded controls survive provider focus, fast server
+  fallback and a second denied fullscreen request.
 
 ## Verification
-- `gradlew.bat test assembleRelease --offline --no-daemon` passed with 38 JVM tests.
-  `node --test app/src/test/js/*.test.js` passed with 51 tests.
-- Headless Chrome on the live homepage with simulated speech results, in 1920 × 1080 TV and
-  360 × 740 phone layouts. Checked the mic button, editable text, typo suggestions, choosing
-  Stranger Things and TV poster focus. The real Android recognizer and keyboard still need a device.
-- Local Chrome video fixture with 40 subtitle tracks. Moving down 20 times went from 820 new
-  rows to zero and from 60 full-page scans to 20. Verified selection, Off and Back while paused
-  and with a playing test stream. These counts measure menu work. Video frame rate on the TCL
-  has not been measured with this build.
-- The new build is `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk`.
-  Verified its IntoMovies V2 signature and all four packaged JavaScript files (406,699 bytes total APK).
-  The tracked `IntoMovies-test.apk` at the repo root is the earlier build.
-- No Android device was connected for this pass. The previous TCL 55C6K playback check was on
-  v1.1. It had slight judder on some 24 fps films.
+- `gradlew.bat testDebugUnitTest --rerun test assembleRelease --offline --no-daemon` passed
+  with 76 JVM tests. `node --test app/src/test/js/*.test.js` passed with 249 tests.
+- A fresh blind review reproduced resets after closing the player. Chrome restart checks
+  with fresh contexts and only the catalogue's local storage passed for both phone and TV
+  layouts, including Off, slow downloads, different series and server changes. The TV
+  season transition once started in English. Repeat checks passed and a dropped settings
+  request now retries once. Tests also cover edits before playback, opening CC while
+  loading, timing without a saved language, corrupt data and history removal.
+- The cached CineSrc movie fixture restored French and Off, timing, opacity, lift, weight,
+  custom color and Noto Sans. All 24 restart checks passed, including 12 TV restarts
+  with lists delayed by 510 or 1900 ms. The player now waits for the initial language
+  list and rechecks the selected row.
+  Local probes include `build/sitecheck/cold-phone.cjs`, `build/sitecheck/reopen-tv.cjs`
+  and `build/phone-menu/agent-movie-reopen.cjs`. These are ignored build files.
+- Headless Chrome with the current site bundle and a local test video advanced series and
+  anime on phone and TV layouts, updated history, crossed seasons and stopped at finales.
+  Verified four consecutive episodes, TV remote keys after delayed or denied fullscreen,
+  Back from the server picker and pause on a server switch.
+- `build/sitecheck/phone-next.cjs` ran 22 offline scenarios with a simulated Android bridge.
+  Checked fullscreen and inline transitions, Back, navigation, rotation, denied or late replies,
+  native fullscreen re-entry, touch seeking and pause. Rechecked the full video is visible
+  after returning to portrait. No phone or Android emulator was connected.
+- Reproduced and fixed a 9.5-second season load on phone and TV. The new offline checks
+  also cover rapid Wave to VidSrc fallback, TV remote focus, a tap while waiting, replay,
+  Android pause and PiP interruption. Nine independent follow-up scenarios passed.
+- Completed a new blind review and follow-up of Wave movies, Wave series and VidSrc
+  using offline Chrome phone and TV layouts. With 100 or more files, 40 remote moves
+  caused zero full-page or result-list scans on both players. Checked Wave timing,
+  appearance, slow menus and redraws, VidSrc pre-play choices, out-of-order language
+  searches, failed downloads, delay and reset. The offline movie fixture logs a React
+  hydration warning with mock data. Local scripts are in ignored `build/sitecheck/`.
+- A further blind review reproduced caption resets across autoplay. Offline Chrome with
+  the cached site, local video and simulated provider controls passed on phone and TV.
+  Wave kept French, Off, timing, size, color, background, edge and lift. French returned
+  after an episode without that language. VidSrc kept Spanish, Off, timing and appearance
+  across a season change, including slow searches and late default captions. Both players
+  passed phone fullscreen transitions with a simulated Android bridge. The anime test
+  used a VidNest frame with simulated VidSrc controls. Live anime servers may differ.
+- The blind server-switch review reproduced resets on phone and TV. Rechecked
+  both directions with the cached site, simulated nested series menus and a local video.
+  Offline tests cover immediate switches, delayed language downloads, manual overrides,
+  Off, pause, timing, color, size and return trips. The cached CineSrc movie menu was
+  also tested with simulated incoming preferences and locally supplied captions.
+- Verified the v2 APK signature and matched the four changed scripts to the source in
+  `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` (492,224 bytes).
+  The tracked `IntoMovies-test.apk` at the repo root is an earlier build.
+- No Android device was connected. Live streams, download time and actual audio sync are unverified.
 
 ## Next
-1. Check the signed test build on the TCL TV and phone. Try changing languages while playing
-   and paused, turning subtitles off, cancelling and reopening CC, and trying voice corrections.
-   Check Skip Intro, Next Episode, Offline and Updater on the TV too.
-2. Security look at `VoiceBridge` and a verification test for K11-13 (see known issues).
-3. Try the Google TV phone app as a remote (V12-06). Own remote and native player are held for v1.3.
+1. Check the signed test build on the TCL TV and phone with Wave and VidSrc. Adjust timing
+   and style, choose another language or Off, close the app and reopen on each server.
+   Check the delay on the same series and then another title. Check appearance and timing
+   against speech after switching and autoplay.
+2. On a phone, let a series and anime advance twice in fullscreen. Check landscape, hidden
+   system bars, lock, swipes, PiP and Back. Check TV autoplay and Back on the TCL as well.
 
 ## Files not committed (on purpose)
-- `IntoMoviesAndroid/KNOWN_ISSUES-v1.1.md`, `IntoMoviesAndroid/REVIEW-v1.2-session1.md`,
-  `IntoMoviesAndroid/ROADMAP-v1.2.md`: they describe an unfixed security item (K11-13), and the
-  repo is public. Commit them after K11-13 is fixed, or keep them local.
+- The signed test APK and offline probes stay in ignored build directories.
+- Keep pre-existing untracked reviews, roadmap and known issues local (K11-13).
 
 ## Things a newcomer must know
 - **JDK:** this PC has JDK 22 only (the project targets 17); builds pass with it.

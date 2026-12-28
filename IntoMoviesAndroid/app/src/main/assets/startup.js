@@ -8,6 +8,10 @@
   let attempt = null;
   let panel = null;
   let inPip = false;
+  let appPaused = false;
+  let advancing = null;
+  let expanded = false;
+  let expandTimer = null;
   // A series shares its language across episodes and servers. Only use the
   // site's own title ID, and only when the embedded player's path agrees.
   let titleKey, language;
@@ -107,7 +111,7 @@
   function switchFromWave(item) {
     const frame = item.frame, record = item.episode;
     if (attempt !== item || item.src !== frame.src || !frame.isConnected ||
-        currentFrame() !== frame || document.hidden || inPip || panel || record.triedOther ||
+        currentFrame() !== frame || document.hidden || appPaused || inPip || panel || record.triedOther ||
         !/^https:\/\/embedwave\.cc\//.test(frame.src) || serverName() !== 'Wave') return;
     const servers = serverButtons(frame);
     const server = servers.find(b => b.textContent.trim() === 'VidSrc' &&
@@ -145,7 +149,7 @@
   // VidSrc sometimes waits at a Play screen. Only activate its landing
   // button, never toggle an existing video or resume one the viewer paused.
   function startLanding(item, remaining) {
-    if (!isCurrent(item) || document.hidden || inPip || panel || serverName() !== 'VidSrc') return;
+    if (!isCurrent(item) || document.hidden || appPaused || inPip || panel || serverName() !== 'VidSrc') return;
     item.frame.contentWindow.postMessage({imMedia:'startLanding'}, '*');
     if (remaining > 1) item.landingTimer = setTimeout(() => startLanding(item, remaining - 1), 1000);
   }
@@ -253,7 +257,8 @@
   // never changes providers or interrupts playback until the viewer confirms.
   function chooseServer() {
     const frame = currentFrame();
-    const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+    const fullscreen = document.fullscreenElement || document.webkitFullscreenElement ||
+      (expanded && frame?.closest('[data-tv-fullscreen]'));
     if (!tv || !frame || panel || !fullscreen || fullscreen === frame || !fullscreen.contains(frame)) return false;
     const options = serverButtons(frame)
       .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
@@ -294,22 +299,280 @@
     return true;
   }
 
+  // The site's anime Next button keeps playing. Its series pickers instead
+  // close the player and render a fresh Play button after the transition.
+  const episodeField = (page, name) => page.querySelector(
+    '.episode-controls select[aria-label="' + name + '"],.episode-controls button.tv-select[aria-label^="' + name + ':"]');
+  const fieldLabel = field => field?.tagName === 'SELECT' ? field.value : field?.textContent.trim();
+  const episodeNumber = label => Number(/^(?:Episode\s+)?(\d+)\b/.exec(label || '')?.[1]);
+  const waitForRender = (delay = 40) => new Promise(resolve => setTimeout(resolve, delay));
+
+  // Series temporarily replace the player with the watch page while a
+  // season loads. Cover that gap without exposing the underlying buttons.
+  function showEpisodeWait(item, season) {
+    if (!document.body || !(phoneFullscreen || (tv && (document.fullscreenElement ||
+        document.webkitFullscreenElement || item.frame.closest('[data-tv-fullscreen]'))))) return;
+    const note = item.wait = document.createElement('div');
+    note.className = 'im-episode-wait';
+    note.setAttribute('role','status');
+    note.textContent = season ? 'Loading next season…' : 'Loading next episode…';
+    document.body.appendChild(note);
+  }
+
+  function hideEpisodeWait(item) {
+    if (!item?.wait) return;
+    item.wait.remove();
+    item.wait = null;
+  }
+
+  function cancelEpisodeWait() {
+    if (!advancing?.wait) return false;
+    hideEpisodeWait(advancing);
+    advancing = null;
+    return true;
+  }
+
+  // WebView removes its native fullscreen view along with the old iframe.
+  // Keep the phone in the same immersive mode and expand the site's player
+  // shell, which survives while the next episode and its controls load.
+  let phoneFullscreen = null;
+  function restoreInlinePlayer() {
+    if (tv || inPip || phoneFullscreen || document.fullscreenElement || document.webkitFullscreenElement) return;
+    const frame = currentFrame();
+    if (!frame?.scrollIntoView) return;
+    // The landscape scroll position can crop the top of the inline player
+    // when Android switches back to portrait after Back.
+    const align = () => {
+      if (frame !== currentFrame() || phoneFullscreen || inPip ||
+          document.fullscreenElement || document.webkitFullscreenElement) return;
+      // The shell includes the player and its server bar.
+      const shell = frame.closest('.player-shell') || frame;
+      const box = shell.getBoundingClientRect();
+      if (box.top < -1 && box.height <= window.innerHeight) {
+        shell.scrollIntoView({block:'start',behavior:'instant'});
+      }
+    };
+    requestAnimationFrame(align);
+    window.addEventListener('resize', align, {once:true});
+    setTimeout(() => window.removeEventListener('resize', align), 700);
+  }
+
+  function clearPhoneFullscreen() {
+    if (!phoneFullscreen) return;
+    hideEpisodeWait(phoneFullscreen.pending);
+    clearTimeout(phoneFullscreen.timer);
+    phoneFullscreen = null;
+    document.documentElement.classList.remove('im-phone-fullscreen');
+  }
+
+  function releasePhoneFullscreen() {
+    if (!phoneFullscreen) return;
+    clearPhoneFullscreen();
+    try { window.imEpisodeFullscreen?.postMessage('exit'); } catch (e) {}
+  }
+
+  async function keepPhoneFullscreen(item) {
+    const bridge = window.imEpisodeFullscreen;
+    if (!phoneFullscreen) {
+      if (!bridge) return;
+      const fs = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!fs || !(fs === item.frame || fs.contains(item.frame))) return;
+      const screen = phoneFullscreen = {page:item.page, search:location.search};
+      // Wait for Android to arm the handoff before changing the iframe.
+      // Losing the bridge must never block ordinary autoplay.
+      const ready = await new Promise(resolve => {
+        const timeout = setTimeout(() => resolve(false), 500);
+        try {
+          bridge.onmessage = event => {
+            clearTimeout(timeout);
+            resolve(event.data === 'ready');
+          };
+          bridge.postMessage('hold');
+        } catch (e) {
+          clearTimeout(timeout);
+          resolve(false);
+        }
+      });
+      try { bridge.onmessage = null; } catch (e) {}
+      if (phoneFullscreen !== screen) return;
+      if (!ready) return releasePhoneFullscreen();
+      document.documentElement.classList.add('im-phone-fullscreen');
+    }
+    phoneFullscreen.pending = item;
+  }
+
+  function playNext(item, number, button) {
+    item.nextEpisode = number;
+    // Start the missing-player timeout only once the season is ready.
+    if (phoneFullscreen?.pending === item) {
+      phoneFullscreen.timer = setTimeout(releasePhoneFullscreen, 10000);
+    }
+    button.click();
+  }
+
+  async function advanceEpisode(frame, captions) {
+    const item = attempt;
+    if (!item?.started || item.advanced || item.frame !== frame || frame.src !== item.src ||
+        currentFrame() !== frame || !frame.isConnected || document.hidden || appPaused || inPip || panel ||
+        document.querySelector('[data-tv-dialog]')) return;
+    const page = frame.closest('.watch-page');
+    const watch = /[?&]watch=(tv|anime)-(\d+)(?:&|$)/.exec(location.search);
+    const parts = item.episode.id.split('/');
+    if (!page || !watch || watch[1] !== parts[0] || watch[2] !== parts[1]) return;
+    const episode = episodeField(page, 'Episode');
+    if (!episode || episode.disabled || episodeNumber(fieldLabel(episode)) !== Number(parts[parts.length-1])) return;
+    item.advanced = true;
+    // The old iframe can disappear while the next season loads. Keep only
+    // the subtitle choices here, independent of the ended video's progress.
+    item.nextCaptions = captions || item.episode.captions;
+    const search = location.search;
+    const valid = () => advancing === item && page.isConnected && location.search === search &&
+      !document.hidden && !appPaused && !inPip && !panel && (!attempt || attempt === item && frame.src === item.src);
+    item.page = page;
+    advancing = item;
+    // Stop on a deliberate selection, navigation or another playback attempt.
+    const cancel = e => {
+      if (e.isTrusted && advancing === item && e.target !== item.wait) advancing = null;
+    };
+    const events = ['pointerdown','keydown','pagehide'];
+    events.forEach(name => window.addEventListener(name, cancel, true));
+    try {
+      if (parts[0] === 'anime') {
+        const next = Array.from(page.querySelectorAll('.episode-steps button')).find(b => b.textContent.trim() === 'Next');
+        if (!next || next.disabled || next.getAttribute('aria-disabled') === 'true') return;
+        if (!tv) await keepPhoneFullscreen(item);
+        if (!valid() || currentFrame() !== frame || next.disabled || next.isConnected === false) return;
+        playNext(item, Number(parts[2]) + 1, next);
+        return;
+      }
+      const season = episodeField(page, 'Season');
+      if (!season || season.disabled || (season.tagName === 'SELECT' && season.value !== parts[2])) return;
+      let expectedSeason = fieldLabel(season), expectedEpisode;
+      for (const name of ['Episode','Season']) {
+        const field = episodeField(page, name);
+        if (!valid() || !field || field.disabled || document.querySelector('[data-tv-dialog]')) return;
+        const native = field.tagName === 'SELECT';
+        let selected, dialog;
+        if (native) selected = field.options[field.selectedIndex];
+        else {
+          field.click();
+          await waitForRender();
+          const list = document.querySelector('[data-tv-dialog] [role="listbox"][aria-label="' + name + '"]');
+          if (!list || field.getAttribute('aria-expanded') !== 'true') return;
+          dialog = list.closest('[data-tv-dialog]');
+          selected = list.querySelector('[role="option"][aria-selected="true"]');
+        }
+        if (!valid()) return;
+        const next = selected?.nextElementSibling;
+        if (!next || next.disabled || next.getAttribute('aria-disabled') === 'true') {
+          if (dialog) {
+            dialog.querySelector('.tv-dialog-close')?.click();
+            await waitForRender();
+          }
+          if (!selected || next || name === 'Season') return;
+          continue;
+        }
+        const value = native ? next.value : next.textContent.trim();
+        if (name === 'Season') expectedSeason = value;
+        else expectedEpisode = value;
+        if (!tv) {
+          await keepPhoneFullscreen(item);
+          if (!valid() || currentFrame() !== frame || next.isConnected === false ||
+              selected.nextElementSibling !== next || (native && field.options[field.selectedIndex] !== selected)) return;
+        }
+        showEpisodeWait(item, name === 'Season');
+        if (native) {
+          field.value = value;
+          field.dispatchEvent(new Event('change', {bubbles:true}));
+        } else next.click();
+        break;
+      }
+      // Season changes also fetch the episode list. Wait for that list
+      // and the matching selection instead of guessing an episode URL.
+      // Respond quickly to local changes, then allow a slow season request
+      // the same 20 seconds as a player startup. Stop on a reported error.
+      for (let n = 0; n < 108; n++) {
+        await waitForRender(n < 10 ? 40 : 200);
+        if (!valid() || document.querySelector('[data-tv-dialog]')) return;
+        const play = page.querySelector('.detail-art .big-play');
+        const choice = episodeField(page, 'Episode');
+        if (!play || play.disabled || !choice || choice.disabled || currentFrame() ||
+            fieldLabel(episodeField(page, 'Season')) !== expectedSeason) {
+          if (page.querySelector('.error-text')?.textContent?.trim()) return;
+          continue;
+        }
+        const label = fieldLabel(choice);
+        if (!episodeNumber(label) || (expectedEpisode && label !== expectedEpisode)) return;
+        playNext(item, episodeNumber(label), play);
+        if (item.wait) await waitForRender();
+        return;
+      }
+    } finally {
+      hideEpisodeWait(item);
+      events.forEach(name => window.removeEventListener(name, cancel, true));
+      if (advancing === item && !item.nextEpisode) advancing = null;
+      if (!item.nextEpisode && phoneFullscreen?.pending === item) releasePhoneFullscreen();
+    }
+  }
+
+  // Expanded view belongs to the watch page. A quick server fallback can
+  // replace the iframe before we know whether native fullscreen was granted.
+  function syncExpanded() {
+    if (!tv || !window.__imFs) return;
+    const native = document.fullscreenElement || document.webkitFullscreenElement;
+    if (native || !document.querySelector('[data-tv-fullscreen]')) {
+      clearTimeout(expandTimer);
+      expandTimer = null;
+      const leaving = expanded && !native;
+      expanded = false;
+      if (leaving) window.__imFs(false);
+      return;
+    }
+    if (expanded || expandTimer) return;
+    expandTimer = setTimeout(() => {
+      expandTimer = null;
+      if (document.fullscreenElement || document.webkitFullscreenElement ||
+          !currentFrame()?.closest('[data-tv-fullscreen]')) return;
+      expanded = true;
+      window.__imFs(true);
+    }, 300);
+  }
+
   function sync() {
     const frame = currentFrame();
     if (attempt && frame === attempt.frame && frame.src === attempt.src) return;
     finish();
     attempt = null;
-    if (!frame || !frame.src || frame.src === 'about:blank') return;
+    if (!frame || !frame.src || frame.src === 'about:blank') {
+      if (!phoneFullscreen?.pending) releasePhoneFullscreen();
+      return;
+    }
     const item = attempt = {frame, src:frame.src, done:false, due:false};
     if (window.__imServerStatus) window.__imServerStatus(frame.src, false);
     const record = item.episode = episodeState(frame);
+    const autoNext = advancing && advancing.page === frame.closest('.watch-page') &&
+      record.id.startsWith(advancing.episode.id.split('/').slice(0,2).join('/') + '/') &&
+      record.id.endsWith('/' + advancing.nextEpisode);
+    if (autoNext) record.captions = advancing.nextCaptions;
+    if (phoneFullscreen) {
+      if (autoNext && phoneFullscreen.pending === advancing) {
+        clearTimeout(phoneFullscreen.timer);
+        phoneFullscreen.pending = null;
+        phoneFullscreen.episode = record.id;
+      } else if (phoneFullscreen.episode !== record.id || phoneFullscreen.page !== frame.closest('.watch-page')) {
+        releasePhoneFullscreen();
+      }
+      if (phoneFullscreen) window.__imFs(true);
+    }
+    advancing = null;
+    syncExpanded();
     const wave = /^https:\/\/embedwave\.cc\//.test(frame.src);
     const firstWave = wave && !record.triedOther;
     if (wave) showLoading(item, 'Waiting for Wave…');
     else if (record.autoStart && record.autoStart === serverName()) {
       showLoading(item, 'Trying ' + record.autoStart + '…');
     }
-    if ((tv || record.autoStart === 'VidSrc') && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
+    if ((tv || autoNext || record.autoStart === 'VidSrc') && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
       item.landingTimer = setTimeout(() => startLanding(item, 12), 750);
     }
     record.autoStart = null;
@@ -324,6 +587,7 @@
   }
 
   function key(name) {
+    if (name === 'back' && cancelEpisodeWait()) return true;
     if (!panel || !panel.element.isConnected) return false;
     if (panel.buttons) {
       const buttons = panel.buttons;
@@ -346,8 +610,38 @@
 
   window.__imStartup = {
     key,
+    cancelEpisodeWait,
+    ended:advanceEpisode,
+    exitPhoneFullscreen() {
+      clearPhoneFullscreen();
+      restoreInlinePlayer();
+    },
+    keepingExpanded:() => !!((expanded || expandTimer) && !document.fullscreenElement &&
+      !document.webkitFullscreenElement && attempt?.frame.closest('[data-tv-fullscreen]')),
+    setPaused(paused) {
+      appPaused = paused;
+      if (paused) {
+        hideEpisodeWait(advancing);
+        advancing = null;
+      }
+    },
     serverName,
     chooseServer,
+    // Keep the latest choice while the server iframe is replaced. The
+    // record belongs to this watch page and this movie or episode only.
+    updateCaptions(frame, prefs) {
+      if (attempt?.frame === frame && attempt.src === frame.src && frame === currentFrame()) {
+        attempt.episode.captions = prefs;
+        return true;
+      }
+      return false;
+    },
+    episodeCaptions(frame, defaults) {
+      if (attempt?.frame === frame && attempt.src === frame.src && frame === currentFrame()) {
+        if (!attempt.episode.captions && defaults) attempt.episode.captions = defaults();
+        return attempt.episode.captions;
+      }
+    },
     async replyLanguage(frame, port) {
       const item = attempt;
       const code = item && item.frame === frame && item.language ? await item.language : null;
@@ -379,6 +673,12 @@
     },
     started(frame) {
       if (attempt && attempt.frame === frame && frame.src === attempt.src) {
+        // The viewer may restart the episode while a picker or Android's
+        // fullscreen reply is pending. The next real end can advance again.
+        if (attempt.advanced && !attempt.nextEpisode) {
+          if (advancing === attempt) advancing = null;
+          attempt.advanced = false;
+        }
         attempt.started = true;
         if (tv) attempt.episode.names.add(serverName());
         if (window.__imServerStatus) window.__imServerStatus(frame.src, true);
@@ -414,6 +714,12 @@
     }
   };
   if (tv) window.addEventListener('keydown', event => {
+    if (advancing?.wait && /^(Arrow(Left|Right|Down|Up)|Enter|Escape)$/.test(event.key)) {
+      if (event.key === 'Escape') cancelEpisodeWait();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (!panel || !panel.element.contains(document.activeElement)) return;
     const keys = {ArrowLeft:'left', ArrowRight:'right', ArrowUp:'up', ArrowDown:'down', Enter:'ok', Escape:'back'};
     if (!key(keys[event.key])) return;
@@ -430,6 +736,10 @@
 
   const hasFrame = node => node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
   new MutationObserver(changes => {
+    if (phoneFullscreen && (!phoneFullscreen.page.isConnected || location.search !== phoneFullscreen.search)) {
+      releasePhoneFullscreen();
+    }
+    if (tv && changes.some(change => change.attributeName === 'data-tv-fullscreen')) syncExpanded();
     for (const change of changes) {
       if (change.type === 'attributes' ? change.target.tagName === 'IFRAME' :
           Array.from(change.addedNodes).some(hasFrame) || Array.from(change.removedNodes).some(hasFrame)) {
@@ -437,10 +747,17 @@
         break;
       }
     }
-  }).observe(document, {childList:true, subtree:true, attributeFilter:['src']});
+  }).observe(document, {childList:true, subtree:true, attributeFilter:['src','data-tv-fullscreen']});
   document.addEventListener('visibilitychange', refresh);
-  document.addEventListener('fullscreenchange', refresh);
+  if (tv) window.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement || document.webkitFullscreenElement) syncExpanded();
+  }, true);
+  document.addEventListener('fullscreenchange', () => {
+    refresh();
+    restoreInlinePlayer();
+  });
   window.addEventListener('pagehide', finish);
+  window.addEventListener('pagehide', releasePhoneFullscreen);
 
   function install() {
     const style = document.createElement('style');
@@ -452,6 +769,17 @@
       'dialog.im-startup{position:fixed}' +
       'dialog.im-startup::backdrop{background:transparent}' +
       '.watch-page .player{position:relative}' +
+      '.im-episode-wait{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;' +
+      'background:#000;color:white;font:500 clamp(16px,3vh,32px)/1.4 system-ui,sans-serif;touch-action:none}' +
+      'html.im-phone-fullscreen,html.im-phone-fullscreen body{overflow:hidden!important;background:black!important}' +
+      '.im-phone-fullscreen .watch-page{z-index:2147483646!important;transform:none!important;animation-duration:0s!important}' +
+      '.im-phone-fullscreen .watch-page .player-shell{position:fixed!important;inset:0!important;z-index:2147483647!important;' +
+      'background:black!important;overflow:hidden!important}' +
+      '.im-phone-fullscreen .player-shell .detail-art{visibility:hidden!important}' +
+      '.im-phone-fullscreen .watch-page :is(.player-shell,.player-frame,.player,.player iframe){' +
+      'width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;aspect-ratio:auto!important;' +
+      'padding:0!important;margin:0!important;border:0!important;border-radius:0!important;' +
+      'animation-duration:0s!important;animation-delay:0s!important;transform:none!important;transition:none!important}' +
       '.im-loading{pointer-events:none;bottom:10%;padding:.45em 1em}' +
       '.im-startup button{appearance:none;font:inherit;font-weight:600;min-height:max(44px,2.6em);' +
       'padding:.45em .8em;margin:.6em .2em 0;border:0;border-radius:10px;background:#343840;color:white}' +

@@ -116,6 +116,9 @@ public class MainActivity extends Activity {
     private androidx.swiperefreshlayout.widget.SwipeRefreshLayout refresh;
     private FrameLayout root;
     private View fullscreenView;
+    // Keep the WebView immersive between phone episodes after the native
+    // custom view disappears with its iframe.
+    private boolean episodeFullscreen;
     private boolean inlinePipReady;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
@@ -143,7 +146,7 @@ public class MainActivity extends Activity {
                     web.evaluateJavascript("window.__imTvImeClosed&&window.__imTvImeClosed()", null);
                 }
                 imeWasVisible = imeNow;
-                if (fullscreenView == null) {
+                if (!isPlayerFullscreen()) {
                     int types = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
                     if (!isTv) types |= WindowInsets.Type.ime();
                     android.graphics.Insets bars = insets.getInsets(types);
@@ -161,7 +164,7 @@ public class MainActivity extends Activity {
             });
         } else if (android.os.Build.VERSION.SDK_INT >= 28) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                if (fullscreenView != null && touchUi != null) {
+                if (isPlayerFullscreen() && touchUi != null) {
                     android.view.DisplayCutout dc = insets.getDisplayCutout();
                     touchUi.setCutoutInsets(dc != null ? dc.getSafeInsetLeft() : 0,
                             dc != null ? dc.getSafeInsetTop() : 0,
@@ -179,7 +182,7 @@ public class MainActivity extends Activity {
         refresh.addView(web, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         refresh.setOnChildScrollUpCallback((parent, child) -> web == null || web.getScrollY() > 0
-                || fullscreenView != null || (tvCursor != null && tvCursor.isInjecting()));
+                || isPlayerFullscreen() || (tvCursor != null && tvCursor.isInjecting()));
         refresh.setEnabled(!isTv);   // a TV has no pull gesture; Up at the top edge must not reload
         refresh.setDistanceToTriggerSync((int) (140 * dp));
         refresh.setOnRefreshListener(web::reload);
@@ -248,6 +251,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (view != web) return;
+                endEpisodeFullscreen();
                 setInlinePipReady(false);
                 cancelFallbackAutoplay();
                 if (offline != null) offline.onLoadStarted();
@@ -281,10 +285,14 @@ public class MainActivity extends Activity {
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
                 if (view != web) return true;
                 android.util.Log.w("IntoMovies", "WebView renderer exited, crashed=" + d.didCrash()
-                        + ", tv=" + isTv + ", fullscreen=" + (fullscreenView != null));
+                        + ", tv=" + isTv + ", fullscreen=" + isPlayerFullscreen());
                 // A dead renderer cannot service saveState, media commands or
                 // pending UI work while Android recreates this activity.
                 web = null;
+                if (episodeFullscreen) {
+                    episodeFullscreen = false;
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
                 webPaused = true;
                 playerBackRequest++;
                 nav.invalidateFocus();
@@ -350,6 +358,9 @@ public class MainActivity extends Activity {
                 cancelFallbackAutoplay();
                 if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
                 fullscreenView = v;
+                // A new native custom view takes over the existing session.
+                boolean continuing = episodeFullscreen;
+                endEpisodeFullscreen();
                 videoNav.reset();
                 fullscreenCallback = cb;
                 if (!isTv) v.addOnLayoutChangeListener(pipLayoutListener);
@@ -373,7 +384,7 @@ public class MainActivity extends Activity {
                         }
                     }, 700);
                 } else {
-                    if (touchUi != null) touchUi.onEnterFullscreen();
+                    if (!continuing && touchUi != null) touchUi.onEnterFullscreen();
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 }
                 tvCursor.setVideoMode(true);
@@ -394,23 +405,21 @@ public class MainActivity extends Activity {
                 playerBackRequest++;
                 backPending = false;
                 cancelFallbackAutoplay();
-                if (touchUi != null) touchUi.onExitFullscreen();
                 fullscreenView.removeOnLayoutChangeListener(pipLayoutListener);
                 root.removeView(fullscreenView);
                 fullscreenView = null;
                 videoNav.reset();
                 ui.removeCallbacks(holdTick);
                 web.setVisibility(View.VISIBLE);
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
-                updater.setVideoMode(isInPictureInPictureMode());
-                tvCursor.setVideoMode(false);
-                if (isTv) applyMode();
-                else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                setSystemBarsHidden(false);
-                updatePipParams();
-                if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
+                if (episodeFullscreen) {
+                    updatePipParams();
+                    setSystemBarsHidden(true);
+                } else {
+                    exitPlayerUi();
+                }
+                CustomViewCallback callback = fullscreenCallback;
                 fullscreenCallback = null;
+                if (callback != null) callback.onCustomViewHidden();
             }
 
             @Override
@@ -464,6 +473,7 @@ public class MainActivity extends Activity {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
             if (!isTv) {
+                installEpisodeFullscreen(siteOrigins);
                 installLockVisibility(siteOrigins);
                 installInlinePip(siteOrigins);
             }
@@ -525,7 +535,8 @@ public class MainActivity extends Activity {
                         "(function(){var a=document.activeElement;"
                                 + "var ed=a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'"
                                 + "||a.tagName==='SELECT'||a.isContentEditable);"
-                                + "var dlg=!!document.querySelector('[data-tv-dialog],.im-search-bar,[role=\"dialog\"],[aria-modal=\"true\"]');"
+                                + "var dlg=!!document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-episode-wait,"
+                                + ".im-search-bar,[role=\"dialog\"],[aria-modal=\"true\"]');"
                                 + "return (ed||dlg)?'1':'0';})()",
                         busy -> {
                             if (isFinishing() || isDestroyed() || !isTv || imeWasVisible
@@ -580,6 +591,45 @@ public class MainActivity extends Activity {
                 null, new ByteArrayInputStream(new byte[0]));
     }
 
+    private boolean isPlayerFullscreen() { return fullscreenView != null || episodeFullscreen; }
+
+    private void installEpisodeFullscreen(Set<String> siteOrigins) {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, "imEpisodeFullscreen", siteOrigins,
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (view != web || !isMainFrame || !isAllowedTop(sourceOrigin)) return;
+                    if ("exit".equals(message.getData())) {
+                        endEpisodeFullscreen();
+                    } else if ("hold".equals(message.getData())) {
+                        // Only extend a fullscreen session the viewer already entered.
+                        boolean allow = fullscreenView != null && !webPaused && !loadFailed
+                                && !isInPictureInPictureMode();
+                        if (allow) episodeFullscreen = true;
+                        replyProxy.postMessage(allow ? "ready" : "inline");
+                    }
+                });
+    }
+
+    private void endEpisodeFullscreen() {
+        if (!episodeFullscreen) return;
+        episodeFullscreen = false;
+        web.evaluateJavascript("window.__imStartup?.exitPhoneFullscreen()", null);
+        if (fullscreenView == null) exitPlayerUi();
+    }
+
+    private void exitPlayerUi() {
+        if (touchUi != null) touchUi.onExitFullscreen();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
+        updater.setVideoMode(isInPictureInPictureMode());
+        tvCursor.setVideoMode(false);
+        if (isTv) applyMode();
+        else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        setSystemBarsHidden(false);
+        updatePipParams();
+    }
+
     private void installLockVisibility(Set<String> siteOrigins) {
         if (!androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return;
@@ -590,7 +640,7 @@ public class MainActivity extends Activity {
         androidx.webkit.WebViewCompat.addWebMessageListener(web, "imLockVisibility", siteOrigins,
                 (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                     if (view == web && isMainFrame && isAllowedTop(sourceOrigin)
-                            && fullscreenView != null && touchUi != null) {
+                            && isPlayerFullscreen() && touchUi != null) {
                         touchUi.onPlayerControls(message.getData());
                     }
                 });
@@ -609,7 +659,7 @@ public class MainActivity extends Activity {
                 siteOrigins, (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                     // Only the site's top frame can classify the current gesture. Native motion
                     // events alone decide when to adjust either device setting and by how much.
-                    if (view == web && fullscreenView != null && touchUi != null && isMainFrame
+                    if (view == web && isPlayerFullscreen() && touchUi != null && isMainFrame
                             && isAllowedTop(sourceOrigin) && !isInPictureInPictureMode() && !webPaused) {
                         touchUi.reportSwipeTarget(message.getData(), super::dispatchTouchEvent);
                     }
@@ -679,7 +729,7 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && fullscreenView != null) setSystemBarsHidden(true);
+        if (hasFocus && isPlayerFullscreen()) setSystemBarsHidden(true);
         if (!hasFocus && fullscreenView != null) cancelFallbackAutoplay();
         if (!hasFocus) {
             if (touchUi != null) touchUi.cancelUnlockKey();
@@ -723,7 +773,7 @@ public class MainActivity extends Activity {
             return;
         }
         // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
-        if (!isLocked() && fullscreenView == null && nav.siteTv()) {
+        if (!isLocked() && !isPlayerFullscreen() && nav.siteTv()) {
             backPending = true;
             web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE, v -> {
                 backPending = false;
@@ -752,9 +802,13 @@ public class MainActivity extends Activity {
     }
 
     private void runBack(boolean siteOverlayOpen) {
-        switch (BackKeys.decide(isLocked(), fullscreenView != null, siteOverlayOpen, web.canGoBack())) {
+        switch (BackKeys.decide(isLocked(), isPlayerFullscreen(), siteOverlayOpen, web.canGoBack())) {
             case LOCKED: lastExitBackMs = 0; touchUi.showLockButton(); break;   // back does nothing while locked
-            case LEAVE_FULLSCREEN: lastExitBackMs = 0; web.getWebChromeClient().onHideCustomView(); break;
+            case LEAVE_FULLSCREEN:
+                lastExitBackMs = 0;
+                endEpisodeFullscreen();
+                if (fullscreenView != null) web.getWebChromeClient().onHideCustomView();
+                break;
             case CLOSE_SITE_OVERLAY: lastExitBackMs = 0; sendEscapeToPage(); break;
             case PAGE_BACK: lastExitBackMs = 0; web.goBack(); break;
             default: {
@@ -845,7 +899,7 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if (!isTv && docStartScripts && fullscreenView != null && !locked && handleMediaKey(e)) return true;
+        if (!isTv && docStartScripts && isPlayerFullscreen() && !locked && handleMediaKey(e)) return true;
         if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
                 && offline != null && offline.isVisible()) {
             int k = e.getKeyCode();
@@ -1163,7 +1217,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean canEnterPip() {
-        return fullscreenView != null || (inlinePipReady && !loadFailed);
+        return isPlayerFullscreen() || (inlinePipReady && !loadFailed);
     }
 
     private boolean hasPip() {
@@ -1178,9 +1232,10 @@ public class MainActivity extends Activity {
     private android.app.PictureInPictureParams pipParams() {
         android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
                 .setAspectRatio(new android.util.Rational(16, 9));
-        if (fullscreenView != null) {
+        if (isPlayerFullscreen()) {
             Rect source = new Rect();
-            if (fullscreenView.getGlobalVisibleRect(source) && !source.isEmpty()) b.setSourceRectHint(source);
+            View video = fullscreenView != null ? fullscreenView : web;
+            if (video.getGlobalVisibleRect(source) && !source.isEmpty()) b.setSourceRectHint(source);
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canEnterPip());
         return b.build();
@@ -1203,9 +1258,9 @@ public class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration cfg) {
         super.onPictureInPictureModeChanged(inPip, cfg);
         if (isTv || web == null) return;
-        String mode = !inPip ? "off" : fullscreenView == null ? "inline" : "fullscreen";
+        String mode = !inPip ? "off" : isPlayerFullscreen() ? "fullscreen" : "inline";
         web.evaluateJavascript("window.__imPip&&window.__imPip('" + mode + "')", null);
-        if (updater != null) updater.setVideoMode(inPip || fullscreenView != null);
+        if (updater != null) updater.setVideoMode(inPip || isPlayerFullscreen());
         if (!inPip) setInlinePipReady(false);
         if (inPip) {
             // Nothing but the video in the small window.
@@ -1257,8 +1312,12 @@ public class MainActivity extends Activity {
         super.onResume();
         if (web == null) return;
         backPending = false;
+        boolean wasPaused = webPaused;
         webPaused = false;
         web.onResume();
+        if (wasPaused && docStartScripts) {
+            web.evaluateJavascript("window.__imStartup?.setPaused(false)", null);
+        }
         deliverVoice();
         if (isTv) { ui.removeCallbacks(pollNav); ui.postDelayed(pollNav, POLL_MS); }
         if (updater != null) updater.onResume();

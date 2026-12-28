@@ -5,13 +5,15 @@ const fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('../../main/assets/startup.js'), 'utf8');
 
 function watch(tv = false, search = '', fetch) {
-  const window = {__imTv:tv, addEventListener() {}};
+  const window = {__imTv:tv, addEventListener() {}, removeEventListener() {}};
   window.top = window;
   const listeners = {};
+  const fullscreenTimers = new Map();
   const status = [];
   window.__imServerStatus = (src, started) => status.push([src, started]);
   const document = {
     readyState:'complete',
+    querySelector:()=>null,
     addEventListener(name, handler) { listeners[name] = handler; },
     querySelectorAll:() => frame ? [frame] : [],
     createElement:tag => ({
@@ -25,22 +27,24 @@ function watch(tv = false, search = '', fetch) {
     }),
     head:{appendChild() {}}
   };
-  let sync, frame, timer, panel, notice;
+  let sync, frame, timer, panel, notice, elapsed = 0;
   const clicks = [], landing = [], media = [];
   const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
     textContent, isConnected:true, getAttribute:key => String(key === 'aria-checked' && index === 0),
     focus() { document.activeElement = this; },
     click() { clicks.push(textContent); }
   }));
-  const page = {querySelectorAll:() => buttons};
+  const page = {isConnected:true,querySelectorAll:() => buttons};
   const player = {appendChild(el) {
     if (el.className === 'im-loading') notice = el;
     else panel = el;
   }};
   vm.runInNewContext(source, {
-    document, window, location:{hostname:'intomovies.vercel.app', search}, URL, fetch,
+    document, window, location:{hostname:'intomovies.vercel.app', search}, URL, Event, fetch,
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
+      if (delay === 40 || delay === 200) { elapsed += delay; queueMicrotask(fn); return fn; }
+      if ([300,500,10000].includes(delay)) { fullscreenTimers.set(fn,delay); return fn; }
       if (delay === 6000) return fn;
       if (delay === 750 || delay === 1000) { landing.push(fn); return fn; }
       assert.ok(delay === 12000 || delay === 20000);
@@ -50,6 +54,7 @@ function watch(tv = false, search = '', fetch) {
       return fn;
     },
     clearTimeout(fn) {
+      fullscreenTimers.delete(fn);
       if (timer === fn) timer = undefined;
       if (landing.includes(fn)) landing.splice(landing.indexOf(fn),1);
     }
@@ -63,7 +68,19 @@ function watch(tv = false, search = '', fetch) {
     return frame;
   }
   return {
-    ...window.__imStartup, buttons, clicks, load, document, listeners, status,
+    ...window.__imStartup, buttons, clicks, load, document, listeners, status, window, page,
+    elapsed:()=>elapsed,
+    expandedChanged:()=>sync([{type:'attributes',attributeName:'data-tv-fullscreen',target:player}]),
+    expireFullscreen(delay) {
+      for (const [fn,ms] of fullscreenTimers) {
+        if (delay === ms) { fullscreenTimers.delete(fn); fn(); }
+      }
+    },
+    unload() {
+      frame.isConnected = false;
+      frame = null;
+      sync([{type:'childList',addedNodes:[],removedNodes:[{nodeType:1,tagName:'IFRAME'}]}]);
+    },
     media, tickLanding:() => landing.shift()?.(),
     deadline:() => timer?.delay,
     loading:() => notice?.isConnected ? notice.textContent : '',
@@ -71,6 +88,289 @@ function watch(tv = false, search = '', fetch) {
     visible:() => panel?.isConnected ? panel.children : []
   };
 }
+
+test('anime advances once on the active episode, respecting the final episode and open controls', async () => {
+  for (const reason of ['playing','last','movie','stale','hidden','pip','dialog','unstarted','different']) {
+    const w = watch(true,reason === 'movie' ? '?watch=movie-5' : '?watch=anime-5');
+    w.window.__imPlaybackKey = ()=>reason === 'movie' ? 'movie/5' : 'anime/5/3';
+    const frame = w.load('https://vidnest.fun/anime/5/3/sub');
+    if (reason !== 'unstarted') w.started(frame);
+    if (reason === 'stale') w.load('https://vidnest.fun/anime/5/4/sub');
+    if (reason === 'hidden') w.document.hidden = true;
+    if (reason === 'pip') w.setPip(true);
+    if (reason === 'dialog') w.document.querySelector = ()=>({});
+    w.page.querySelector = ()=>({textContent:reason === 'different' ? 'Episode 4' : 'Episode 3'});
+    const next = {textContent:'Next',disabled:reason === 'last',getAttribute:()=>null,click:()=>w.clicks.push('next')};
+    w.page.querySelectorAll = ()=>[next];
+    await w.ended(frame);
+    await w.ended(frame);
+    assert.deepEqual(w.clicks,reason === 'playing' ? ['next'] : [],reason);
+  }
+});
+
+function phoneFullscreen(w, frame, reply = 'ready') {
+  const classes = new Set(), messages = [], signals = [];
+  w.document.documentElement = {classList:{add:name=>classes.add(name),remove:name=>classes.delete(name)}};
+  w.document.fullscreenElement = frame;
+  w.window.__imFs = on=>signals.push(on);
+  w.window.imEpisodeFullscreen = {
+    postMessage(name) {
+      messages.push(name);
+      if (name === 'hold' && reply) this.onmessage({data:reply});
+    }
+  };
+  return {messages,signals,active:()=>classes.has('im-phone-fullscreen')};
+}
+
+test('phone keeps anime fullscreen over repeated replacements until Back, then continues inline', async () => {
+  const w = watch(false,'?watch=anime-5');
+  w.window.__imPlaybackKey = url=>url.match(/anime\/5\/\d+/)[0];
+  let number = 1, frame;
+  const load = () => {
+    frame = w.load('https://vidnest.fun/anime/5/'+number+'/dub');
+    w.started(frame);
+  };
+  load();
+  const screen = phoneFullscreen(w,frame);
+  w.page.querySelector = ()=>({textContent:'Episode '+number});
+  w.page.querySelectorAll = ()=>[{textContent:'Next',getAttribute:()=>null,click() {
+    w.document.fullscreenElement = null;
+    w.unload();
+    number++;
+    load();
+  }}];
+  await w.ended(frame);
+  await w.ended(frame);
+  w.expireFullscreen(10000);
+  assert.equal(number,3);
+  assert.equal(screen.active(),true);
+  assert.deepEqual(screen.messages,['hold']);
+  assert.deepEqual(screen.signals,[true,true]);
+  w.exitPhoneFullscreen();
+  await w.ended(frame);
+  assert.equal(number,4);
+  assert.equal(screen.active(),false);
+  assert.deepEqual(screen.messages,['hold']);
+});
+
+test('phone handles a denied or late fullscreen reply, a missing episode and navigation while waiting', async () => {
+  for (const reason of ['denied','timeout','broken','missing','leave','back','other']) {
+    const w = watch(false,'?watch=anime-5');
+    w.window.__imPlaybackKey = ()=>'anime/5/3';
+    const frame = w.load('https://vidnest.fun/anime/5/3/sub');
+    w.started(frame);
+    const screen = phoneFullscreen(w,reason === 'other' ? {contains:()=>false} : frame,null);
+    if (reason === 'broken') w.window.imEpisodeFullscreen.postMessage = name=>{
+      screen.messages.push(name);
+      throw Error('bridge disconnected');
+    };
+    w.page.querySelector = ()=>({textContent:'Episode 3'});
+    w.page.querySelectorAll = ()=>[{textContent:'Next',getAttribute:()=>null,click:()=>w.clicks.push('next')}];
+    const done = w.ended(frame);
+    if (reason !== 'other') {
+      assert.deepEqual(w.clicks,[]);
+      if (reason === 'leave') w.page.isConnected = false;
+      if (reason === 'back') w.exitPhoneFullscreen();
+      if (reason === 'timeout') w.expireFullscreen(500);
+      else if (reason !== 'broken') w.window.imEpisodeFullscreen.onmessage({data:reason === 'denied' ? 'inline' : 'ready'});
+    }
+    await done;
+    assert.deepEqual(w.clicks,reason === 'leave' ? [] : ['next'],reason);
+    assert.equal(screen.active(),reason === 'missing',reason);
+    w.expireFullscreen(10000);
+    assert.equal(screen.active(),false,reason);
+    assert.deepEqual(screen.messages,reason === 'other' ? [] : reason === 'back' ? ['hold'] : ['hold','exit'],reason);
+  }
+});
+
+test('a deliberate replay during a phone fullscreen request wins, and its next ending can still advance', async () => {
+  for (const interrupted of ['replay','pip','paused']) {
+    const w = watch(false,'?watch=anime-5');
+    w.window.__imPlaybackKey = ()=>'anime/5/3';
+    const frame = w.load('https://vidnest.fun/anime/5/3/sub');
+    w.started(frame);
+    const screen = phoneFullscreen(w,frame,null);
+    w.page.querySelector = ()=>({textContent:'Episode 3'});
+    w.page.querySelectorAll = ()=>[{textContent:'Next',getAttribute:()=>null,click:()=>w.clicks.push('next')}];
+    const end = w.ended(frame);
+    if (interrupted === 'replay') w.started(frame);
+    if (interrupted === 'pip') w.setPip(true);
+    if (interrupted === 'paused') w.setPaused(true);
+    w.window.imEpisodeFullscreen.onmessage({data:'ready'});
+    await end;
+    assert.deepEqual(w.clicks,[],interrupted);
+    assert.equal(screen.active(),false);
+    w.setPip(false);
+    w.setPaused(false);
+    w.started(frame);
+    const replayEnd = w.ended(frame);
+    w.window.imEpisodeFullscreen.onmessage({data:'ready'});
+    await replayEnd;
+    assert.deepEqual(w.clicks,['next']);
+  }
+});
+
+test('slow season loading survives tapping its status, and cancels on Back, Android pause or an error', async () => {
+  for (const reason of ['tap','back','pause','failed','timeout']) {
+    const w = wavePage(false);
+    const frame = w.wave(2);
+    w.started(frame);
+    const screen = phoneFullscreen(w,frame);
+    let note, tap;
+    w.document.body = {appendChild(el){note=el;}};
+    w.window.addEventListener = (type,fn)=>{ if (type === 'pointerdown') tap=fn; };
+    const episode = {tagName:'SELECT',value:'2',selectedIndex:0,options:[{}]};
+    const season = {tagName:'SELECT',value:'1',selectedIndex:0,
+      options:[{nextElementSibling:{value:'2',getAttribute:()=>null}}],dispatchEvent(){
+        w.document.fullscreenElement = null;
+        w.unload();
+        assert.equal(note.textContent,'Loading next season…');
+        if (reason === 'tap') tap({isTrusted:true,target:note});
+        if (reason === 'back') assert.equal(w.cancelEpisodeWait(),true);
+        if (reason === 'pause') { w.setPaused(true); w.setPaused(false); }
+        episode.value = '1';
+      }};
+    const play = {get disabled(){return reason === 'timeout' || w.elapsed() < 9500;},click(){
+      w.clicks.push('play');
+      w.load('https://embedwave.cc/embed/tv/8592/2/1');
+    }};
+    w.page.querySelector = s=>s.includes('Episode') ? episode : s.includes('Season') ? season :
+      s === '.error-text' ? (reason === 'failed' ? {textContent:'Load failed'} : null) : play;
+    await w.ended(frame);
+    assert.equal(note.isConnected,false);
+    assert.equal(screen.active(),reason === 'tap',reason);
+    assert.deepEqual(w.clicks,reason === 'tap' ? ['play'] : [],reason);
+    if (reason === 'timeout') assert.equal(w.elapsed(),20000);
+    if (reason === 'failed') assert.ok(w.elapsed() < 500);
+  }
+});
+
+test('TV expanded controls follow fast server fallback and a second denied fullscreen request', () => {
+  const w = wavePage(true), states = [];
+  let shell = true;
+  w.document.querySelector = s=>s === '[data-tv-fullscreen]' && shell ? {} : null;
+  w.window.__imFs = value=>states.push(value);
+  w.wave(2);
+  w.load('https://vidsrc.to/embed/tv/8592/1/2');
+  w.expireFullscreen(300);
+  assert.ok(w.keepingExpanded());
+  shell = false;
+  w.expandedChanged();
+  assert.equal(w.keepingExpanded(),false);
+  shell = true;
+  w.expandedChanged();
+  w.expireFullscreen(300);
+  assert.deepEqual(states,[true,false,true]);
+});
+
+test('autoplay keeps captions through consecutive anime episodes and a server fallback only on the same watch page', async () => {
+  for (const tv of [false,true]) {
+    const w = watch(tv,'?watch=anime-5');
+    w.window.__imPlaybackKey = src => 'anime/5/' + src.split('/').at(-2);
+    let ep = 1, frame;
+    const load = (n,server='vidnest.fun') => w.load('https://' + server + '/anime/5/' + n + '/sub');
+    w.page.querySelector = ()=>({textContent:'Episode ' + ep});
+    w.page.querySelectorAll = s => s.includes('episode-steps') ? [{textContent:'Next',getAttribute:()=>null,
+      click(){frame=load(++ep);}}] : w.buttons;
+    frame = load(ep);
+    assert.equal(w.episodeCaptions(frame),undefined);
+    for (const prefs of [{language:'spa',timing:0.5},{language:'off',timing:0}]) {
+      const prior = frame;
+      w.started(prior);
+      await w.ended(prior,prefs);
+      assert.notEqual(frame,prior);
+      assert.equal(w.episodeCaptions(prior),undefined);
+      w.started(frame);
+      assert.deepEqual(w.episodeCaptions(frame),prefs);
+      frame = load(ep,'another.example');
+      assert.deepEqual(w.episodeCaptions(frame),prefs);
+    }
+    assert.equal(w.episodeCaptions(load(ep+1)),undefined);
+  }
+});
+
+test('series select the next option, wait for Play and start VidSrc on phones without replaying a finale', async () => {
+  for (const reason of ['episode','season','finale','leave']) {
+    const w = wavePage(false);
+    const frame = w.load('https://vidsrc.to/embed/tv/8592/1/6');
+    w.started(frame);
+    const screen = phoneFullscreen(w,frame);
+    w.buttons[0].getAttribute = ()=>'false';
+    w.buttons[3].getAttribute = k=>String(k === 'aria-checked');
+    const field = (value,next) => ({
+      tagName:'SELECT', value, selectedIndex:0,
+      options:[{nextElementSibling:next && {value:next,getAttribute:()=>null}}],
+      dispatchEvent(event) {
+        assert.equal(event.type,'change');
+        assert.ok(event.bubbles);
+        assert.equal(screen.active(),true);
+        w.document.fullscreenElement = null;
+        w.unload();
+        if (reason === 'leave') w.page.isConnected = false;
+        if (reason === 'season') ep.value = '1';
+      }
+    });
+    const ep = field('6',reason !== 'season' && reason !== 'finale' ? '7' : null);
+    const season = field('1',reason === 'season' ? '2' : null);
+    let replacement;
+    const play = {click() {
+      w.clicks.push(season.value + '/' + ep.value);
+      replacement = w.load('https://vidsrc.to/embed/tv/8592/' + season.value + '/' + ep.value);
+    }};
+    w.page.querySelector = s=>s.includes('Episode') ? ep : s.includes('Season') ? season : play;
+    const prefs = {language:'French',timing:-0.2,wave:{Size:1,Lift:11}};
+    await w.ended(frame,prefs);
+    if (replacement) assert.deepEqual(w.episodeCaptions(replacement),prefs);
+    w.tickLanding();
+    const expected = reason === 'episode' ? ['1/7'] : reason === 'season' ? ['2/1'] : [];
+    assert.deepEqual(w.clicks,expected,reason);
+    assert.deepEqual(w.media,expected.length ? ['startLanding'] : [],reason);
+    w.expireFullscreen(10000);
+    assert.equal(screen.active(),!!expected.length,reason);
+    assert.deepEqual(screen.messages,reason === 'finale' ? [] : reason === 'leave' ? ['hold','exit'] : ['hold']);
+    if (expected.length) {
+      w.unload();
+      assert.equal(screen.active(),false);
+      assert.deepEqual(screen.messages,['hold','exit']);
+    }
+  }
+});
+
+test('server changes share the latest captions only within the same movie or episode', () => {
+  for (const tv of [false,true]) for (const path of ['movie/5','tv/5/2/7']) {
+    const w = watch(tv);
+    const wave = w.load('https://embedwave.cc/embed/' + path);
+    w.started(wave);
+    const prefs = {language:'French',timing:0.5,wave:{Size:2},vid:{'--sub-scale':'1.5'}};
+    w.updateCaptions(wave,prefs);
+    const vid = w.load('https://vidsrc.to/embed/' + path);
+    w.started(vid);
+    w.updateCaptions(wave,{language:'English'});
+    assert.equal(w.episodeCaptions(wave),undefined);
+    assert.deepEqual(w.episodeCaptions(vid),prefs);
+    w.updateCaptions(vid,{language:'off',timing:0});
+    const back = w.load(wave.src);
+    assert.deepEqual(w.episodeCaptions(back),{language:'off',timing:0});
+    const other = w.load(wave.src.replace(/.$/,'8'));
+    assert.equal(w.episodeCaptions(other),undefined);
+  }
+});
+
+test('only the active player can load device defaults and an in-page change takes precedence', () => {
+  for (const tv of [false,true]) {
+    const w = watch(tv);
+    const wave = w.load('https://embedwave.cc/embed/movie/5');
+    const vid = w.load('https://vidsrc.to/embed/movie/5');
+    let reads = 0;
+    const defaults = () => {reads++;return {language:'off'};};
+    assert.equal(w.updateCaptions(wave,{language:'English'}),false);
+    assert.equal(w.episodeCaptions(wave,defaults),undefined);
+    assert.deepEqual(w.episodeCaptions(vid,defaults),{language:'off'});
+    assert.equal(w.updateCaptions(vid,{language:'spa'}),true);
+    assert.deepEqual(w.episodeCaptions(w.load(wave.src),defaults),{language:'spa'});
+    assert.equal(reads,1);
+  }
+});
 
 test('only the current title and server get original language, shared across episodes', async () => {
   const requests = [], replies = [];

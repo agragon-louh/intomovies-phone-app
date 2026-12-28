@@ -439,8 +439,17 @@
   // A pointer tap on a player can leave DOM focus inside another origin.
   window.__imRestoreFocus = function () {
     if (!document.documentElement.classList.contains('tv-mode') ||
-        document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-startup')) return;
+        document.querySelector('[data-tv-dialog],.im-startup')) return;
     var active = document.activeElement;
+    if (document.querySelector('[data-tv-fullscreen]')) {
+      // In the expanded player Android sends keys to the focused document.
+      // Return them to the top window after a pointer tap or provider focus.
+      if (!document.fullscreenElement && !document.webkitFullscreenElement &&
+          document.documentElement.classList.contains('im-fs') && active?.matches('.watch-page .player iframe')) {
+        active.blur();
+      }
+      return;
+    }
     if (active && active !== document.body && active.tagName !== 'IFRAME' && active.tabIndex >= 0) return;
     var el = document.querySelector('.tv-fullscreen-toggle,.big-play:not(:disabled)') ||
       document.querySelector('.nav-pills [aria-current="page"]');
@@ -461,6 +470,7 @@
   // Return from a deep shelf to the selected tab with a single Back. Android
   // calls this through its existing overlay probe. Escape covers keyboards.
   window.__imBackToTabs = function () {
+    if (window.__imStartup?.cancelEpisodeWait?.()) return true;
     if (window.__imCancelClear && window.__imCancelClear()) return true;
     var active = document.activeElement;
     if (!active || !active.closest || !active.closest('main') ||

@@ -16,15 +16,15 @@ function el(tag, extra = {}) {
     closest: () => null, querySelector: () => null,
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
     contains(node) { return this === node || this.children.some(child => child.contains(node)); },
-    addEventListener(k, fn) { handlers[k] = fn; },
-    removeEventListener(k, fn) { if (handlers[k] === fn) delete handlers[k]; },
-    emit(k, event) { handlers[k]?.(event); },
+    addEventListener(k, fn) { (handlers[k] ??= new Set()).add(fn); },
+    removeEventListener(k, fn) { handlers[k]?.delete(fn); },
+    emit(k, event) { for (const fn of handlers[k] || []) fn(event); },
     getBoundingClientRect: () => ({width:1920, height:1080, left:0, top:0, bottom:1080, right:1920}),
     getClientRects: () => [{}]
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports, search = '') {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports, search = '', localStorage) {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -37,7 +37,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   const dispatchDocument = document.emit;
   document.emit = (name, event) => {
     if (name.startsWith('touch')) window.emit(name, event);
-    if (['playing','waiting','stalled'].includes(name)) window.emit(name, {type:name, ...event});
+    if (['playing','ended','waiting','stalled'].includes(name)) window.emit(name, {type:name, ...event});
     dispatchDocument(name, event);
   };
   window.top = window.parent = parent || window;
@@ -82,10 +82,13 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
   }
   const observers = [], frames = [];
   vm.runInNewContext(src, {
-    document, window, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname,search},
+    document, window, localStorage, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname,search},
     MutationObserver:class {
       constructor(fn) { this.fn = fn; }
-      observe(root, opts) { if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn); }
+      observe(root, opts) {
+        if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn);
+        if (opts.attributeFilter?.includes('class')) root.notifyClass = this.fn;
+      }
       disconnect() {}
     },
     requestAnimationFrame(fn) { if (pipReports) frames.push(fn); },
@@ -256,6 +259,185 @@ test('a nested player reports startup on window capture even when document never
     child.window.emit('playing', {type:'playing', target:film});
     assert.equal(reports.filter(data => data.imStarted).length, 1);
   }
+});
+
+test('only a started, visible episode ending at its duration reports completion once', () => {
+  for (const tv of [false,true]) {
+    for (const scenario of ['ok','paused','failed','hidden','short','replaced','early','unstarted']) {
+      const reports = [];
+      const m = make(tv, {postMessage:data=>reports.push(data)});
+      const v = Object.assign(m.video(),{paused:false,readyState:4});
+      m.nodes.push(v);
+      if (scenario !== 'unstarted') m.document.emit('playing',{target:v});
+      v.ended = true;
+      v.currentTime = v.duration;
+      if (scenario === 'short') v.duration = v.currentTime = 15;
+      if (scenario === 'failed') v.error = {};
+      if (scenario === 'early') v.currentTime = 100;
+      if (scenario === 'hidden') m.document.hidden = true;
+      if (scenario === 'replaced') m.nodes[0] = m.video();
+      const event = scenario === 'paused' ? 'pause' : 'ended';
+      m.document.emit(event,{target:v});
+      m.document.emit(event,{target:v});
+      assert.equal(reports.filter(d=>d.imEnded).length,scenario === 'ok' ? 1 : 0,scenario);
+    }
+  }
+});
+
+test('Android background pause cancels autoplay on the watch page, while a media pause does not', () => {
+  const site = make(false,null,false,'intomovies.vercel.app'), states = [];
+  site.window.__imStartup = {setPaused:value=>states.push(value)};
+  site.window.__imMedia('pauseActive');
+  assert.deepEqual(states,[]);
+  site.window.__imMedia('pause');
+  assert.deepEqual(states,[true]);
+});
+
+test('only active nested frames can carry and request the next episode’s subtitle preferences', () => {
+  const prefs = {language:'spa',timing:0.5,vid:{'--sub-color':'rgba(255,255,0,1)'},wave:{Size:1}};
+  const site = make(false);
+  const relay = make(false,{postMessage:(data,origin,ports)=>site.window.emit('message',{source:relay.window,data,ports})});
+  const outer = el('iframe',{contentWindow:relay.window});
+  site.nodes.push(outer);
+  const active = el('iframe',{contentWindow:{}}),old = el('iframe',{contentWindow:{}});
+  relay.nodes.push(active,old);
+  relay.document.fullscreenElement = active;
+  let saved,reply;
+  site.window.__imStartup = {ended(frame,value){assert.equal(frame,outer);saved=value;},episodeCaptions:()=>saved};
+  const data = {imEnded:true,captions:{...prefs,at:1308,file:'movie.srt',cues:['text'],
+    vid:{...prefs.vid,'--sub-url':'url(https://example.org/file)',opacity:'0'},wave:{Size:1,Edge:300}}};
+  const send = frame=>relay.window.emit('message',{source:frame.contentWindow,data});
+  send(old);
+  assert.equal(saved,undefined);
+  send(active);
+  const request = frame=>relay.window.emit('message',{source:frame.contentWindow,data:{imEpisodeCaptions:true},
+    ports:[{postMessage:value=>{reply=value;},close(){}}]});
+  request(old);
+  assert.equal(reply,undefined);
+  request(active);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply)),prefs);
+  site.window.__imStartup.updateCaptions = (frame,value)=>{assert.equal(frame,outer);saved=value;};
+  const update = frame=>relay.window.emit('message',{source:frame.contentWindow,
+    data:{imCaptionUpdate:{language:'off',timing:0,file:'file.srt'}}});
+  update(old);
+  assert.equal(saved.language,'spa');
+  update(active);
+  request(active);
+  assert.deepEqual({...reply},{language:'off',timing:0});
+});
+
+// Relaunch with a new catalogue and nested player. Only first-party storage
+// survives, as when an Android WebView is destroyed and rebuilt.
+function reopenCaptions(tv, store, path = 'tv/5/1/1', server = 'embedwave.cc', current = true) {
+  const site = make(tv,null,false,'intomovies.vercel.app',null,'?watch=tv-5',store);
+  const relay = make(tv,{postMessage:(data,origin,ports)=>site.window.emit('message',{source:relay.window,data,ports})});
+  const frame = el('iframe',{src:'https://' + server + '/embed/' + path,contentWindow:relay.window,closest:()=>({})});
+  const inner = el('iframe',{contentWindow:{}});
+  site.nodes.push(frame);
+  relay.nodes.push(inner);
+  site.window.__imStartup = {
+    updateCaptions:f=>current && f === frame,
+    episodeCaptions:(f,defaults)=>current && f === frame && defaults()
+  };
+  const send = (data,ports)=>relay.window.emit('message',{source:inner.contentWindow,data,ports});
+  return {
+    change:(imCaptionUpdate,imCaptionEdits)=>send({imCaptionUpdate,imCaptionEdits}),
+    removeHistory(id) {
+      const poster = {getAttribute:()=>'hist-'+id};
+      const button = {matches:()=>false,closest:()=>({querySelector:()=>poster}),isConnected:true};
+      site.window.emit('click',{type:'click',target:{closest:s=>s.includes('.remove-button')?button:null}});
+      button.isConnected = false;
+      site.advance(250);
+    },
+    read() {
+      let reply;
+      send({imEpisodeCaptions:true},[{postMessage:value=>{reply=JSON.parse(JSON.stringify(value));},close(){}}]);
+      return reply;
+    }
+  };
+}
+
+function captionStorage() {
+  const data = new Map();
+  return {getItem:key=>data.get(key),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+}
+
+test('phone and TV relaunch restore Wave and VidSrc choices, with separate movie and series delays', () => {
+  for (const tv of [false,true]) {
+    const store = captionStorage();
+    const style = {vid:{'--sub-scale':'1.5','--sub-color':'yellow'},wave:{Size:2,Background:1,edgeStyle:'Shadow',Lift:10}};
+    const first = {language:'French',timing:-0.5,...style};
+    reopenCaptions(tv,store).change(first,{language:true,timing:true,appearance:true});
+    const vid = reopenCaptions(tv,store,'tv/5/2/3','vidsrc.to');
+    assert.deepEqual(vid.read(),first);
+    vid.change({language:'off',timing:0},{language:true});
+    const film = reopenCaptions(tv,store,'movie/5');
+    assert.deepEqual(film.read(),{language:'off',timing:0,...style});
+    film.change({language:'English',timing:1.2},{timing:true});
+    assert.deepEqual(reopenCaptions(tv,store,'movie/5','vidsrc.to').read(),{language:'off',timing:1.2,...style});
+    const back = reopenCaptions(tv,store);
+    assert.deepEqual(back.read(),{language:'off',timing:-0.5,...style});
+    back.change({language:'spa',label:'Spanish',timing:0},{language:true,timing:true});
+    assert.deepEqual(reopenCaptions(tv,store).read(),{language:'spa',label:'Spanish',timing:0,...style});
+  }
+});
+
+test('removing a title clears its subtitle delay and leaves language and other titles alone', () => {
+  const store = captionStorage();
+  reopenCaptions(false,store).change({language:'off',timing:0.5},{language:true,timing:true});
+  const film = reopenCaptions(false,store,'movie/5');
+  film.change({timing:0.75},{timing:true});
+  film.removeHistory('movie-5');
+  assert.deepEqual(reopenCaptions(false,store,'movie/5').read(),{language:'off',timing:0});
+  assert.deepEqual(reopenCaptions(false,store).read(),{language:'off',timing:0.5});
+});
+
+test('provider defaults, unavailable languages and stale players cannot overwrite device choices', () => {
+  const store = captionStorage();
+  const player = reopenCaptions(false,store);
+  const defaults = {language:'eng',label:'English',timing:0,vid:{'--sub-scale':'1'}};
+  player.change(defaults);
+  assert.equal(reopenCaptions(false,store).read(),null);
+  player.change({...defaults,liftPx:45,opacity:0.5},{appearance:true});
+  assert.deepEqual(reopenCaptions(false,store).read(),{vid:defaults.vid,liftPx:45,opacity:0.5});
+  player.change({language:'spa',label:'Spanish'},{language:true});
+  reopenCaptions(false,store,'movie/4','vidsrc.to').change(defaults);
+  reopenCaptions(false,store,'movie/4','vidsrc.to',false).change(defaults,{language:true});
+  const other = reopenCaptions(false,store,'movie/4','other.example');
+  other.change(defaults,{language:true});
+  assert.equal(other.read(),null);
+  assert.equal(reopenCaptions(false,store).read().language,'spa');
+});
+
+test('subtitle storage handles malformed entries, blocked storage and the 40-title timing limit', () => {
+  const store = captionStorage();
+  store.setItem('im-subtitles-v1','{');
+  assert.equal(reopenCaptions(true,store).read(),null);
+  store.setItem('im-subtitles-v1',JSON.stringify({defaults:{language:'movie.srt',timing:1,vid:{'--sub-color':'url(example)'}},
+    timing:[null,['tv-5',100],['movie-5','2']]}));
+  assert.equal(reopenCaptions(true,store).read(),null);
+  for (let i=1; i<=41; i++) reopenCaptions(true,store,'movie/'+i).change({timing:i},{timing:true});
+  assert.equal(reopenCaptions(true,store,'movie/1').read().timing,0);
+  assert.equal(reopenCaptions(true,store,'movie/2').read().timing,2);
+  const blocked = reopenCaptions(false,{getItem(){throw Error();},setItem(){throw Error();}});
+  blocked.change({language:'off'},{language:true});
+  assert.deepEqual(blocked.read(),{language:'off'});
+});
+
+test('end reports follow the active nested frame and never a covered player', () => {
+  const site = make(true), relay = make(true,{postMessage:data=>site.window.emit('message',{source:relay.window,data})});
+  const top = el('iframe',{contentWindow:relay.window});
+  const active = el('iframe',{contentWindow:{}}), old = el('iframe',{contentWindow:{}});
+  site.nodes.push(top);
+  relay.nodes.push(old,active);
+  relay.document.fullscreenElement = active;
+  const seen = [];
+  site.window.__imStartup = {ended:frame=>seen.push(frame)};
+  const send = frame => relay.window.emit('message',{source:frame.contentWindow,data:{imEnded:true}});
+  send(old);
+  assert.equal(seen.length,0);
+  send(active);
+  assert.deepEqual(seen,[top]);
 });
 
 function languagePlayer(tv, hostname) {
@@ -1112,8 +1294,8 @@ test('TV starts an idle JW player and uses its sidecar captions without a native
   assert.deepEqual([started,v.paused],[1,false]);
 });
 
-function cineTv(late = false) {
-  const m = make(true, null, false, 'cinesrc.st');
+function cineTv(late = false, parent, tv = true) {
+  const m = make(tv, parent, false, 'cinesrc.st');
   const controller = el('media-controller'), v = controller.appendChild(m.video());
   m.nodes.push(v);
   m.document.fullscreenElement = controller;
@@ -1148,6 +1330,229 @@ function cineTv(late = false) {
   return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group,
     mount(){ late = false; }};
 }
+
+function waveTv(parent, tv = true) {
+  const m = make(tv,parent,false,'web.nxsha.app');
+  const root = el('div'), v = root.appendChild(m.video());
+  m.nodes.push(v);
+  m.document.fullscreenElement = root;
+  v.closest = s=>s === '.cinematic-player' ? root : null;
+  v.getRootNode = ()=>m.document;
+  let scans = 0, open = false, selected = 0, mounted = true;
+  const changes = [];
+  const choice = i=>el('button',{
+    textContent:i ? 'Track '+i : 'Off',
+    querySelector:s=>s === 'span.truncate' && i || s === '.lucide-check' && selected === i ? {} : null,
+    click(){selected = i; changes.push(i);}
+  });
+  const rows = Array.from({length:60},(_,i)=>choice(i));
+  const list = {querySelectorAll(){scans++; return rows;}};
+  const menu = {querySelectorAll:()=>[],querySelector:s=>s === '.custom-scrollbar' ? list : {click(){open=false;}}};
+  const trigger = el('button',{click(){open=true;}});
+  root.querySelector = s=>s.includes('Open subtitles') ? trigger : open && mounted && s.includes('aside') ? menu : null;
+  m.window.__imFs(true);
+  const press = (...keys)=>{keys.forEach(k=>m.window.__imTvKey(k)); m.advance(1);};
+  const cc = ()=>press('up','right','right','ok');
+  return {m,v,press,cc,changes,rows,choice,menu,scans:()=>scans,open:()=>open,mount:value=>{mounted=value;}};
+}
+
+test('Wave autoplay reselects the exact language on phone and TV, preserving style through a missing translation', () => {
+  for (const tv of [false,true]) for (const missing of [true,false]) {
+    let reply, ended;
+    const {m,v,menu,rows,changes,open} = waveTv({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+      if (data.imEnded) ended = data.captions;
+    }},tv);
+    Object.assign(v,{currentSrc:'episode',paused:false,readyState:4});
+    rows.splice(3);
+    rows[1].textContent = 'Portuguese (BR)';
+    rows[2].textContent = missing ? 'English' : 'Portuguese';
+    const query = menu.querySelector;
+    let appearance = false, size = 0;
+    rows.push(el('button',{textContent:'Subtitle appearance',click(){appearance=true;}}));
+    menu.querySelector = s=>appearance && s === '.custom-scrollbar' ? null : query(s);
+    const buttons = [0,1].map(index=>el('button',{textContent:['Normal','Large'][index],click(){size=index;}}));
+    buttons[0].classList.add('ring-2');
+    menu.querySelectorAll = ()=>[el('label',{textContent:'Text Size',parentElement:{querySelectorAll:()=>buttons}})];
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language:'Portuguese',wave:{Size:1}});
+    m.advance(4000);
+    assert.deepEqual(changes,missing ? [] : [2]);
+    assert.equal(size,1);
+    assert.equal(open(),false);
+    v.ended = true;
+    v.currentTime = v.duration;
+    m.document.emit('ended',{target:v});
+    assert.equal(ended.language,'Portuguese');
+    assert.equal(ended.wave.Size,1);
+  }
+});
+
+test('Wave preserves arrows through a slow menu mount, never queues OK or carries keys across Back', () => {
+  for (const cancel of [false,true]) {
+    const {m,cc,press,mount,changes,open} = waveTv();
+    mount(false);
+    cc();
+    m.advance(80);
+    press('down','down','ok');
+    if (cancel) press('back');
+    m.advance(1800);
+    mount(true);
+    m.advance(100);
+    assert.deepEqual(changes,[]);
+    assert.equal(open(),!cancel);
+    if (cancel) press('ok');
+    press('ok');
+    assert.deepEqual(changes,cancel ? [] : [2]);
+  }
+});
+
+test('Wave keeps Down on the first language when the initial menu only contains Off and settings', () => {
+  const {m,cc,press,rows,changes} = waveTv();
+  const pending = rows.splice(1);
+  rows.push(el('button',{textContent:'Subtitle appearance'}));
+  cc();
+  press('down');
+  rows.splice(1,0,...pending);
+  m.advance(550);
+  press('ok');
+  assert.deepEqual(changes,[1]);
+});
+
+test('Wave opens a redrawn settings button and keeps an adjustment during a slow panel mount', () => {
+  const {m,cc,press,rows,menu} = waveTv();
+  const taps = [];
+  const button = label => el('button',{textContent:'Subtitle appearance',click(){taps.push(label);}});
+  rows.push(button('old'));
+  cc();
+  rows.pop().isConnected = false;
+  rows.push(button('new'));
+  press('right');
+  assert.deepEqual(taps,['new']);
+  press('right');
+  m.advance(1000);
+  const sizes = [button('small'),button('large')];
+  sizes[0].classList.add('ring-2');
+  menu.querySelectorAll = ()=>[el('label',{textContent:'Text Size',parentElement:{querySelectorAll:()=>sizes}})];
+  m.advance(100);
+  assert.deepEqual(taps,['new','large']);
+});
+
+test('Wave list movement reuses rows, rechecks OK and leaves the active track loaded', () => {
+  const {v,press,cc,changes,rows,choice,scans,open} = waveTv();
+  cc();
+  const initial = scans();
+  press(...Array(40).fill('down'));
+  assert.equal(scans(),initial);
+  press('ok');
+  assert.deepEqual(changes,[40]);
+  assert.equal(open(),false);
+  cc();
+  press('ok');
+  assert.deepEqual(changes,[40]);
+  cc();
+  press('down');
+  rows[41] = choice(99);
+  press('ok');
+  assert.equal(open(),true);
+  press('back');
+  assert.equal(open(),false);
+  assert.deepEqual(changes,[40]);
+  assert.equal(v.paused,true);
+});
+
+test('a VidSrc language or Off opens the Wave movie menu and handles multiple files on both layouts', () => {
+  for (const tv of [true,false]) for (const language of ['spa','fre','off']) {
+    const prefs = {language,label:language === 'fre' ? 'French' : language === 'spa' ? 'Spanish' : ''};
+    const {m,v,selected,open} = cineTv(false, {postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) ports[0].postMessage(prefs);
+    }},tv);
+    Object.assign(v,{paused:false,readyState:4,currentSrc:'movie',currentTime:40});
+    m.document.emit('playing',{target:v});
+    m.advance(500);
+    assert.equal(selected(),language === 'fre' ? 'French A' : language === 'spa' ? 'Spanish' : 'Off');
+    assert.equal(open(),false);
+    assert.equal(v.currentTime,40);
+  }
+});
+
+test('Wave movies restore Off and other languages after a placeholder list and a late default', () => {
+  for (const tv of [true,false]) for (const language of ['off','Spanish']) {
+    const {m,v,languages,selected,open} = cineTv(false,{postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) ports[0].postMessage({language});
+    }},tv);
+    Object.assign(v,{paused:false,readyState:4,currentSrc:'movie',textTracks:[]});
+    const delayed = languages.splice(1);
+    m.document.emit('playing',{target:v});
+    m.advance(1800);
+    assert.equal(open(),true);
+    languages.push(...delayed);
+    m.advance(100);
+    languages[1].click();
+    m.advance(400);
+    assert.equal(selected(),language==='off'?'Off':'Spanish');
+    assert.equal(open(),false);
+  }
+});
+
+test('a paused Wave selection reaches the watch page even with no usable resume time', () => {
+  const updates = [];
+  const {m,v,cc,press} = waveTv({postMessage(data) {
+    if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+  }});
+  Object.assign(v,{duration:NaN,paused:true,currentTime:0,readyState:1});
+  cc();
+  press('down','ok');
+  m.advance(20);
+  cc();
+  press('up','ok');
+  m.advance(20);
+  assert.deepEqual(updates,['Track 1','off']);
+});
+
+test('Wave movie color changes preserve the TV caption baseline across reloads unless Lift was set', () => {
+  for (const [textLift,explicit,positioned] of [[100,null,false],[-25,null,false],[55,null,true],[100,'100',true]]) {
+    const saved = JSON.stringify({hasCustomizedSubtitles:true,subtitleColor:'#FFFF00',textLift});
+    const store = {getItem:key=>key === 'cinesrc-subtitle-display' ? saved : explicit};
+    const {document} = make(true,null,false,'cinesrc.st',null,'',store);
+    const classes = document.documentElement.classList;
+    assert.ok(classes.contains('im-cine-style'));
+    assert.equal(classes.contains('im-cine-position'),positioned);
+  }
+});
+
+test('movie settings retain explicit lift values and newer size and color over old Wave presets', () => {
+  for (const lift of [100,0,-25,-40]) {
+    const store = captionStorage();
+    const old = {language:'French',wave:{Color:1,Size:1,Lift:11},vid:{'--sub-color':'yellow','--sub-scale':'1'}};
+    let change;
+    const m = make(false,{postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) ports[0].postMessage(old);
+      if (data.imCaptionEdits) change = data;
+    }},false,'cinesrc.st',null,'',store);
+    const v = Object.assign(m.video(),{readyState:4,paused:false,currentSrc:'movie'});
+    m.nodes.push(v);
+    m.document.emit('playing',{target:v});
+    const menu = el('div');
+    const target = el('input',{type:'range',max:'200',value:String(lift),textContent:'',
+      closest:s=>s==='button,input'?target:s==='.notflix-settings-menu'?menu:null});
+    m.window.emit('input',{type:'input',target});
+    store.setItem('cinesrc-subtitle-display',JSON.stringify({textLift:lift,fontSize:1.3,subtitleColor:'#123ABC',
+      subtitleFont:'noto-sans',bgOpacity:0,fontWeight:700,hasCustomizedSubtitles:true}));
+    store.setItem('cinesrc-subtitle-style','glass');
+    m.advance(175);
+    const prefs = change.imCaptionUpdate;
+    assert.deepEqual({...change.imCaptionEdits},{appearance:true});
+    assert.deepEqual({...prefs.wave},{Lift:11});
+    assert.equal(prefs.liftPx,lift);
+    assert.equal(prefs.opacity,0);
+    assert.equal(prefs.weight,700);
+    assert.equal(prefs.windowStyle,'glass');
+    assert.equal(prefs.vid['--sub-family'],'noto-sans');
+    assert.equal(prefs.vid['--sub-color'],'#123ABC');
+    assert.equal(prefs.vid['--sub-scale'],'1.3');
+  }
+});
 
 test('Back during CineSrc menu startup also dismisses the late provider dropdown', () => {
   const {m, mount, open} = cineTv(true);
@@ -1393,6 +1798,41 @@ for (const tv of [true,false]) {
   });
 }
 
+test('Back after autoplay closes the server picker before exiting the expanded TV player', () => {
+  const site = make(true, null, false, 'intomovies.vercel.app');
+  let panel = true, exits = 0;
+  site.window.__imStartup = {
+    keepingExpanded:()=>true,
+    key(name) { assert.equal(name,'back'); const consumed = panel; panel = false; return consumed; }
+  };
+  site.document.querySelector = s=>s === '[data-tv-fullscreen]' ? {} :
+    s.includes('.tv-fullscreen-toggle') ? {click(){exits++;}} : null;
+  site.window.__imFs(true);
+  site.window.__imFs(false); // Delayed Android callback from the previous episode.
+  site.advance(200);
+  const back = () => site.window.emit('keydown',{key:'Escape',preventDefault(){},stopImmediatePropagation(){}});
+  back();
+  assert.equal(panel,false);
+  assert.equal(exits,0);
+  back();
+  assert.equal(exits,1);
+});
+
+test('TV pause and resume reach the server picker even within the same second', () => {
+  const updates = [];
+  const m = make(true,{postMessage(data) {
+    if (data.imPosition != null) updates.push([data.imPosition,!!data.paused]);
+  }});
+  const v = Object.assign(m.video(),{paused:false,readyState:4,currentSrc:'episode'});
+  m.nodes.push(v);
+  m.document.emit('playing',{target:v});
+  v.pause();
+  m.document.emit('pause',{target:v});
+  v.play();
+  m.document.emit('playing',{target:v});
+  assert.deepEqual(updates,[[60,false],[60,true],[60,false]]);
+});
+
 test('TV carries position only through the visible server and matching title, episode and runtime', () => {
   const site = make(true, null, false, 'intomovies.vercel.app');
   const source = {}, frame = el('iframe', {contentWindow:source, closest:s=>s === '.watch-page .player' ? {} : null});
@@ -1448,8 +1888,8 @@ for (const tv of [true,false]) test((tv?'TV':'Phone')+' pauses competing media a
   assert.equal(visible.paused,true);
 });
 
-function vidSrcFixture() {
-  const m = make(), root = el('div'), v = root.appendChild(m.video());
+function vidSrcFixture(parent,tv = true) {
+  const m = make(tv,parent), root = el('div'), v = root.appendChild(m.video());
   m.nodes.push(v);
   m.document.fullscreenElement = root;
   const changes = [], cc = el('button'), panel = el('div');
@@ -1458,6 +1898,7 @@ function vidSrcFixture() {
     value, textContent:['Pick','English','Spanish'][i], get selected(){return select.value === value;}
   })), dispatchEvent(event) {
     assert.equal(event.type,'change');
+    root.emit('change',{target:{closest:()=>panel}});
     changes.push(this.value);
     cc.classList.add('active');
   }};
@@ -1469,8 +1910,357 @@ function vidSrcFixture() {
   m.window.__imFs(true);
   const press = (...keys) => keys.forEach(k=>m.window.__imTvKey(k));
   const open = () => press('up','right','right','ok');
-  return {m, v, changes, panel, cc, select, press, open};
+  return {m, v, root, changes, panel, cc, select, press, open};
 }
+
+test('confirming a sampled VidSrc language is an edit even when its value stays the same', () => {
+  for (const tv of [false,true]) {
+    const messages = [];
+    const {m,v} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) ports[0].postMessage(null);
+      if (data.imCaptionUpdate) messages.push(data);
+    }},tv);
+    Object.assign(v,{currentSrc:'movie',paused:false,readyState:4});
+    m.document.emit('playing',{target:v});
+    m.advance(650);
+    assert.equal(messages[0].imCaptionUpdate.language,'eng');
+    assert.equal(messages[0].imCaptionEdits,undefined);
+    const control = {value:'eng',matches:s=>s.includes('.jw-select'),closest:()=>({querySelector:()=>v})};
+    m.window.emit('change',{type:'change',target:{closest:()=>control}});
+    m.advance(1);
+    assert.equal(messages[1].imCaptionUpdate.language,'eng');
+    assert.deepEqual({...messages[1].imCaptionEdits},{language:true});
+  }
+});
+
+test('late VidSrc cues keep saved timing without a language and after browsing TV captions', () => {
+  for (const tv of [false,true]) for (const reason of ['timing','early','menu']) {
+    if (reason === 'menu' && !tv) continue;
+    let reply;
+    const {m,v,root,changes,panel,open,press} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+    }},tv);
+    Object.assign(v,{currentSrc:'movie',readyState:4});
+    const state = {currentCues:[],subOffset:0};
+    m.window.__JW = {video:v,state,SUB:{results:[]}};
+    let color = 'white';
+    root.style = {length:1,item:()=>'--sub-color',getPropertyValue:()=>color,setProperty:(key,x)=>{color=x;}};
+    const timing = el('div',{querySelector:()=>({textContent:'0s'}),querySelectorAll:()=>[-1,1].map(n=>({
+      click(){state.subOffset+=n*0.25;}
+    }))});
+    panel.closest = ()=>({querySelector:()=>timing});
+    panel.querySelectorAll = ()=>[];
+    if (reason === 'early') {
+      const control = {value:'eng',matches:s=>s.includes('.jw-select'),closest:()=>({querySelector:()=>v})};
+      m.window.emit('change',{type:'change',target:{closest:()=>control}});
+      m.advance(1);
+    }
+    v.paused = false;
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language:reason==='early'?'spa':reason==='menu'?'eng':undefined,
+      timing:0.5,vid:{'--sub-color':'yellow'}});
+    if (reason === 'menu') open();
+    m.advance(500);
+    state.currentCues = [{}];
+    state.subOffset = 0;
+    panel.notifyClass?.();
+    m.advance(500);
+    if (reason === 'menu') press('back');
+    m.advance(1000);
+    assert.equal(state.subOffset,0.5,reason);
+    assert.equal(color,'yellow',reason);
+    assert.deepEqual(changes,[],reason);
+  }
+});
+
+test('a lost startup request gets one retry, but an empty reply or replaced video never does', () => {
+  for (const reason of ['retry','empty','replaced','dropped']) {
+    let count = 0;
+    const {m,v,changes} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (!data.imEpisodeCaptions) return;
+      count++;
+      if (reason === 'empty') ports[0].postMessage(null);
+      if (reason === 'retry' && count === 2) ports[0].postMessage({language:'off'});
+    }});
+    Object.assign(v,{currentSrc:'first',readyState:4,paused:false});
+    m.document.emit('playing',{target:v});
+    if (reason === 'replaced') v.currentSrc = 'new';
+    m.advance(6000);
+    assert.equal(count,reason==='retry'||reason==='dropped'?2:1);
+    assert.deepEqual(changes,reason==='retry'?['off']:[]);
+  }
+});
+
+test('VidSrc autoplay waits for new cues before restoring style and sync, without seeking or changing audio', () => {
+  for (const tv of [false,true]) {
+    let reply, original, ended;
+    const {m,v,root,changes,panel} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+      if (data.imLanguage) original = ports[0];
+      if (data.imEnded) ended = data.captions;
+    }},tv);
+    Object.assign(v,{currentSrc:'next',paused:false,readyState:4,currentTime:41,duration:1204,
+      audioTracks:[{language:'ja',enabled:true},{language:'en',enabled:false}]});
+    const state = {currentCues:[{}],subOffset:0};
+    const results = [{SubLanguageID:'eng'}];
+    m.window.__JW = {video:v,state,SUB:{results}};
+    const active = el('div',{dataset:{idx:0},textContent:'Episode 2'});
+    active.classList.add('active');
+    const query = root.querySelector;
+    root.querySelector = s=>s.includes('.jw-result.active') ? active : query(s);
+    root.querySelectorAll = panel.querySelectorAll = ()=>[active];
+    let color = 'white';
+    root.style = {length:1,item:()=>'--sub-color',getPropertyValue:()=>color,setProperty:(k,x)=>{color=x;}};
+    const timing = el('div',{querySelector:()=>({textContent:'0s'}),querySelectorAll:()=>[-1,1].map(n=>({
+      click(){state.subOffset+=n*0.25;}
+    }))});
+    panel.closest = ()=>({querySelector:()=>timing});
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language:'spa',timing:0.5,vid:{'--sub-color':'yellow'}});
+    original.postMessage('en');
+    m.advance(1500);
+    assert.deepEqual(changes,['spa']);
+    assert.equal(state.subOffset,0);
+    state.currentCues = [{}];
+    m.advance(300);
+    assert.equal(state.subOffset,0);
+    results[0].SubLanguageID = 'spa';
+    m.advance(350);
+    assert.equal(state.subOffset,0.5);
+    assert.equal(color,'yellow');
+    assert.equal(v.audioTracks[1].enabled,true);
+    assert.equal(v.currentTime,41);
+    v.ended = true;
+    v.currentTime = v.duration;
+    m.document.emit('ended',{target:v});
+    assert.equal(ended.language,'spa');
+    assert.equal(ended.timing,0.5);
+    assert.equal(ended.vid['--sub-color'],'yellow');
+    assert.equal(ended.file,undefined);
+  }
+});
+
+test('VidSrc autoplay keeps Off and drops delayed replies after a manual choice or source replacement', () => {
+  for (const tv of [false,true]) for (const reason of ['off','edited','replaced']) {
+    let reply;
+    const {m,v,root,cc,changes} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+    }},tv);
+    Object.assign(v,{currentSrc:'next',readyState:4,paused:false});
+    const query = root.querySelector;
+    root.querySelector = s=>s==='video' ? v : query(s);
+    m.document.emit('playing',{target:v});
+    if (reason === 'replaced') v.currentSrc = 'newer';
+    if (reason === 'edited') m.window.emit('change',{target:{closest:()=>({closest:()=>root})}});
+    reply.postMessage({language:'off'});
+    m.advance(1500);
+    assert.equal(cc.classList.contains('active'),reason !== 'off');
+    assert.deepEqual(changes,reason === 'off' ? ['off'] : []);
+  }
+});
+
+test('a late VidSrc default can be corrected once without fighting a new choice', () => {
+  for (const language of ['off','spa']) for (const edit of [false,true]) {
+    let reply;
+    const {m,v,root,panel,cc,changes} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+    }});
+    Object.assign(v,{currentSrc:'next',readyState:4,paused:false});
+    cc.classList.remove('active');
+    const active = el('div',{dataset:{idx:0},textContent:'File'});
+    const query = root.querySelector;
+    root.querySelector = s=>s === 'video' ? v : s.includes('.jw-result.active') ? active : query(s);
+    root.querySelectorAll = panel.querySelectorAll = ()=>[active];
+    const state = {currentCues:[]}, results = [{SubLanguageID:'spa'}];
+    m.window.__JW = {video:v,state,SUB:{results}};
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language});
+    if (language === 'spa') state.currentCues = [{}];
+    m.advance(1300);
+    if (edit) m.window.emit('change',{target:{closest:()=>({closest:()=>root})}});
+    results[0].SubLanguageID = 'eng';
+    state.currentCues = [{}];
+    cc.classList.add('active');
+    panel.notifyClass();
+    m.advance(800);
+    assert.deepEqual(changes,[...(language==='spa'?['spa']:[]),...(edit?[]:[language])]);
+  }
+});
+
+test('on a server switch, late VidSrc cues respect Off and a new timing edit without losing the previous look', () => {
+  for (const tv of [false,true]) for (const off of [false,true]) {
+    let reply, sent;
+    const {m,v,root,cc,panel,changes} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+      if (data.imCaptionUpdate) sent = data.imCaptionUpdate;
+    }},tv);
+    Object.assign(v,{currentSrc:'next',readyState:4,paused:false});
+    const state = {currentCues:[{}],subOffset:0};
+    m.window.__JW = {video:v,state,SUB:{results:[]}};
+    const query = root.querySelector;
+    root.querySelector = s=>s==='video' ? v : query(s);
+    let color = 'white';
+    root.style = {length:1,item:()=>'--sub-color',getPropertyValue:()=>color,setProperty:(key,x)=>{color=x;}};
+    const timing = el('div',{querySelector:()=>({textContent:'0s'}),querySelectorAll:()=>[-1,1].map(n=>({
+      click(){state.subOffset+=n*0.25;}
+    }))});
+    panel.closest = ()=>({querySelector:()=>timing});
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language:'Spanish',timing:0.5,vid:{'--sub-color':'yellow'},wave:{Size:1,Color:1}});
+    m.advance(300);
+    assert.deepEqual(changes,['spa']);
+    const control = {closest:()=>root,matches:s=>off ? s.includes('data-key="off"') : s.includes('.jw-sync')};
+    m.window.emit('click',{target:{closest:()=>control}});
+    if (off) cc.classList.remove('active');
+    else state.subOffset = 1;
+    m.advance(500);
+    assert.equal(sent.language,off?'off':'Spanish');
+    assert.equal(sent.timing,off?0.5:1);
+    assert.equal(sent.vid['--sub-color'],'yellow');
+    assert.equal(sent.wave.Size,1);
+    state.currentCues = [{}];
+    state.subOffset = 0;
+    cc.classList.add('active');
+    panel.notifyClass();
+    m.advance(800);
+    assert.equal(cc.classList.contains('active'),!off);
+    assert.equal(state.subOffset,off?0.5:1);
+    assert.equal(color,'yellow');
+  }
+});
+
+test('server switches round timing to the nearest supported step and keep the exact original for the trip back', () => {
+  for (const [requested,visible] of [[0.1,0],[-0.3,-0.25],[0.5,0.5]]) {
+    let reply, sent;
+    const {m,v,panel} = vidSrcFixture({postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions) reply = ports[0];
+      if (data.imCaptionUpdate) sent = data.imCaptionUpdate;
+    }});
+    Object.assign(v,{currentSrc:'movie',readyState:4,paused:false});
+    const state = {currentCues:[{}],subOffset:0};
+    m.window.__JW = {video:v,state,SUB:{results:[]}};
+    const timing = el('div',{querySelector:()=>({textContent:'0s'}),querySelectorAll:()=>[-1,1].map(n=>({
+      click(){state.subOffset+=n*0.25;}
+    }))});
+    panel.closest = ()=>({querySelector:()=>timing});
+    m.document.emit('playing',{target:v});
+    reply.postMessage({language:'English',timing:requested});
+    assert.equal(state.subOffset,visible);
+    v.paused = true;
+    const control = {closest:()=>({querySelector:()=>v}),matches:()=>false};
+    m.window.emit('click',{target:{closest:()=>control}});
+    m.advance(1);
+    assert.equal(sent.timing,requested);
+  }
+});
+
+test('VidSrc waits for the preferred language before matching the new default', () => {
+  let request;
+  const {m,v,root,changes} = vidSrcFixture({postMessage(data,origin,ports){
+    if (data.imLanguage) request = ports[0];
+  }});
+  Object.assign(v,{paused:false,readyState:4,currentSrc:'film'});
+  const results = ['Show.HDTV.srt','Show.WEBRip.srt'].map(SubFileName=>({SubFileName,SubLanguageID:'eng'}));
+  const rows = results.map((_,idx)=>el('button',{isConnected:true,dataset:{idx},click(){changes.push(idx);}}));
+  const query = root.querySelector;
+  root.querySelector = s=>s.includes('.jw-result.active') ? rows[0] : query(s);
+  root.querySelectorAll = ()=>rows;
+  const state = {currentCues:[{}]};
+  m.window.__JW = {video:v,state,SUB:{fileName:'Show.WEB-DL.mkv',results}};
+  m.document.emit('playing',{target:v});
+  request.postMessage('es');
+  m.advance(800);
+  assert.deepEqual(changes,['spa']);
+  results.forEach(item=>{item.SubLanguageID='spa';});
+  m.advance(800);
+  assert.deepEqual(changes,['spa']);
+  state.currentCues = [{}];
+  m.advance(800);
+  assert.deepEqual(changes,['spa',1]);
+});
+
+test('VidSrc waits for loaded cues and only corrects an untouched default once, on TV and phone', () => {
+  for (const tv of [false,true]) for (const reason of ['default','offset','early','manual','off','saved','stale','late']) {
+    const m = make(tv), v = Object.assign(m.video(),{paused:false,readyState:4,currentSrc:'movie'});
+    const root = el('div'), menu = el('div'), cc = el('button'), changes = [];
+    m.nodes.push(v);
+    const rows = [1,0].map((idx,i)=>el('div',{isConnected:true,dataset:{idx},click(){changes.push(i);}}));
+    const selected = rows[reason === 'saved' ? 1 : 0];
+    const off = el('button',{closest:s=>s === '.jw-menu' ? menu : null});
+    if (reason !== 'off') cc.classList.add('active');
+    v.closest = s=>s === '#player.jw' ? root : null;
+    root.querySelector = s=>s === 'video' ? v : s.includes('data-key="off"') ? off : s === '#ccBtn' ? cc :
+      s.includes('.jw-result.active') ? selected : null;
+    root.querySelectorAll = ()=>rows;
+    const state = {currentCues:[],subOffset:reason === 'offset' ? 0.25 : 0};
+    const jw = {video:v,state,SUB:{fileName:'Show.WEB-DL.mkv',
+      results:[{SubFileName:'Show.WEBRip.srt'},{SubFileName:'Show.HDTV.srt'}]}};
+    if (reason !== 'late') m.window.__JW = jw;
+    if (reason === 'early') m.window.emit('click',{target:{closest:()=>({closest:()=>root})}});
+    m.document.emit('playing',{target:v});
+    m.advance(700);
+    assert.deepEqual(changes,[]);
+    if (reason === 'manual') root.emit('click',{target:{closest:()=>menu}});
+    if (reason === 'stale') v.currentSrc = 'other';
+    if (reason === 'late') m.window.__JW = jw;
+    state.currentCues.push({});
+    m.advance(500);
+    if (reason !== 'stale') m.document.emit('playing',{target:v});
+    m.advance(13000);
+    assert.deepEqual(changes,['default','late'].includes(reason) ? [1] : [],reason);
+  }
+});
+
+test('VidSrc restores a working file once if an automatic download fails, respecting Off and new results', () => {
+  for (const tv of [true,false]) for (const reason of ['failed','slow failure','off','new list','loading']) {
+    const m = make(tv), root = el('div'), cc = el('button'), changes = [];
+    const v = Object.assign(m.video(),{paused:false,readyState:4,currentSrc:'movie'});
+    m.nodes.push(v);
+    cc.classList.add('active');
+    v.closest = s=>s === '#player.jw' ? root : null;
+    const state = {currentCues:[{}]};
+    const results = [{SubFileName:'Show.HDTV.srt'},{SubFileName:'Show.WEBRip.srt'}];
+    m.window.__JW = {video:v,state,SUB:{fileName:'Show.WEB-DL.mkv',results}};
+    const rows = results.map((_,idx)=>el('button',{isConnected:true,dataset:{idx},click(){changes.push(idx);}}));
+    let active = rows[0];
+    root.querySelector = s=>s === '#ccBtn' ? cc : s.includes('.jw-result.active') ? active : null;
+    root.querySelectorAll = ()=>rows;
+    m.document.emit('playing',{target:v});
+    m.advance(1000);
+    assert.deepEqual(changes,[1]);
+    active = rows[1];
+    if (reason === 'slow failure') m.advance(3500);
+    state.currentCues = [];
+    if (reason !== 'loading') active = null;
+    cc.classList.remove('active');
+    if (reason === 'off') root.emit('click',{target:{closest:()=>cc}});
+    if (reason === 'new list') results[0] = {SubFileName:'Other.srt'};
+    m.advance(13000);
+    assert.deepEqual(changes,['failed','slow failure'].includes(reason) ? [1,0] : [1],reason);
+  }
+});
+
+test('VidSrc TV timing moves earlier or later, resets and never seeks the video', () => {
+  const {panel,open,press,v,changes} = vidSrcFixture();
+  const value = {textContent:'0s'};
+  const group = {
+    querySelector:()=>value,
+    querySelectorAll:()=>[-0.25,0.25].map(delta=>({click(){value.textContent = (parseFloat(value.textContent) + delta)+'s';}})),
+    closest:()=>({querySelector:()=>({textContent:'Reset timing',click(){value.textContent='0s';}})})
+  };
+  panel.closest = ()=>({querySelector:()=>group});
+  panel.querySelectorAll = ()=>[];
+  open();
+  press('left','left','left','right');
+  assert.equal(value.textContent,'-0.25s');
+  press('down','ok');
+  assert.equal(value.textContent,'0s');
+  press('up','right','ok');
+  assert.equal(value.textContent,'0.25s');
+  assert.deepEqual(changes,[]);
+  assert.equal(v.paused,true);
+  assert.equal(v.currentTime,60);
+});
 
 test('an idle subtitle menu gets out of the way without changing the playing file', () => {
   const {m,v,open,changes} = vidSrcFixture();
@@ -1492,6 +2282,76 @@ test('TV VidSrc uses its own languages and Off even with no browser tracks', () 
   assert.deepEqual(changes,['off','eng','spa']);
 });
 
+test('VidSrc carries a language change across servers even when the viewer uses the default file', () => {
+  const captions = [];
+  const {m,v,panel,press,open} = vidSrcFixture({postMessage(data) {
+    if (data.imPosition) captions.push(data.caption);
+  }});
+  Object.assign(v,{currentTime:60,duration:1308,readyState:4,paused:false,currentSrc:'episode'});
+  panel.querySelectorAll = ()=>[];
+  open();
+  press('up','ok');
+  assert.equal(captions.at(-1),'off');
+  open();
+  press('right','down','down','ok');
+  const row = el('div',{textContent:'Spanish'});
+  row.classList.add('active');
+  panel.querySelectorAll = ()=>[row];
+  m.advance(550);
+  press('back','back');
+  v.currentTime = 70;
+  m.document.emit('timeupdate',{target:v});
+  assert.equal(captions.at(-1),'es');
+});
+
+test('VidSrc scrolling reuses the list and OK rejects a file that has since been replaced', () => {
+  const {m,v,panel,changes,press,open} = vidSrcFixture();
+  v.getRootNode = ()=>m.document;
+  let scans = 0;
+  const file = n => el('div',{textContent:'File '+n,click(){changes.push(n);}});
+  const rows = Array.from({length:60},(_,i)=>file(i));
+  rows[0].classList.add('active');
+  panel.querySelectorAll = ()=>{scans++;return rows;};
+  open();
+  const initial = scans;
+  press(...Array(40).fill('down'));
+  assert.equal(scans,initial);
+  rows[40] = file(99);
+  press('ok');
+  assert.ok(scans > initial);
+  assert.deepEqual(changes,[]);
+  press(...Array(40).fill('down'),'ok');
+  assert.deepEqual(changes,[99]);
+});
+
+test('VidSrc waits for the requested language and fresh cues after an out-of-order response', () => {
+  const {m,v,panel,changes,press,open} = vidSrcFixture();
+  const state = {currentCues:[{}]}, SUB = {};
+  m.window.__JW = {video:v,state,SUB};
+  function respond(language) {
+    SUB.results = [1,2].map(()=>({SubLanguageID:language}));
+    const rows = SUB.results.map((_,idx)=>el('div',{dataset:{idx},textContent:language+idx,
+      click(){changes.push(language+idx);}}));
+    rows[0].classList.add('active');
+    panel.querySelectorAll = ()=>rows;
+  }
+  respond('eng');
+  open();
+  press('right','down','ok');
+  for (const code of ['eng','spa']) {
+    respond(code);
+    if (code === 'spa') state.currentCues = [];
+    m.advance(550);
+    press('down','ok');
+    assert.deepEqual(changes,['spa']);
+    press('back');
+  }
+  state.currentCues = [{}];
+  m.advance(550);
+  press('down','ok');
+  assert.deepEqual(changes,['spa','spa1']);
+});
+
 test('VidSrc shows every file per language and never applies stale search results', () => {
   const {m,changes,panel,cc,select,press,open} = vidSrcFixture();
   const files = lang => [1,2,3].map(n => {
@@ -1509,9 +2369,13 @@ test('VidSrc shows every file per language and never applies stale search result
   open(); press('down','ok');
   assert.deepEqual(changes,['eng2']);
   assert.equal(visible(),false);
+  open(); press('ok');
+  assert.deepEqual(changes,['eng2']);
   open(); press('right','down','ok');
   assert.equal(select.value,'spa');
   assert.equal(visible(),true);
+  press('back','back');
+  open();
   press('down','ok');
   assert.deepEqual(changes,['eng2','spa']);
   press('back');
@@ -1551,6 +2415,9 @@ test('a TV server switch can carry a paused caption choice, scoped to one episod
   post(32,1308);
   frame.src = 'https://vidsrc.to/embed/tv/8592/1/6';
   assert.deepEqual({...post(0,1308)}, {at:32,paused:true,caption:'es'});
+  // Do not let an older resume record override a more recent menu edit.
+  m.window.__imStartup = {episodeCaptions:()=>({language:'off',timing:0.5})};
+  assert.deepEqual({...post(0,1308)}, {at:32,paused:true,caption:undefined});
   assert.equal(post(0,1608),0);
   frame.src = 'https://vidsrc.to/embed/tv/8592/1/7';
   assert.equal(post(0,1308),0);

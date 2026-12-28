@@ -245,6 +245,69 @@
     return best;
   }
 
+  function releaseEpisode(name) {
+    const ep = /(?:^|[^a-z0-9])(?:s(\d{1,3})[ ._-]*e(\d{1,4})|(\d{1,3})x(\d{1,3}))(?!\d)/i.exec(name);
+    return ep ? Number(ep[1] || ep[3]) + '/' + Number(ep[2] || ep[4]) : '';
+  }
+
+  // VidSrc's release score is a name match. Two cuts can tie even when
+  // only one has the right runtime. Require evidence before changing files.
+  function matchingRelease(file, duration, choices) {
+    const stem = name => String(name || '').toLowerCase().replace(/\.(mkv|mp4|avi|srt|ass|vtt|ssa|sub)$/, '')
+      .replace(/[^a-z0-9]+/g, ' ').trim();
+    const source = name => /\b(web(?: ?dl| ?rip)?|hdtv|blu ?ray|b[dr]rip)\b/.exec(stem(name))?.[1]
+      ?.replace(/^web.*$/, 'web').replace(/^(?:blu ?ray|b[dr]rip)$/, 'disc');
+    const video = stem(file), cut = source(file);
+    const runtimeError = item => item.ms > 0 ? Math.abs(item.ms / 1000 - duration) : null;
+    const current = choices[0];
+    if (!current || !Number.isFinite(duration) || duration <= 0) return 0;
+    const year = name => /\b(?:19|20)\d{2}\b/.exec(stem(name))?.[0];
+    const edition = name => /\b(director(?: ?s)? cut|theatrical|extended|uncut|unrated|final cut)\b/
+      .exec(stem(name))?.[1]?.replace(/^director.*$/, 'director');
+    const partial = item => item.forced || /\b(forced|foreign (?:(?:parts|dialogue) )?only|signs only|signs (?:and )?songs|songs (?:and )?signs|commentary)\b/.test(stem(item.name));
+    // Releases from another title or a multi-episode file can have both
+    // the same source label and a deceptively close duration.
+    const title = name => stem(String(name || '').replace(/^\s*\[[^\]]+\]/,''))
+      .match(/^(.+?) (?:s\d{1,3} ?e\d+|\d{1,3}x\d+|(?:19|20)\d\d)\b/)?.[1];
+    // S02E03E04, S02E03-04 and S02E03-S02E04 all end on episode 4.
+    const endEpisode = name => {
+      const range = /\b(?:s\d+[ .-]*e|\d+x)\d+(?:[ .-]*(?:s\d+e|e|\d+x)|x|\s*-\s*)(\d{1,3})\b/i
+        .exec(String(name || '').replace(/_/g,' '));
+      return range ? Number(range[1]) : null;
+    };
+    const disc = name => /\b(?:cd|disc|disk) ?(\d+)\b/.exec(stem(name))?.[1];
+    const expectedTitle = title(file) || title(current.name);
+    const expectedDisc = disc(file) || disc(current.name);
+    const expectedEnd = endEpisode(file || current.name);
+    const episode = releaseEpisode(file) || current.episode || releaseEpisode(current.name);
+    const expectedYear = year(file) || year(current.name);
+    const expectedEdition = edition(file) || edition(current.name);
+    const gap = runtimeError(current);
+    if (video && video === stem(current.name) && (gap === null || gap <= 5)) return 0;
+    let best = 0, rank = 0;
+    choices.forEach((item, index) => {
+      const error = runtimeError(item);
+      if (!index || !item.name || (error !== null && error > 5)) return;
+      // Two nearby episodes can have identical runtimes. Never trade a full
+      // track for a signs-only file or a conflicting episode, edition or year.
+      const ep = releaseEpisode(item.name);
+      if ((episode && ((ep && episode !== ep) || (item.episode && item.episode !== episode))) ||
+          (expectedTitle && title(item.name) && expectedTitle !== title(item.name)) ||
+          endEpisode(item.name) !== expectedEnd || disc(item.name) !== expectedDisc ||
+          (expectedYear && year(item.name) && expectedYear !== year(item.name)) ||
+          (expectedEdition && edition(item.name) && expectedEdition !== edition(item.name)) ||
+          (item.lang && current.lang && item.lang !== current.lang) || !!partial(item) !== !!partial(current)) return;
+      const exact = video && video === stem(item.name);
+      if (gap !== null && gap <= 3 && item.score < current.score && (error === null || error > gap)) return;
+      const time = gap !== null && gap > 10 && error !== null && error <= 3 && item.score >= current.score;
+      const format = cut && cut === source(item.name) && source(current.name) && cut !== source(current.name);
+      if (!exact && !time && !(format && item.score >= current.score && (gap === null || gap > 5))) return;
+      const score = (exact ? 1000 : 0) + (time ? 300 : 0) + (format ? 150 : 0) + item.score;
+      if (score > rank) { rank = score; best = index; }
+    });
+    return best;
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
       shouldFixCinesrcLift,
@@ -262,6 +325,7 @@
       trackFocus,
       reconcileTrackFocus,
       originalTrack,
+      matchingRelease,
       containsDeep
     };
   }
@@ -287,6 +351,10 @@
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
   hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
+  if (host === 'web.nxsha.app') {
+    hideCss.textContent += '.im-restore-cc aside[aria-label="Subtitles"],.im-restore-cc aside[aria-label="Subtitle Appearance"]' +
+      '{opacity:0!important;pointer-events:none!important}';
+  }
   if (window !== window.top && host !== 'intomovies.vercel.app') {
     // Player ads often use a transparent link covering the controls. Remove its hit
     // area too, so the viewer's first tap reaches the video. Leave local controls,
@@ -343,41 +411,65 @@
       'html.im-fs.im-controls-open{--im-cc-edge:max(92px,env(safe-area-inset-bottom,0px))}' +
       'html.im-fs.im-controls-open .notflix-controller{--im-cc-edge:108px}' +
       'html.im-fs.im-osd-open{--im-cc-edge:25vh}' +
-      'html.im-fs #player.jw .jw-subs{bottom:var(--im-cc-edge)!important;top:auto!important;' +
+      '#player.jw.im-cc-background .jw-subs span{background-color:var(--im-cc-background)}' +
+      '#player.jw.im-cc-shadow .jw-subs{text-shadow:var(--im-cc-shadow)}' +
+      'html.im-fs #player.jw .jw-subs{bottom:max(var(--im-cc-edge),var(--im-cc-lift,0px))!important;top:auto!important;' +
       'margin-bottom:0!important;transform:none!important;left:0!important;right:0!important;text-align:center!important}';
     if (!TV) hideCss.textContent +=
-      'html.im-fs{--subtitle-lift:0px!important}' +
+      'html.im-fs:not(.im-cine-style){--subtitle-lift:0px!important}' +
       'html.im-fs [style*="--subtitle-overlay-bottom"]>div,html.im-fs .plyr__captions,' +
       'html.im-fs .jw-captions,html.im-fs .shaka-text-container,html.im-fs [data-media-captions]{' +
       'bottom:var(--im-cc-edge)!important;margin-bottom:0!important;padding-bottom:0!important;text-align:center!important}' +
       'html.im-fs [style*="--subtitle-overlay-bottom"]>div{transform:none!important;top:auto!important}' +
-      'html.im-fs .video-js .vjs-text-track-display{inset:0 0 var(--im-cc-edge)!important;transform:none!important}' +
+      'html.im-fs .video-js .vjs-text-track-display{inset:0 0 var(--im-cc-edge)!important;' +
+      (host === 'web.nxsha.app' ? '' : 'transform:none!important') + '}' +
       'html.im-fs .vjs-text-track-display>div{margin-bottom:0!important}' +
-      'html.im-fs video::-webkit-media-text-track-container{transform:none!important}';
+      (host === 'web.nxsha.app' ? '' : 'html.im-fs video::-webkit-media-text-track-container{transform:none!important}');
   }
   // Cinesrc subtitle fixes + pin TV subtitles to very bottom-center across players.
   if (cineSrc) {
+    hideCss.textContent += '.im-restore-cc .notflix-settings-menu{opacity:0!important;pointer-events:none!important}';
     hideCss.textContent += 'video::-webkit-media-text-track-container{transform:none!important}';
-    let hasCustomized = false;
+    let hasCustomized = false, savedPosition = false;
     try {
       const raw = localStorage.getItem('cinesrc-subtitle-display');
-      if (raw) hasCustomized = JSON.parse(raw).hasCustomizedSubtitles === true;
+      if (raw) {
+        const settings = JSON.parse(raw);
+        hasCustomized = settings.hasCustomizedSubtitles === true;
+        // CineSrc saves a default lift even if only the color was changed.
+        const lift = settings.textLift;
+        savedPosition = TV && hasCustomized && Number.isFinite(lift) &&
+          ((lift !== 100 && lift !== -25) || localStorage.getItem('im-cine-position') === String(lift));
+      }
     } catch (e) {}
+    // Keep the default TV sizing until the viewer makes a style choice.
+    // CineSrc writes the live values to CSS variables on the document root.
+    const customStyle = () => {
+      document.documentElement?.classList.add('im-cine-style');
+      if (savedPosition) document.documentElement?.classList.add('im-cine-position');
+    };
+    if (hasCustomized) {
+      if (document.documentElement) customStyle();
+      else document.addEventListener('DOMContentLoaded', customStyle);
+    }
+    hideCss.textContent +=
+      'html.im-fs.' + (TV ? 'im-cine-position' : 'im-cine-style') + ' [style*="--subtitle-overlay-bottom"]>div{' +
+      'bottom:max(var(--im-cc-edge),var(--subtitle-lift,0px))!important}';
     if (TV) {
       hideCss.textContent +=
         '.im-cine-cc .notflix-settings-menu{opacity:0!important;pointer-events:none!important}' +
-        ':root{--subtitle-lift:0px!important}' +
+        ':root:not(.im-cine-position){--subtitle-lift:0px!important}' +
         '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
         ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:25vh!important}';
       if (!hasCustomized) {
         hideCss.textContent +=
-          ':root{--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
+          ':root:not(.im-cine-style){--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
           '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}';
       }
     } else if (!hasCustomized) {
       hideCss.textContent +=
-        ':root.im-cinesrc-lift:not(.im-fs){--subtitle-lift:20px!important}' +
-        '@media (max-width:500px){:root{--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
+        ':root.im-cinesrc-lift:not(.im-fs):not(.im-cine-style){--subtitle-lift:20px!important}' +
+        '@media (max-width:500px){:root:not(.im-cine-style){--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
       const syncCinesrcLift = () => {
         if (!document.documentElement) return;
         document.documentElement.classList.toggle(
@@ -389,6 +481,9 @@
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncCinesrcLift);
       window.addEventListener('resize', syncCinesrcLift);
     }
+    if (!TV) document.addEventListener('input', e => {
+      if (e.target.closest?.('.notflix-settings-body [data-slot="slider"]')) customStyle();
+    }, true);
   }
   // In TV fullscreen, replace built-in mouse/touch bars with our Netflix OSD, pin Video.js/native
   // subtitles to the very bottom-center, and highlight Skip Intro so OK clicks it directly.
@@ -402,10 +497,11 @@
       'html.im-fs #player.jw:not(.landing) :is(.jw-controls,.jw-center,.jw-gradient,.jw-menu),' +
       'html.im-fs [data-media-player] [data-media-controls]{display:none!important}' +
       'html.im-fs .cinematic-player .controls-bg-target,' +
-      '.im-cine-cc aside[aria-label="Subtitles"]{opacity:0!important;pointer-events:none!important}' +
+      '.im-cine-cc aside[aria-label="Subtitles"],.im-cine-cc aside[aria-label="Subtitle Appearance"]' +
+      '{opacity:0!important;pointer-events:none!important}' +
       'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
       'html.im-fs .notflix-center-btn{display:none!important}' +
-      'video::-webkit-media-text-track-container{transform:none!important}' +
+      (host === 'web.nxsha.app' ? '' : 'video::-webkit-media-text-track-container{transform:none!important}') +
       ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-25vh)!important}' +
       ':root.im-osd-open .jw-captions,:root.im-osd-open [data-media-captions]{bottom:25vh!important}' +
       '.video-js .vjs-text-track-display{inset:0 0 2.5vh!important;bottom:2.5vh!important}' +
@@ -724,6 +820,7 @@
   // CineSrc keeps all settings panels mounted. A language with several tracks
   // opens another panel, while a single track or Off applies in the current one.
   function finishCineSrcChoice(button, menu) {
+    if (captionSessions.get(menu.closest?.('media-controller')?.querySelector('video'))?.applying) return;
     const list = button.closest('[data-lenis-prevent]');
     if (!list || !menu.contains(list)) return;
     const panel = list.parentElement;
@@ -751,6 +848,22 @@
       const target = e.composedPath ? e.composedPath()[0] : e.target;
       const button = target && target.closest && target.closest('button');
       if (!button || button.disabled) return;
+      if (host === 'web.nxsha.app') {
+        const wave = button.closest('aside[aria-label="Subtitles"]');
+        if (wave && button.parentElement?.classList.contains('custom-scrollbar') &&
+            (button.textContent.trim() === 'Off' || button.querySelector('span.truncate'))) {
+          const close = wave.querySelector('button[aria-label="Close menu"]');
+          if (badge?.textContent?.startsWith('Loading ')) hide();
+          if (close && button.querySelector('.lucide-check')) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            close.click();
+          } else if (button.textContent.trim() !== 'Off') {
+            show('Loading ' + button.textContent.trim() + '…');
+          }
+          return;
+        }
+      }
       const menu = button.closest('.notflix-settings-menu');
       if (menu) {
         finishCineSrcChoice(button, menu);
@@ -984,6 +1097,14 @@
   // VidSrc renders captions in .jw-subs, leaving the browser's TextTrackList
   // empty. A language search populates a separate list of timed releases.
   const vidSrcOptions = new WeakMap();
+  const vidSearches = new WeakMap();
+  const lastVidFile = new WeakMap();
+  function vidResultLanguage(jw, row) {
+    return jw?.SUB?.results?.[row.dataset?.idx]?.SubLanguageID;
+  }
+  function sameLanguage(a, b) {
+    return !a || !b || a === b || (languageCode(a) && languageCode(a) === languageCode(b));
+  }
   function vidSrcTracks(v) {
     const root = v.closest('#player.jw');
     if (!root) return null;
@@ -1008,10 +1129,17 @@
     if (!tracks.length) return null;
     tracks.panel = panel;
     tracks.cc = cc;
-    tracks.select = index => {
+    tracks.select = (index, refresh = false) => {
       if (!index) return off.click();
       const option = tracks[index - 1].option;
-      if (option.selected && cc.classList.contains('active')) return;
+      if (!refresh && option.selected && cc.classList.contains('active')) return;
+      // The remote, the original-language preference and a server switch
+      // all use this same search. A check mark can precede the actual cues.
+      const files = panel.querySelectorAll?.('.jw-results .jw-result') || [];
+      vidSearches.set(v, {src:v.currentSrc, language:option.value,
+        old:new Map(Array.from(files, node => [node,node.textContent])),
+        previousCue:window.__JW?.state?.currentCues?.[0], deadline:performance.now() + 6000});
+      lastVidFile.delete(v);
       select.value = option.value;
       select.dispatchEvent(new Event('change', {bubbles:true}));
     };
@@ -1023,28 +1151,174 @@
   function releaseName(row, index) {
     const name = row.querySelector('.jw-r-name');
     const file = (name || row).textContent.trim().replace(/\.(srt|ass|vtt|ssa|sub)$/i, '');
-    const detail = file.replace(/^.*?\b(?:s\d+e\d+|\d+x\d+)\b[\s._-]*/i, '')
+    const detail = file.replace(/^.*?\b(s\d+e\d+|\d+x\d+)\b[\s._-]*/i, '$1 ')
       .replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
-    return (index + 1) + '  ·  ' + (detail || file || 'Subtitles');
+    const score = row.querySelector('.jw-r-score')?.textContent.trim();
+    return (index + 1) + '  ·  ' + (detail || file || 'Subtitles') +
+      (score && /^\d+%$/.test(score) ? '  ·  ' + score + ' match' : '');
+  }
+
+  // A loaded VidSrc default has both a selected row and parsed cues. Its
+  // check mark alone also appears during a download, before it can fail.
+  const vidStarts = new WeakMap();
+  // A viewer can pick the first file on the landing screen before the
+  // first playing event. Its check mark looks identical to an auto default.
+  function noteEarlyVidChoice(event) {
+    const control = event.target?.closest?.('.jw-result, .jw-sync, .jw-select, .jw-row[data-key="off"], .jw-style-reset, .jw-style');
+    const root = (control || event.target?.closest?.('.jw-menu'))?.closest?.('#player.jw');
+    const v = root?.querySelector?.('video');
+    if (!v || languageDefaults.get(v)?.selecting || captionSessions.get(v)?.applying) return;
+    const session = captionSession(v);
+    // VidSrc's appearance panel changes CSS properties after the event.
+    // Ignore automatic style writes and opening the language dropdown.
+    if (!control || control.matches?.('.jw-style, .jw-style-reset')) {
+      session.styleInput = performance.now();
+      watchVidAppearance(v,root,session);
+    }
+    if (!control || (control.matches?.('.jw-select') && event.type !== 'change')) return;
+    session.edited = true;
+    session.editDuringLoad = session.watching && !session.applied;
+    if (control.matches?.('.jw-result, .jw-select, .jw-row[data-key="off"]')) {
+      session.languageEdited = true;
+      session.vidLanguage = control.matches('.jw-row[data-key="off"]') ? 'off' :
+        control.matches('.jw-select') ? control.value : vidSrcTracks(v)?.find(t=>t.option.selected)?.language;
+    }
+    const timing = control.matches?.('.jw-sync') ||
+      (control.matches?.('.jw-style-reset') && control.textContent.trim() === 'Reset timing');
+    if (timing) session.timingEdited = true;
+    queueCaptionUpdate(v,{language:control.matches?.('.jw-result, .jw-select, .jw-row[data-key="off"]'),timing});
+    if (vidStarts.has(v)) return;
+    vidStarts.set(v, {src:v.currentSrc, cancelled:true});
+  }
+  window.addEventListener('click', noteEarlyVidChoice, true);
+  window.addEventListener('change', noteEarlyVidChoice, true);
+  window.addEventListener('input', noteEarlyVidChoice, true);
+  function matchVidSrc(v) {
+    const root = v.closest('#player.jw');
+    const prior = vidStarts.get(v);
+    if (!root || (prior && (!prior.src || prior.src === v.currentSrc))) return;
+    const start = {src:v.currentSrc, deadline:performance.now() + 12000};
+    vidStarts.set(v, start);
+    // The subtitle panel may mount after the video starts. Observe the
+    // player's pointer and keyboard selections throughout this short wait.
+    const onChoice = event => {
+      if (!languageDefaults.get(v)?.selecting && !captionSessions.get(v)?.applying &&
+          event.target.closest?.('#ccBtn, .jw-menu')) start.cancelled = true;
+    };
+    const watch = () => {
+      root.addEventListener('click', onChoice, true);
+      root.addEventListener('change', onChoice, true);
+    };
+    const stop = () => {
+      root.removeEventListener('click', onChoice, true);
+      root.removeEventListener('change', onChoice, true);
+    };
+    const cancelled = () => start.cancelled || document.hidden || v.ended || v.currentSrc !== start.src ||
+      vidStarts.get(v) !== start || chosenCaptions.has(v) || osdState.ccOpen;
+    const retry = () => setTimeout(inspect, 350);
+    function inspect() {
+      if (cancelled() || performance.now() > start.deadline) return stop();
+      const jw = window.__JW, sub = jw?.SUB, state = jw?.state;
+      if (state?.subOffset || (jw?.video && jw.video !== v)) return stop();
+      if (!sub || jw.video !== v || !Array.isArray(sub.results) || !state?.currentCues?.length) return retry();
+      const current = root.querySelector('.jw-results .jw-result.active');
+      if (!current || !root.querySelector('#ccBtn')?.classList.contains('active')) return retry();
+      const rows = Array.from(root.querySelectorAll('.jw-results .jw-result'));
+      // A saved non-default release and any manual adjustments take priority.
+      if (current !== rows[0] || playbackTarget() !== v) return stop();
+      if (rows.length < 2 || rows.some(row => !sub.results[row.dataset.idx])) return retry();
+      // The automatic language change can leave the old list and cues in
+      // place until the new default finishes loading.
+      const search = vidSearches.get(v);
+      if (search && search.src === v.currentSrc && (search.previousCue === state.currentCues[0] ||
+          !sameLanguage(vidResultLanguage(jw,current), search.language))) return retry();
+      stop();
+      const choices = rows.map(row => {
+        const item = sub.results[row.dataset.idx];
+        return {name:item?.SubFileName || item?.MovieReleaseName, ms:Number(item?.MovieTimeMS),
+          episode:Number(item?.SeriesEpisode) > 0 && Number(item.SeriesSeason) >= 0 ?
+            Number(item.SeriesSeason) + '/' + Number(item.SeriesEpisode) : '',
+          lang:item?.SubLanguageID, forced:String(item?.SubForeignPartsOnly) === '1',
+          score:parseInt(row.querySelector('.jw-r-score')?.textContent,10) || 0};
+      });
+      const index = matchingRelease(sub.fileName, v.duration, choices);
+      if (!index || !rows[index].isConnected) return;
+      const previous = sub.results[current.dataset.idx];
+      const previousCue = state.currentCues[0];
+      const clickRelease = row => {
+        const session = captionSession(v);
+        session.applying = true;
+        try { row.click(); } finally { session.applying = false; }
+      };
+      clickRelease(rows[index]);
+      // A failed download can leave CC entirely off. Restore the previously
+      // working file once, only if the viewer and the result list stayed put.
+      watch();
+      const deadline = performance.now() + 10000;
+      setTimeout(function checkDownload() {
+        const cue = jw.state?.currentCues?.[0];
+        if (cancelled() || jw !== window.__JW || jw.video !== v || jw.state?.subOffset ||
+            (cue && cue !== previousCue) || playbackTarget() !== v || !current.isConnected ||
+            jw.SUB?.results?.[current.dataset.idx] !== previous ||
+            root.querySelectorAll('.jw-results .jw-result')[0] !== current) return stop();
+        const active = root.querySelector('.jw-results .jw-result.active');
+        const cc = root.querySelector('#ccBtn');
+        if (active === rows[index] && performance.now() < deadline) return setTimeout(checkDownload, 500);
+        stop();
+        if (!cue && !active && cc && !cc.classList.contains('active')) clickRelease(current);
+      }, 1000);
+    }
+    watch();
+    setTimeout(inspect, 600);
+  }
+
+  function vidTiming(tracks) {
+    const group = tracks.panel.closest?.('.jw-menu')?.querySelector('.jw-sync');
+    const value = group?.querySelector('.jw-sync-val');
+    const buttons = group?.querySelectorAll('.jw-sync-btn');
+    if (!value || buttons.length !== 2) return null;
+    const reset = group.closest('.jw-results')?.querySelector('.jw-style-reset');
+    const rows = [{label:'Timing   ‹  ' + value.textContent.trim() + '  ›',
+      adjust:delta => buttons[delta < 0 ? 0 : 1].click()}];
+    if (reset?.textContent.trim() === 'Reset timing') rows.push({label:'Reset timing', reset:() => reset.click()});
+    return rows;
   }
 
   let vidPicker = null;
-  const lastVidFile = new WeakMap();
   function refreshVidPicker(tracks) {
     const picker = vidPicker;
     if (!picker || !tracks.panel) return;
+    picker.tracks = tracks;
+    const timing = vidTiming(tracks);
+    if (picker.tuning && timing) {
+      picker.rows = timing;
+      picker.active = -1;
+      osdState.ccIndex = Math.min(osdState.ccIndex, timing.length - 1);
+      return;
+    }
+    picker.tuning = false;
     const language = tracks.find(t => t.option.selected);
     const selected = tracks.cc.classList.contains('active');
-    const files = Array.from(tracks.panel.querySelectorAll('.jw-results .jw-result'));
+    const jw = window.__JW?.video === picker.v ? window.__JW : null;
+    const files = Array.from(tracks.panel.querySelectorAll('.jw-results .jw-result'))
+      .filter(row => sameLanguage(vidResultLanguage(jw,row), language?.language));
     const old = picker.rows[osdState.ccIndex];
     // Never offer the previous search's files under a newly chosen language.
-    if (picker.pending && !files.some(node => picker.pending.has(node))) picker.pending = null;
+    const search = vidSearches.get(picker.v);
+    let loading = false;
+    if (search && search.src === picker.v.currentSrc && search.language === language?.language) {
+      picker.deadline = search.deadline;
+      const cues = jw?.state?.currentCues;
+      const pending = Array.isArray(cues) && (!cues.length || cues[0] === search.previousCue);
+      loading = files.some(node => search.old.has(node) && search.old.get(node) === node.textContent &&
+        !vidResultLanguage(jw,node)) || (performance.now() < search.deadline &&
+        (pending || !files.some(node => node.classList.contains('active'))));
+    }
+    if (search && !loading) vidSearches.delete(picker.v);
     // On a language change VidSrc lists results before applying its default.
     // That late completion can override a quick second choice. Keep the
     // loading state until it settles, with a deadline if the file fails.
-    if (picker.loadingDefault && !picker.pending && (performance.now() >= picker.deadline ||
-        files.some(node => node.classList.contains('active')))) picker.loadingDefault = false;
-    const versions = picker.pending || picker.loadingDefault ? [] : files;
+    const versions = loading ? [] : files;
     const rows = [{label:'Off', button:null, selected:!selected}];
     if (picker.languages) {
       tracks.forEach(t => rows.push({label:t.label, button:t.option, selected:t.mode === 'showing'}));
@@ -1057,6 +1331,7 @@
         (versions.length === 1 ? ' version' : ' versions') :
         performance.now() < picker.deadline ? '  ·  Loading…' : '  ·  No versions found');
       rows.push({label:'Change language  →', languages:true});
+      if (timing) rows.push({label:'←  Subtitle timing', timing:true});
     }
     const active = rows.findIndex(row => row.selected);
     // VidSrc can redraw the list without its active marker. Restore the
@@ -1074,7 +1349,7 @@
     picker.active = active;
     osdState.ccIndex = kept >= 0 && !(picker.waiting && versions.length) ? kept :
       active >= 0 ? active : previous > 0 ? previous : 1;
-    picker.waiting = !picker.languages && !versions.length && (selected || picker.loadingDefault);
+    picker.waiting = !picker.languages && !versions.length && (selected || loading);
   }
 
   function vidPickerKey(key, tracks) {
@@ -1082,6 +1357,17 @@
     const old = picker.rows[osdState.ccIndex];
     refreshVidPicker(tracks);
     const row = picker.rows[osdState.ccIndex];
+    if (picker.tuning) {
+      tuningKey(key, picker);
+      return;
+    }
+    if (!picker.languages && ((key === 'left' && picker.rows.some(r => r.timing)) ||
+        (key === 'ok' && old?.timing && row.timing))) {
+      picker.tuning = true;
+      osdState.ccIndex = 0;
+      refreshVidPicker(tracks);
+      return;
+    }
     const switchPage = languages => {
       picker.languages = languages;
       picker.rows = [];
@@ -1095,21 +1381,21 @@
     else if (key === 'left' || key === 'back') osdState.ccOpen = false;
     else if (key === 'ok' && old && old.button === row.button && old.label === row.label) {
       if (row.languages) return switchPage(true);
+      if (row.timing) return;
       if (picker.languages && row.button) {
         if (!row.button.selected || !tracks.cc.classList.contains('active')) {
-          picker.pending = new Set(tracks.panel.querySelectorAll('.jw-results .jw-result'));
-          picker.loadingDefault = true;
-          lastVidFile.delete(picker.v);
           tracks.select(osdState.ccIndex);
-          picker.deadline = performance.now() + 6000;
         }
+        // The provider loads its default file even if the viewer backs out
+        // without choosing a particular release. Carry that language too.
+        rememberCaptions(picker.v, tracks[osdState.ccIndex - 1]);
         return switchPage(false);
       }
       const language = row.button && tracks.find(t => t.option.selected);
       if (row.button) {
         if (language) lastVidFile.set(picker.v, {src:picker.v.currentSrc, language:language.language,
           label:releaseName(row.button,osdState.ccIndex - 1)});
-        row.button.click();
+        if (!row.selected) row.button.click();
       } else {
         lastVidFile.delete(picker.v);
         tracks.select(0);
@@ -1277,11 +1563,14 @@
       }
       if (checkAudio) selectAudio();
       else close();
-      if (!checkCc || cc.current < 0 || osdState.ccOpen || chosenCaptions.has(v)) return;
+      if (!checkCc || cc.current < 0 || osdState.ccOpen || chosenCaptions.has(v) ||
+          captionSessions.get(v)?.saved?.language || vidStarts.get(v)?.cancelled) return;
       const captions = captionOptions(v);
       if (captions.current !== cc.current || captions.tracks.length !== cc.tracks.length) return;
       const index = originalTrack(captions.tracks, code, captions.current);
-      if (index >= 0 && index !== captions.current) captions.select(index);
+      if (index < 0 || index === captions.current) return;
+      state.selecting = true;
+      try { captions.select(index); } finally { state.selecting = false; }
     };
     window.parent.postMessage({imLanguage:true}, '*', [channel.port2]);
   }
@@ -1293,6 +1582,118 @@
   // Wave and CineSrc mount at most the selected subtitle on the video.
   // Use their actual menu buttons so they load and remember each choice.
   const waveCaptions = new WeakMap();
+  if (cineSrc) {
+    // Wave movies have a separate language list, release list and Customize
+    // panel. The player commits color, scale and sync after the input event.
+    function movieChoice(event) {
+      const target = event.target?.closest?.('button,input');
+      const menu = target?.closest?.('.notflix-settings-menu');
+      if (!menu) return;
+      const repeat = /^(Earlier|Later)/.test(target.title);
+      if (event.type.startsWith('pointer') && !repeat) return;
+      const v = menu.closest('media-controller')?.querySelector('video') || playbackTarget();
+      if (v?.tagName !== 'VIDEO' || captionSessions.get(v)?.applying) return;
+      const session = captionSession(v);
+      const list = target.closest('[data-lenis-prevent]');
+      const edit = {};
+      if (list && event.type === 'click' && (target.parentElement === list ||
+          (target.parentElement.parentElement === list && target.querySelector('span[title]')))) {
+        if (target.parentElement === list && list.parentElement.querySelector('input[type="file"]')) {
+          const row = movieRow(target,true);
+          session.group = row.label;
+          if (row.multiple) return;
+        } else if (!target.matches('button[aria-pressed]:not([aria-label])') || !session.group) return;
+        session.waveLanguage = session.group;
+        edit.language = true;
+      } else if (repeat || /^(Click to reset|Reset sync)/.test(target.title) ||
+                 target.textContent.trim().startsWith('Apply suggested sync')) {
+        edit.timing = session.timingEdited = true;
+      } else if (event.type === 'input' || target.textContent.trim() === 'Reset All Settings' ||
+                 target.style.backgroundColor || target.hasAttribute('aria-pressed') ||
+                 list?.querySelector('[aria-label="Live subtitle appearance preview"]')) {
+        edit.appearance = session.movieStyleEdited = true;
+        const reset = target.textContent.trim() === 'Reset All Settings';
+        if (reset) edit.timing = session.timingEdited = true;
+        if (reset || target.title === 'Reset position') {
+          document.documentElement.classList.remove('im-cine-position');
+          try { localStorage.removeItem('im-cine-position'); } catch (e) {}
+        } else if (target.type === 'range' && Number(target.max) === 200) {
+          try { localStorage.setItem('im-cine-position',target.value); } catch (e) {}
+        }
+      } else return;
+      session.edited = true;
+      queueCaptionUpdate(v,edit);
+      clearTimeout(session.commit);
+      session.commit = setTimeout(() => queueCaptionUpdate(v,edit),150);
+    }
+    for (const event of ['click','input','pointerdown','pointerup']) window.addEventListener(event,movieChoice,true);
+  }
+  if (host === 'web.nxsha.app') {
+    // Capture before the provider closes its menu. TV and phone operate the
+    // same buttons, and the checked class changes after the click handler.
+    function waveChoice(event) {
+      const target = event.target?.closest?.('button,input');
+      const root = target?.closest?.('.cinematic-player');
+      const v = root?.querySelector?.('video');
+      if (!v || captionSessions.get(v)?.applying) return;
+      if (target.getAttribute('aria-label') === 'Open subtitles menu') {
+        const session = captionSessions.get(v);
+        if (session?.menu) {
+          // Give a viewer opening CC the provider menu immediately.
+          session.edited = true;
+          const shown = cineMenu(session.menu);
+          session.menu = null;
+          root.classList.remove('im-restore-cc');
+          if (shown) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }
+        return;
+      }
+      const menu = target.closest('aside[role="dialog"]');
+      if (!menu) return;
+      const session = captionSession(v);
+      const edit = {};
+      if (menu.getAttribute('aria-label') === 'Subtitles') {
+        if (target.textContent.trim() !== 'Off' && !target.querySelector('span.truncate')) {
+          const checked = menu.querySelector('.custom-scrollbar .lucide-check')?.closest('button');
+          if (checked) waveCaptions.set(v,checked.textContent.trim());
+          return;
+        }
+        session.waveLanguage = target.querySelector('span.truncate')?.textContent.trim() || 'off';
+        edit.language = true;
+      } else if (menu.getAttribute('aria-label') === 'Subtitle Appearance') {
+        const rows = readCaptionSettings({wave:true},menu);
+        if (!rows?.length) return;
+        const wave = session.wave || (session.wave = {});
+        for (const row of rows) {
+          if (!row.field) continue;
+          const clicked = row.buttons?.indexOf(target);
+          const value = clicked >= 0 ? clicked : row.value;
+          if (clicked >= 0 || (event.type === 'input' && row.input === target)) {
+            if (row.field === 'Timing') edit.timing = true;
+            else edit.appearance = true;
+          }
+          if (row.field === 'Timing') {
+            if (target.tagName === 'INPUT' && row.input === target || !session.saved) session.timing = value;
+          }
+          else if (value >= 0) wave[row.field] = value;
+          if (row.field === 'Edge') wave.edgeStyle = row.buttons[value]?.textContent.trim();
+          if (clicked >= 0 || !session.saved?.vid) {
+            if (row.field === 'Size') session.scale = waveScale(row.buttons[value],value);
+            if (row.field === 'Color') session.color = waveColor(row.buttons[value],value);
+          }
+        }
+      } else return;
+      if (!edit.language && !edit.appearance && !edit.timing) return;
+      session.edited = true;
+      queueCaptionUpdate(v,edit);
+    }
+    window.addEventListener('click', waveChoice, true);
+    window.addEventListener('input', waveChoice, true);
+  }
+  const captionMenuWait = 2500;
   let cinePicker = null;
   let cineRequest = 0;
   function cineTrigger(v) {
@@ -1305,7 +1706,8 @@
   }
 
   function cineMenu(picker) {
-    if (picker.wave) return picker.root.querySelector('aside[role="dialog"][aria-label="Subtitles"]');
+    if (picker.wave) return picker.root.querySelector('aside[role="dialog"][aria-label="Subtitles"]') ||
+      picker.root.querySelector('aside[role="dialog"][aria-label="Subtitle Appearance"]');
     return picker.root.querySelector('.notflix-settings-menu:not([data-closed])');
   }
 
@@ -1328,19 +1730,20 @@
   }
 
   function openCinePicker(v, trigger) {
+    closeWaveRestore(captionSessions.get(v));
     const request = ++cineRequest;
     // The video can be fullscreen by itself while its menu remains in the controller.
     const wave = host === 'web.nxsha.app';
     const controller = v.closest(wave ? '.cinematic-player' : 'media-controller'), fs = fullscreenTarget();
     const root = fs && containsDeep(fs, controller) ? fs : controller;
-    const picker = cinePicker = { v, root, wave, trigger, rows: [], busy: true };
+    const picker = cinePicker = { v, root, wave, trigger, rows: [], moves: [], busy: true };
     root.classList.add('im-cine-cc');
     osdState.ccOpen = true;
     osdState.ccIndex = 0;
     if (!wave || trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
     // React commits the panel after the click. Keep the normal TextTrack
     // picker as a fallback if this version of the provider has different UI.
-    const deadline = performance.now() + 500;
+    const deadline = performance.now() + captionMenuWait;
     setTimeout(function opened() {
       if (picker !== cinePicker) {
         // Back or fullscreen exit can precede the provider's first render.
@@ -1348,18 +1751,19 @@
         if (request !== cineRequest || picker.dismissed) return;
         const lateMenu = cineMenu(picker);
         if (lateMenu) dismissCaptionMenu(picker, lateMenu);
-        else if (performance.now() < deadline) setTimeout(opened, 40);
+        else if (performance.now() < deadline + 1000) setTimeout(opened, 80);
         return;
       }
       if (!refreshCineRows(picker)) {
         if (performance.now() < deadline) { setTimeout(opened, 40); return; }
         closeCinePicker();
+        if (!picker.dismissed) setTimeout(opened, 80);
         const tracks = getTracks(v);
         osdState.ccOpen = tracks.length > 0;
         osdState.ccIndex = activeTrackIndex(tracks, usesCustomCaptions(v, tracks));
         focusedCcTrack = trackFocus(tracks[osdState.ccIndex - 1]);
       }
-      picker.busy = false;
+      resumeCinePicker(picker);
       renderOsd(v);
     }, 0);
   }
@@ -1367,13 +1771,19 @@
   function refreshCineRows(picker) {
     const menu = cineMenu(picker);
     if (!menu) return false;
+    if (picker.tuning) return captionSettings(picker, menu);
     if (picker.wave) {
       const list = menu.querySelector('.custom-scrollbar');
       if (!list) return false;
-      const rows = Array.from(list.querySelectorAll(':scope > button'))
+      const buttons = Array.from(list.querySelectorAll(':scope > button'));
+      const rows = buttons
         .filter(b => b.textContent.trim() === 'Off' || b.querySelector('span.truncate'))
         .map(button => ({button, label:button.textContent.trim(), selected:!!button.querySelector('.lucide-check')}));
       if (!rows.length || rows[0].label !== 'Off') return false;
+      const checked = rows.find(row => row.selected);
+      if (checked) waveCaptions.set(picker.v, checked.label);
+      picker.appearance = buttons.find(b => b.textContent.trim() === 'Subtitle appearance');
+      if (picker.appearance) rows.push({button:picker.appearance, label:'Timing & appearance  →'});
       return setProviderRows(picker, rows, true);
     }
     const lists = menu.querySelectorAll('.notflix-settings-body [data-lenis-prevent]');
@@ -1382,21 +1792,34 @@
     const languages = !!list.parentElement.querySelector('input[type="file"]');
     const buttons = list.querySelectorAll(languages ? ':scope > button' :
       ':scope > div > button[aria-pressed]:not([aria-label])');
-    const rows = Array.from(buttons, button => {
-      const spans = Array.from(button.querySelectorAll('span'), s => s.textContent.trim()).filter(Boolean);
-      if (languages && spans.length > 1 && /^\d+$/.test(spans[spans.length - 1])) spans.pop();
-      const label = languages ? spans[spans.length - 1] : spans.join(' · ');
-      const selected = languages ? !!button.querySelector('.lucide-check') :
-        button.getAttribute('aria-pressed') === 'true';
-      return { button, label: label || button.textContent.trim(), selected };
-    });
+    const rows = Array.from(buttons, button => movieRow(button,languages));
     if (!rows.length || (languages && rows[0].label !== 'Off')) return false;
+    picker.appearance = Array.from(menu.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Customize');
+    if (picker.appearance) rows.push({button:picker.appearance, label:'Timing & appearance  →'});
     return setProviderRows(picker, rows, languages);
   }
 
+  function movieRow(button, languages) {
+    const spans = Array.from(button.querySelectorAll('span'), s => s.textContent.trim()).filter(Boolean);
+    const count = languages && spans.length > 1 && /^\d+$/.test(spans[spans.length - 1]) ? Number(spans.pop()) : 0;
+    const label = languages ? spans[spans.length - 1] : spans.join(' · ');
+    const selected = languages ? !!button.querySelector('.lucide-check') :
+      button.getAttribute('aria-pressed') === 'true';
+    return {button, label:label || button.textContent.trim(), selected, multiple:count > 1};
+  }
+
   function setProviderRows(picker, rows, languages) {
+    if (picker.restoring) {
+      picker.rows = rows;
+      picker.languages = languages;
+      return true;
+    }
     const old = picker.rows[osdState.ccIndex];
-    const kept = old ? rows.findIndex(r => r.button === old.button && r.label === old.label) : -1;
+    // Some menus mount Off and the settings shortcut before supplying any
+    // tracks. Keep the first Down at row 1 as languages fill in above it.
+    const firstLanguage = languages && picker.rows.length === 2 && rows.length > 2 &&
+      osdState.ccIndex === 1 && rows[rows.length-1].button === picker.appearance;
+    const kept = firstLanguage ? 1 : old ? rows.findIndex(r => r.button === old.button && r.label === old.label) : -1;
     picker.rows = rows;
     picker.languages = languages;
     picker.active = rows.findIndex(r => r.selected);
@@ -1404,22 +1827,182 @@
     return true;
   }
 
+  // Wave uses different players for movies and series. Adjust the actual
+  // controls so each player can redraw the captions and save the settings.
+  function captionSettings(picker, menu) {
+    const rows = readCaptionSettings(picker, menu);
+    if (!rows?.length) return false;
+    picker.active = -1;
+    picker.rows = rows;
+    osdState.ccIndex = Math.min(osdState.ccIndex, rows.length - 1);
+    return true;
+  }
+
+  function readCaptionSettings(picker, menu) {
+    const rows = [];
+    const panel = picker.wave ? menu : menu.querySelector('.notflix-settings-body section[aria-hidden="false"]');
+    if (!panel) return false;
+    const labels = Array.from(panel.querySelectorAll(picker.wave ? 'label' : 'span'));
+    const group = name => {
+      const label = labels.find(el => picker.wave ? el.textContent.trim().startsWith(name) : el.textContent.trim() === name);
+      return picker.wave ? label?.parentElement : label?.parentElement?.parentElement;
+    };
+    function slider(name, title, suffix, scale = 1) {
+      const input = group(name)?.querySelector('input[type="range"]');
+      if (!input) return;
+      const position = !picker.wave && name === 'Position';
+      const step = Number(input.step) || 1;
+      const value = position && TV && !picker.restoring && !document.documentElement.classList.contains('im-cine-position')
+        ? Math.round(window.innerHeight * 0.025) : Number(input.value);
+      const set = n => {
+        if (!picker.wave) document.documentElement.classList.add('im-cine-style');
+        // React observes changes to the native input value on the input event.
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        const min = position && TV && !picker.restoring ? step : Number(input.min);
+        setter.call(input, String(Math.max(min, Math.min(Number(input.max), n))));
+        if (position) {
+          document.documentElement.classList.add('im-cine-position');
+          try { localStorage.setItem('im-cine-position', input.value); } catch (e) {}
+        }
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+      };
+      const display = scale === 1 ? value : Math.round(value * scale);
+      rows.push({field:title, value, set, input,
+        label:title + '   ‹  ' + (value > 0 && suffix === 's' ? '+' : '') + display + suffix + '  ›',
+        adjust:delta => set(value + delta * step)});
+      if (suffix === 's') rows.push({label:'Reset timing', reset:() => set(0)});
+    }
+    function options(name, title, names) {
+      const section = group(name);
+      if (!section) return;
+      const buttons = Array.from(section.querySelectorAll('button:not([aria-label^="Reset "])'));
+      const index = buttons.findIndex(b => b.classList.contains('border-yellow-500') ||
+        b.classList.contains('ring-yellow-500') || b.classList.contains('ring-2') ||
+        b.getAttribute('aria-pressed') === 'true' || !!b.querySelector('.lucide-check'));
+      if (!buttons.length) return;
+      const choice = buttons[index]?.textContent.trim() || buttons[index]?.title || names?.[index] || 'Default';
+      rows.push({field:title, value:index, buttons, set:n => buttons[n]?.click(),
+        label:title + '   ‹  ' + choice + '  ›',
+        adjust:delta => {
+          if (!picker.wave) document.documentElement.classList.add('im-cine-style');
+          buttons[(Math.max(0,index) + delta + buttons.length) % buttons.length].click();
+        }});
+    }
+    if (picker.wave) {
+      slider('Subtitle Timing', 'Timing', 's');
+      options('Text Size','Size');
+      options('Text Color','Color',['White','Yellow','Red','Green','Cyan','Blue','Purple']);
+      options('Background Window','Background',['Clear','50% black','75% black','Black','White','Blue']);
+      options('Edge Style','Edge');
+      slider('Bottom Padding','Lift','%');
+    } else {
+      const earlier = panel.querySelector('button[title^="Earlier"]');
+      const later = panel.querySelector('button[title^="Later"]');
+      const reset = panel.querySelector('button[title="Click to reset"]');
+      const value = reset?.querySelector('span')?.textContent.trim();
+      if (!earlier || !later || !value) return false;
+      rows.push({field:'Timing',value:parseFloat(value.replace('−','-')),label:'Timing   ‹  ' + value + '  ›', adjust:delta => {
+        const button = delta < 0 ? earlier : later;
+        for (const type of ['pointerdown','pointerup']) {
+          button.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true}));
+        }
+      }}, {label:'Reset timing', reset:() => reset.click()});
+      slider('Font size','Size','%',100);
+      options('Subtitle color','Color');
+      slider('Background','Background','%',100);
+      options('Font','Font');
+      slider('Position','Lift','px');
+      if (picker.restoring) {
+        options('Font weight','Weight');
+        options('Background style','Window');
+      }
+    }
+    return rows;
+  }
+
+  function tuningKey(key, picker) {
+    const row = picker.rows[osdState.ccIndex];
+    if (key === 'up' || key === 'down') {
+      osdState.ccIndex = Math.max(0, Math.min(picker.rows.length - 1, osdState.ccIndex + (key === 'up' ? -1 : 1)));
+    } else if (key === 'left' || key === 'right') {
+      row.adjust?.(key === 'left' ? -1 : 1);
+    } else if (key === 'ok' && row.reset) row.reset();
+    else if (key === 'ok' || key === 'back') {
+      if (picker === cinePicker) closeCinePicker();
+      else osdState.ccOpen = false;
+      if (key === 'ok') osdState.visible = false;
+    }
+  }
+
+  function resumeCinePicker(picker) {
+    picker.busy = false;
+    while (cinePicker === picker && !picker.busy && picker.moves.length) {
+      const key = picker.moves.shift();
+      if (key === 'up' || key === 'down' || picker.tuning || picker.appearance) cinePickerKey(key, picker);
+    }
+  }
+
   function cinePickerKey(key, picker) {
     if (key.startsWith('media_')) {
       closeCinePicker();
       return false;
     }
+    if (picker.busy) {
+      // Preserve deliberate movement while React mounts a panel. Never
+      // confirm an unseen row or carry pending keys into a reopened menu.
+      if (key === 'back') closeCinePicker();
+      else if (picker.moves.length < 12 && ['left','right','up','down'].includes(key)) picker.moves.push(key);
+      return true;
+    }
+    if (picker.tuning) {
+      if (!refreshCineRows(picker)) closeCinePicker();
+      else {
+        tuningKey(key, picker);
+        // React can commit the new slider or button label after the input
+        // event returns. Show it on the next frame, ahead of the clock tick.
+        if (cinePicker === picker && !picker.repaint && ['left','right','ok'].includes(key)) {
+          picker.repaint = true;
+          requestAnimationFrame(() => {
+            picker.repaint = false;
+            if (cinePicker === picker && refreshCineRows(picker)) renderOsd(picker.v);
+          });
+        }
+      }
+      return true;
+    }
+    // On Wave, moving the highlight only needs the existing rows. OK
+    // revalidates them against the provider, including after a slow load.
+    if (key === 'up' || key === 'down') {
+      osdState.ccIndex = Math.max(0, Math.min(picker.rows.length - 1, osdState.ccIndex + (key === 'up' ? -1 : 1)));
+      return true;
+    }
+    if (picker.appearance && (key === 'right' ||
+        (key === 'ok' && picker.rows[osdState.ccIndex]?.button === picker.appearance))) {
+      if (picker.appearance.isConnected === false && (!refreshCineRows(picker) || !picker.appearance)) return true;
+      picker.busy = picker.tuning = true;
+      picker.appearance.click();
+      picker.rows = [];
+      osdState.ccIndex = 0;
+      const deadline = performance.now() + captionMenuWait;
+      setTimeout(function settingsReady() {
+        if (cinePicker !== picker) return;
+        if (!refreshCineRows(picker)) {
+          if (performance.now() < deadline) return setTimeout(settingsReady, 40);
+          closeCinePicker();
+        }
+        resumeCinePicker(picker);
+        renderOsd(picker.v);
+      }, 0);
+      return true;
+    }
     const back = key === 'back' || key === 'left' || key === 'right';
-    if (back && (picker.busy || picker.languages)) {
+    if (back && picker.languages) {
       closeCinePicker();
       return true;
     }
-    if (picker.busy) return true;
     const old = picker.rows[osdState.ccIndex];
     if (!refreshCineRows(picker)) { closeCinePicker(); return true; }
     const row = picker.rows[osdState.ccIndex];
-    if (key === 'down') osdState.ccIndex = Math.min(picker.rows.length - 1, osdState.ccIndex + 1);
-    if (key === 'up') osdState.ccIndex = Math.max(0, osdState.ccIndex - 1);
     if (!back && key !== 'ok') return true;
     // Never apply a new item that moved into the focused row between renders.
     if (!back && (old.button !== row.button || old.label !== row.label)) return true;
@@ -1427,19 +2010,20 @@
     if (!button) { closeCinePicker(); return true; }
     const wasLanguages = picker.languages;
     if (!back && wasLanguages) picker.group = row.label;
-    if (picker.wave) {
-      waveCaptions.set(picker.v, row.label);
-      rememberCaptions(picker.v, osdState.ccIndex && row);
-      button.click();
+    if (picker.wave || (!back && row.selected && (!wasLanguages || row.label === 'Off'))) {
+      if (badge?.textContent?.startsWith('Loading ')) hide();
+      if (picker.wave) waveCaptions.set(picker.v, row.label);
+      if (!row.selected) button.click();
       closeCinePicker();
       osdState.visible = false;
+      rememberCaptions(picker.v, wasLanguages ? osdState.ccIndex && row : {label:picker.group});
+      if (!row.selected && osdState.ccIndex) show('Loading ' + row.label + '…', 'R');
       return true;
     }
     picker.busy = true;
     button.click();
     setTimeout(() => {
       if (cinePicker !== picker) return;
-      picker.busy = false;
       // A language with several releases navigates into a track list.
       const navigated = refreshCineRows(picker) && picker.languages !== wasLanguages;
       if (back && navigated) {
@@ -1453,6 +2037,7 @@
           osdState.visible = false;
         }
       }
+      resumeCinePicker(picker);
       renderOsd(picker.v);
     }, 0);
     return true;
@@ -1681,7 +2266,7 @@
   }
 
   // The site adds a history card on opening a player. Keep verified progress
-  // alongside its device history without saving provider URLs or caption choices.
+  // alongside its device history, separate from subtitle preferences.
   let lastPosition = null;
   const progress = new Map();
   const progressKey = 'im-playback-v1';
@@ -1810,6 +2395,7 @@
         if (button.isConnected) return;
         if (id) progress.delete(id);
         else progress.clear();
+        forgetCaptionTiming(id);
         if (!id || (lastPosition && titleId(lastPosition.key) === id)) lastPosition = null;
         persistProgress();
       }, 200);
@@ -1861,11 +2447,662 @@
   }
   const positions = new WeakMap(), chosenCaptions = new WeakMap();
   function rememberCaptions(v, track) {
+    const session = captionSession(v);
+    session.edited = session.languageEdited = true;
+    session.editDuringLoad = session.watching && !session.applied;
     chosenCaptions.set(v, track ? languageCode(track.language) || track.label : 'off');
+    queueCaptionUpdate(v,{language:true});
     reportPosition(v, true);
   }
+
+  // Both switching servers and autoplay can replace a nested iframe. The
+  // caption handoff is independent of runtime, playback position and pause.
+  const captionSessions = new WeakMap();
+  function captionSession(v) {
+    let session = captionSessions.get(v);
+    if (!session || (session.src && session.src !== v.currentSrc) || session.object !== v.srcObject) {
+      session?.styleObserver?.disconnect();
+      session = {src:v.currentSrc, object:v.srcObject};
+      captionSessions.set(v, session);
+    }
+    if (!session.src) session.src = v.currentSrc;
+    return session;
+  }
+
+  // Wave exposes named presets. VidSrc exposes a multiplier and CSS color.
+  // Retain the exact presets as well, so a round trip is lossless.
+  const waveColors = ['#ffffff','#ffff00','#ff0000','#00ff00','#00ffff','#0000ff','#800080'];
+  function waveColor(button, index) {
+    return button?.style?.backgroundColor || waveColors[index];
+  }
+  function waveScale(button, index) {
+    const label = button?.textContent.trim().toLowerCase();
+    const sizes = {'extra small':0.6,small:0.8,normal:1,medium:1,large:1.5,larger:1.75,'extra large':2};
+    return sizes[label] || (label?.endsWith('%') && parseFloat(label)/100) || [0.8,1,1.5,2][index];
+  }
+  function colorKey(value) {
+    const rgb = /^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/i.exec(value);
+    if (rgb) return '#' + rgb.slice(1).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
+    const name = String(value).toLowerCase();
+    return waveColors[['white','yellow','red','green','cyan','blue','purple'].indexOf(name)] || name;
+  }
+  function sharedStyle(row, vid) {
+    if (row.field === 'Size' && Number(vid?.['--sub-scale']) > 0) {
+      const scale = Number(vid['--sub-scale']);
+      if (!row.buttons) return scale;
+      let closest, gap = Infinity;
+      row.buttons.forEach((button,i) => {
+        const delta = Math.abs(waveScale(button,i) - scale);
+        if (delta < gap) { gap = delta; closest = i; }
+      });
+      return closest;
+    }
+    if (row.field === 'Color' && vid?.['--sub-color']) {
+      const key = colorKey(vid['--sub-color']);
+      const i = row.buttons.findIndex((b,i) => colorKey(waveColor(b,i)) === key);
+      if (i >= 0) return i;
+    }
+    if (row.field === 'Font' && vid?.['--sub-family']) {
+      const family = vid['--sub-family'].split(',')[0].replace(/["']/g,'').trim().toLowerCase().replace(/-/g,' ');
+      const i = row.buttons.findIndex(b => b.textContent.trim().toLowerCase() === (family === 'inherit' ? 'default' : family));
+      if (i >= 0) return i;
+    }
+  }
+
+  // Provider events fire before the new menu values are committed. Collect
+  // one update per turn, even for paused videos that receive no timeupdate.
+  function queueCaptionUpdate(v, edit) {
+    if (window === window.top) return;
+    const session = captionSession(v);
+    if (session.applying) return;
+    if (edit && (edit.language || edit.timing || edit.appearance)) {
+      const pending = session.edits || (session.edits = {});
+      for (const field of ['language','timing','appearance']) {
+        if (edit[field]) pending[field] = session[field + 'Edited'] = true;
+      }
+      // Some menus work before playback. Ask for the remaining preferences
+      // before reporting the first edit and replacing the episode snapshot.
+      if (!session.asked) requestEpisodeCaptions(v);
+    }
+    if (session.pending) return;
+    session.pending = setTimeout(() => {
+      session.pending = null;
+      if (captionSessions.get(v) !== session || v.currentSrc !== session.src ||
+          v.srcObject !== session.object || v.ended || playbackTarget() !== v) return;
+      const prefs = episodeSnapshot(v);
+      if (!prefs) return;
+      if (!session.edited && !session.saved && !prefs.language) return;
+      // A new timing edit or Off takes priority even when a language
+      // request is still in flight. Keep the other pending style choices.
+      if (session.editDuringLoad) session.saved = prefs;
+      const edits = session.edits;
+      session.edits = null;
+      // Identical values can mean different things. Confirming the current
+      // default should be remembered, while simply seeing it should not.
+      const key = JSON.stringify([prefs,edits || null]);
+      if (session.sent === key) return;
+      session.sent = key;
+      window.parent.postMessage({imCaptionUpdate:prefs,imCaptionEdits:edits}, '*');
+    }, 0);
+  }
+
+  function vidAppearance(root) {
+    const style = root.style, values = {};
+    for (let i = 0; i < style?.length; i++) {
+      const key = style.item(i);
+      if (key.startsWith('--sub-')) values[key] = style.getPropertyValue(key).trim();
+    }
+    return values;
+  }
+
+  function cleanEpisodeCaptions(value) {
+    if (!value || typeof value !== 'object') return;
+    const prefs = {};
+    for (const field of ['language','label']) {
+      const s = value[field];
+      if (typeof s === 'string' && s.length <= 80 && s.trim() &&
+          !/[\\/\x00-\x1f]|\.(srt|ass|vtt|ssa|sub)$/i.test(s.trim())) prefs[field] = s.trim();
+    }
+    if (Number.isFinite(value.timing) && Math.abs(value.timing) <= 60) prefs.timing = value.timing;
+    if (Number.isFinite(value.liftPx) && value.liftPx >= -50 && value.liftPx <= 200) prefs.liftPx = value.liftPx;
+    if (Number.isFinite(value.opacity) && value.opacity >= 0 && value.opacity <= 1) prefs.opacity = value.opacity;
+    if ([400,600,700].includes(value.weight)) prefs.weight = value.weight;
+    if (['default','glass'].includes(value.windowStyle)) prefs.windowStyle = value.windowStyle;
+    const wave = {}, vid = {};
+    for (const key of ['Size','Color','Background','Edge','Lift']) {
+      const n = value.wave?.[key];
+      if (Number.isInteger(n) && n >= 0 && n <= 100) wave[key] = n;
+    }
+    if (['Outline','Shadow','Drop Shadow','None'].includes(value.wave?.edgeStyle)) wave.edgeStyle = value.wave.edgeStyle;
+    if (Object.keys(wave).length) prefs.wave = wave;
+    // Only allow simple subtitle display values. Never copy URLs, CSS
+    // expressions, file IDs, caption text or a provider's whole style.
+    for (const key of Object.keys(value.vid || {}).slice(0,20)) {
+      const s = value.vid[key];
+      if (/^--sub-[a-z-]{1,24}$/.test(key) && typeof s === 'string' && s.length <= 100 &&
+          /^(?:(?:rgba?|hsla?)\([\d.,% /]+\)|[\w .,'"#%-]+)$/i.test(s)) vid[key] = s;
+    }
+    if (Object.keys(vid).length) prefs.vid = vid;
+    if (Object.keys(prefs).length) return prefs;
+  }
+
+  // Only the catalogue owns durable preferences. A provider may choose a
+  // different default or lack a language, so persist only explicit edits.
+  const captionKey = 'im-subtitles-v1';
+  let captionDefaults;
+  const captionTiming = new Map();
+  function loadCaptionDefaults() {
+    if (captionDefaults) return;
+    captionDefaults = {};
+    try {
+      const data = JSON.parse(localStorage.getItem(captionKey));
+      captionDefaults = cleanEpisodeCaptions(data?.defaults) || {};
+      delete captionDefaults.timing;
+      if (Array.isArray(data?.timing)) {
+        for (const row of data.timing.slice(-40)) {
+          if (Array.isArray(row) && typeof row[0] === 'string' && /^(movie|tv|anime)-\d+$/.test(row[0]) &&
+              Number.isFinite(row[1]) && Math.abs(row[1]) <= 60) captionTiming.set(row[0],row[1]);
+        }
+      }
+    } catch (e) {}
+  }
+  function saveCaptionDefaults() {
+    try {
+      localStorage.setItem(captionKey, JSON.stringify({defaults:captionDefaults,timing:[...captionTiming]}));
+    } catch (e) {}
+  }
+  function forgetCaptionTiming(id) {
+    loadCaptionDefaults();
+    if (!captionTiming.size) return;
+    if (id) captionTiming.delete(id);
+    else captionTiming.clear();
+    saveCaptionDefaults();
+  }
+  function captionPreferences(src, edits, prefs) {
+    if (window !== window.top || host !== 'intomovies.vercel.app' ||
+        !/^https:\/\/(embedwave\.cc|vidsrc\.to|web\.nxsha\.app|(?:[\w-]+\.)*cinesrc\.st)\//.test(src)) return;
+    const key = playbackKey(src);
+    if (!key) return;
+    const id = titleId(key);
+    loadCaptionDefaults();
+    if (!edits) {
+      // Some players remember their last delay across unrelated titles.
+      const timing = captionTiming.size ? captionTiming.get(id) ?? 0 : undefined;
+      return cleanEpisodeCaptions({...captionDefaults,timing});
+    }
+    if (edits.language && prefs.language) {
+      captionDefaults.language = prefs.language;
+      if (prefs.label && prefs.language !== 'off') captionDefaults.label = prefs.label;
+      else delete captionDefaults.label;
+    }
+    if (edits.appearance) {
+      for (const field of ['wave','vid','liftPx','opacity','weight','windowStyle']) {
+        if (prefs[field] != null) captionDefaults[field] = prefs[field];
+        else delete captionDefaults[field];
+      }
+    }
+    if (edits.timing && prefs.timing != null) {
+      captionTiming.delete(id);
+      captionTiming.set(id,prefs.timing);
+      if (captionTiming.size > 40) captionTiming.delete(captionTiming.keys().next().value);
+    }
+    saveCaptionDefaults();
+  }
+
+  function updateSharedStyle(prefs, vid) {
+    // A newer size or color from either player supersedes the old Wave
+    // preset. Keep the preset if only its CSS representation changed.
+    if (prefs.wave && prefs.vid) {
+      prefs.wave = {...prefs.wave};
+      if (vid['--sub-scale'] && Number(vid['--sub-scale']) !== Number(prefs.vid['--sub-scale'])) delete prefs.wave.Size;
+      if (colorKey(vid['--sub-color']) !== colorKey(prefs.vid['--sub-color'])) delete prefs.wave.Color;
+    }
+    prefs.vid = vid;
+  }
+
+  function episodeSnapshot(v) {
+    const session = captionSession(v);
+    const prefs = {...session.saved};
+    const tracks = vidSrcTracks(v);
+    if (tracks) {
+      const option = tracks.find(t => t.option.selected);
+      if (!prefs.language || session.languageEdited) {
+        if (session.vidLanguage === 'off' || (!session.vidLanguage && !tracks.cc.classList.contains('active'))) {
+          prefs.language = 'off';
+          delete prefs.label;
+        }
+        else if (option) {
+          prefs.language = session.vidLanguage || option.language;
+          prefs.label = option.label.split(' — ')[0];
+        }
+      }
+      const jw = window.__JW;
+      if ((prefs.timing == null || session.timingEdited) && jw?.video === v &&
+          Number.isFinite(jw.state?.subOffset)) prefs.timing = jw.state.subOffset;
+      const vid = vidAppearance(v.closest('#player.jw'));
+      if (Object.keys(vid).length && !(session.editDuringLoad && !session.applied && prefs.vid && !session.appearanceEdited)) {
+        updateSharedStyle(prefs,vid);
+      }
+    } else {
+      const selected = session.waveLanguage || chosenCaptions.get(v);
+      if (selected) {
+        prefs.language = selected === 'Off' ? 'off' : selected;
+        delete prefs.label;
+      } else if (!prefs.language) {
+        const list = getTracks(v);
+        const active = list[activeTrackIndex(list,usesCustomCaptions(v,list)) - 1];
+        const label = waveCaptions.get(v) || active?.label;
+        prefs.language = label === 'Off' ? 'off' : active?.language || label;
+        prefs.label = label;
+      }
+      if (session.wave) prefs.wave = session.wave;
+      if (session.timing != null) prefs.timing = session.timing;
+      if (session.scale || session.color) {
+        prefs.vid = {...prefs.vid};
+        if (session.scale) prefs.vid['--sub-scale'] = String(session.scale);
+        if (session.color) prefs.vid['--sub-color'] = session.color;
+      }
+      if (cineSrc) {
+        try {
+          const timing = localStorage.getItem('cinesrc-subtitle-sync');
+          if (timing != null && (session.timingEdited || prefs.timing == null)) prefs.timing = Number(timing);
+          const style = JSON.parse(localStorage.getItem('cinesrc-subtitle-display'));
+          if (style && (session.movieStyleEdited || (!prefs.vid && style.hasCustomizedSubtitles))) {
+            prefs.opacity = style.bgOpacity;
+            prefs.weight = style.fontWeight;
+            prefs.windowStyle = localStorage.getItem('cinesrc-subtitle-style');
+            prefs.liftPx = ![100,-25].includes(style.textLift) || localStorage.getItem('im-cine-position') === String(style.textLift) ?
+              style.textLift : undefined;
+            updateSharedStyle(prefs,{...prefs.vid,'--sub-color':style.subtitleColor,'--sub-scale':String(style.fontSize),
+              '--sub-family':style.subtitleFont === 'default' ? 'inherit' : style.subtitleFont});
+          }
+        } catch (e) {}
+      }
+    }
+    return cleanEpisodeCaptions(prefs);
+  }
+
+  // Use exact provider codes and labels first, including region variants.
+  // Only fall back to a language code if there is one unambiguous match.
+  function episodeTrack(tracks, prefs) {
+    if (prefs.language === 'off') return 0;
+    const label = t => String(t.label || '').split(' — ')[0].trim().toLowerCase();
+    const exact = tracks.findIndex(t => t.language === prefs.language);
+    if (exact >= 0) return exact + 1;
+    const name = (prefs.label || prefs.language).toLowerCase();
+    const named = tracks.findIndex(t => label(t) === name);
+    if (named >= 0) return named + 1;
+    const code = languageCode(prefs.language);
+    const matches = tracks.filter(t => {
+      const lang = languageCode(t.language);
+      return (code && (lang === code || label(t) === languageName(code).toLowerCase())) ||
+        (lang && languageName(lang).toLowerCase() === name);
+    });
+    return matches.length === 1 ? tracks.indexOf(matches[0]) + 1 : -1;
+  }
+
+  function watchVidAppearance(v,root,session) {
+    if (root && !session.styleObserver) {
+      // Some VidSrc options change only the player's inline CSS variables.
+      let lastStyle = JSON.stringify(vidAppearance(root));
+      session.styleObserver = new MutationObserver(() => {
+        const next = JSON.stringify(vidAppearance(root));
+        if (lastStyle === next) return;
+        lastStyle = next;
+        const edited = performance.now() - session.styleInput < 600;
+        if (edited || session.edited || session.applied || session.fresh) queueCaptionUpdate(v,{appearance:edited});
+      });
+      session.styleObserver.observe(root,{attributes:true,attributeFilter:['style']});
+    }
+  }
+  function requestEpisodeCaptions(v) {
+    if (window === window.top) return;
+    const session = captionSession(v);
+    const root = v.closest('#player.jw');
+    watchVidAppearance(v,root,session);
+    if (session.asked) return;
+    session.asked = true;
+    const channel = new MessageChannel(), port = channel.port1;
+    // A replacement iframe can still be fading in on the first request.
+    // Retry a dropped channel once, never a successful empty response.
+    const expiry = setTimeout(() => {
+      port.close();
+      if (session.reasked || captionSessions.get(v) !== session || v.currentSrc !== session.src ||
+          v.srcObject !== session.object || v.ended || playbackTarget() !== v) return;
+      session.reasked = true;
+      session.asked = false;
+      requestEpisodeCaptions(v);
+    },session.reasked ? 4000 : 650);
+    port.onmessage = event => {
+      clearTimeout(expiry);
+      port.close();
+      const prefs = cleanEpisodeCaptions(event.data);
+      if (captionSessions.get(v) !== session || v.currentSrc !== session.src ||
+          v.srcObject !== session.object || playbackTarget() !== v || v.ended) return;
+      if (session.edited && !session.languageEdited && !session.timingEdited && !session.appearanceEdited) return;
+      if (!prefs) {
+        session.fresh = true;
+        // A provider may have already loaded a saved choice without a click
+        // in this document. Ignore the empty menu while files are loading.
+        if (root || cineSrc || host === 'web.nxsha.app') {
+          const sample = () => {
+            if (session.sent || session.edited || captionSessions.get(v) !== session || v.ended) return;
+            if (root && !root.querySelector('#ccBtn')?.classList.contains('active') &&
+                !root.querySelector('.jw-row[data-key="off"].active')) return;
+            queueCaptionUpdate(v);
+          };
+          setTimeout(sample,550);
+          setTimeout(sample,2500);
+        }
+        return;
+      }
+      session.saved = prefs;
+      if (session.edited || session.appearanceEdited) {
+        session.editDuringLoad = true;
+        session.saved = episodeSnapshot(v) || prefs;
+        queueCaptionUpdate(v);
+      }
+      session.deadline = performance.now() + 10000;
+      restoreEpisodeCaptions(v, session);
+    };
+    window.parent.postMessage({imEpisodeCaptions:true}, '*', [channel.port2]);
+  }
+
+  function restoreEpisodeCaptions(v, session) {
+    const prefs = session.saved;
+    let again = false;
+    try {
+      if (captionSessions.get(v) !== session || (!session.editDuringLoad && (session.edited || chosenCaptions.has(v))) ||
+          v.currentSrc !== session.src || v.srcObject !== session.object || v.ended ||
+          performance.now() >= session.deadline || playbackTarget() !== v) return;
+      if (osdState.ccOpen) {
+        again = true;
+        return;
+      }
+      session.applying = true;
+      if (host === 'web.nxsha.app') {
+        again = restoreWaveCaptions(v, session);
+      } else if (cineSrc) {
+        again = !cineTrigger(v) || restoreMovieCaptions(v, session);
+      } else if (v.closest('#player.jw')) {
+        again = restoreVidCaptions(v, session);
+      } else if (prefs.language) {
+        const tracks = getTracks(v);
+        if (tracks.length) {
+          const index = episodeTrack(tracks, prefs);
+          const custom = usesCustomCaptions(v, tracks);
+          if (index >= 0 && index !== activeTrackIndex(tracks, custom)) applyTrackChoice(v,tracks,index,custom);
+          again = index < 0;
+        } else again = true;
+      }
+    } finally {
+      if (again) setTimeout(() => restoreEpisodeCaptions(v,session), session.menu ? 80 : 250);
+      else closeWaveRestore(session);
+      session.applying = false;
+    }
+  }
+
+  function closeWaveRestore(session) {
+    if (!session?.menu) return;
+    const picker = session.menu;
+    session.menu = null;
+    const menu = cineMenu(picker);
+    if (menu) dismissCaptionMenu(picker,menu);
+    picker.root.classList.remove('im-restore-cc');
+  }
+
+  function restoreMovieCaptions(v, session) {
+    const prefs = session.saved;
+    const picker = session.menu || {root:v.closest('media-controller'),restoring:true};
+    const menu = cineMenu(picker);
+    if (!session.menu) {
+      if (menu) return false;
+      session.menu = picker;
+      picker.root.classList.add('im-restore-cc');
+      cineTrigger(v).click();
+      return true;
+    }
+    if (!menu) return true;
+    if (!picker.customizing) {
+      if (!refreshCineRows(picker)) return true;
+      const choices = picker.rows.filter(row => row.button !== picker.appearance);
+      if (prefs.language && !session.selected) {
+        if (picker.languages) {
+          const index = episodeTrack(choices.slice(1),prefs);
+          // CineSrc initially checks Off in an otherwise empty list.
+          // Let the first automatic track settle before choosing a row.
+          if (index < 0 || choices.length === 1) {
+            if (!picker.waitUntil) picker.waitUntil = performance.now() + captionMenuWait;
+            if (performance.now() < picker.waitUntil) return true;
+          } else if (choices[0].selected && !picker.ready && !picker.attempts) {
+            picker.ready = true;
+            return true;
+          } else if (!choices[index].selected && (picker.attempts || 0) < 2) {
+            picker.attempts = (picker.attempts || 0) + 1;
+            choices[index].button.click();
+            return true;
+          }
+        } else if (picker.attempts && !choices.some(row => row.selected)) {
+          choices[0].button.click();
+        }
+        session.selected = true;
+      }
+      if (!picker.appearance || (!prefs.vid && prefs.timing == null && prefs.liftPx == null && prefs.opacity == null)) return false;
+      picker.customizing = true;
+      picker.appearance.click();
+      return true;
+    }
+    const rows = readCaptionSettings(picker,menu);
+    if (!rows?.length) return true;
+    for (const row of rows) {
+      if (row.field === 'Timing' && prefs.timing != null) {
+        const steps = Math.round(prefs.timing * 10) - Math.round(row.value * 10);
+        if (steps && (picker.steps || 0) < 100) {
+          const count = Math.min(5, Math.abs(steps));
+          for (let i=0; i<count; i++) row.adjust(Math.sign(steps));
+          picker.steps = (picker.steps || 0) + count;
+          return true;
+        }
+      }
+      let n = sharedStyle(row,prefs.vid);
+      if (row.field === 'Lift') n = prefs.liftPx;
+      if (row.field === 'Background') n = prefs.opacity;
+      if (row.field === 'Weight' && prefs.weight) n = row.buttons.findIndex(b=>Number(b.style.fontWeight) === prefs.weight);
+      if (row.field === 'Window' && prefs.windowStyle) n = row.buttons.findIndex(b=>b.textContent.trim().toLowerCase() === prefs.windowStyle);
+      if (row.field === 'Color' && n == null && prefs.vid?.['--sub-color'] && !picker.Color) {
+        const input = menu.querySelector('input[type="color"]');
+        const hex = colorKey(prefs.vid['--sub-color']);
+        if (input && /^#[a-f0-9]{6}$/i.test(hex) && input.value !== hex) {
+          picker.Color = true;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,hex);
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+          return true;
+        }
+      }
+      if (n == null || (n === row.value && row.field !== 'Lift') || picker[row.field]) continue;
+      picker[row.field] = true;
+      if (row.field !== 'Timing') document.documentElement.classList.add('im-cine-style');
+      row.set(n);
+      return true;
+    }
+    return false;
+  }
+
+  function restoreWaveCaptions(v, session) {
+    const prefs = session.saved;
+    const root = v.closest('.cinematic-player'), trigger = cineTrigger(v);
+    if (!trigger) return true;
+    const picker = session.menu || {wave:true,root};
+    const menu = cineMenu(picker);
+    if (!session.menu) {
+      if (menu || trigger.getAttribute('aria-expanded') === 'true') return false;
+      session.menu = picker;
+      root.classList.add('im-restore-cc');
+    }
+    if (!menu) {
+      if (!picker.opening) {
+        picker.opening = true;
+        trigger.click();
+      }
+      return true;
+    }
+    picker.opening = false;
+    const list = menu.getAttribute?.('aria-label') !== 'Subtitle Appearance' && menu.querySelector('.custom-scrollbar');
+    const buttons = list && Array.from(list.querySelectorAll(':scope > button'));
+    if (!session.selected && prefs.language) {
+      if (!buttons) return true;
+      const options = buttons.filter(b => b.querySelector('span.truncate'))
+        .map(button => ({button,label:button.querySelector('span.truncate').textContent || button.textContent}));
+      const index = episodeTrack(options,prefs);
+      const choice = index === 0 ? buttons.find(b => b.textContent.trim() === 'Off') : options[index-1]?.button;
+      // Missing translations should not also lose size, color and timing.
+      // Retain the requested language for the following episode.
+      if (!choice || !options.length) {
+        if (!picker.waitUntil) picker.waitUntil = performance.now() + captionMenuWait;
+        if (performance.now() < picker.waitUntil) return true;
+      }
+      session.selected = true;
+      if (choice) waveCaptions.set(v,choice.textContent.trim());
+      if (choice && !choice.querySelector('.lucide-check')) {
+        choice.click();
+        return !!(prefs.wave || prefs.vid) || prefs.timing != null;
+      }
+    }
+    if (!prefs.wave && !prefs.vid && prefs.timing == null) return false;
+    if (buttons) {
+      const settings = buttons.find(b => b.textContent.trim() === 'Subtitle appearance');
+      if (!picker.openedSettings && settings) {
+        picker.openedSettings = true;
+        settings.click();
+      }
+      return true;
+    }
+    const rows = readCaptionSettings(picker,menu);
+    if (!rows?.length) return true;
+    // Let React commit each change before reading the next setting.
+    for (const row of rows) {
+      const n = row.field === 'Timing' ? prefs.timing : prefs.wave?.[row.field] ?? sharedStyle(row,prefs.vid);
+      if (n == null || row.value === n || picker[row.field]) continue;
+      picker[row.field] = true;
+      row.set(n);
+      return true;
+    }
+    return false;
+  }
+
+  function restoreVidCaptions(v, session) {
+    const prefs = session.saved, tracks = vidSrcTracks(v);
+    if (!tracks) return true;
+    const enabled = tracks.cc.classList.contains('active');
+    const index = prefs.language ? episodeTrack(tracks,prefs) : -1;
+    if (prefs.language && index < 0) {
+      if (!session.waitUntil) session.waitUntil = performance.now() + captionMenuWait;
+      if (performance.now() < session.waitUntil) return true;
+    }
+    // The first default download can finish after the restored choice. Watch
+    // only the subtitle controls during startup, and correct that race once.
+    if (!session.watching && (index >= 0 || prefs.timing != null)) {
+      session.watching = true;
+      const observer = new MutationObserver(() => {
+        if (!session.settled || (session.edited && !session.editDuringLoad) || session.retried) return;
+        session.settled = false;
+        restoreEpisodeCaptions(v,session);
+      });
+      observer.observe(tracks.cc,{attributes:true,attributeFilter:['class']});
+      observer.observe(tracks.panel,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+      setTimeout(() => observer.disconnect(),10000);
+    }
+    if (index === 0 && enabled) {
+      if (session.disabled) {
+        if (session.retried) return false;
+        session.retried = true;
+      }
+      session.disabled = true;
+      session.applied = false;
+      tracks.select(0);
+      return true;
+    }
+    if (!session.selected && index > 0) {
+      session.selected = true;
+      if (!enabled || !tracks[index-1].option.selected) {
+        tracks.select(index);
+        return true;
+      }
+    }
+    const jw = window.__JW?.video === v ? window.__JW : null;
+    // A language change can leave the old cues playing until the new file
+    // arrives. VidSrc resets its offset when it installs the new file.
+    if (index > 0) {
+      const track = tracks[index-1];
+      const cues = jw?.state?.currentCues;
+      const search = vidSearches.get(v);
+      const active = v.closest('#player.jw').querySelector('.jw-results .jw-result.active');
+      const mismatch = active && !sameLanguage(vidResultLanguage(jw,active), track.language);
+      if (session.applied && enabled && (mismatch || !track.option.selected) && !session.retried) {
+        session.retried = true;
+        tracks.select(index,true);
+        return true;
+      }
+      if (!enabled || !track.option.selected ||
+          (Array.isArray(cues) && (!cues.length || search?.previousCue === cues[0])) ||
+          mismatch) return true;
+    }
+    if (session.applied && session.cue === jw?.state?.currentCues?.[0]) {
+      session.settled = true;
+      return false;
+    }
+    const root = v.closest('#player.jw'), style = root.style;
+    session.styleInput = undefined;
+    for (const [key,value] of Object.entries(prefs.vid || {})) {
+      if (style?.getPropertyValue(key).trim() !== value) style?.setProperty(key,value);
+    }
+    // Keep room for the controls in fullscreen. Apply a background to text
+    // lines only, never to the full-width transparent subtitle container.
+    if (prefs.wave?.Lift != null) style.setProperty?.('--im-cc-lift',prefs.wave.Lift + 'vh');
+    else if (prefs.liftPx) style.setProperty?.('--im-cc-lift',prefs.liftPx + 'px');
+    if (!session.presentation && (prefs.wave || prefs.opacity != null)) {
+      const background = ['transparent','rgba(0,0,0,.5)','rgba(0,0,0,.75)','black','white','blue'][prefs.wave?.Background] ||
+        (prefs.opacity != null ? 'rgba(0,0,0,' + prefs.opacity + ')' : '');
+      const shadow = {Shadow:'0 2px 3px black','Drop Shadow':'0 2px 3px black',None:'none',
+        Outline:'-1px -1px black,1px -1px black,-1px 1px black,1px 1px black'}[prefs.wave?.edgeStyle];
+      if (background) {
+        style.setProperty?.('--im-cc-background',background);
+        root.classList.add('im-cc-background');
+      }
+      if (shadow) {
+        style.setProperty?.('--im-cc-shadow',shadow);
+        root.classList.add('im-cc-shadow');
+      }
+      session.presentation = true;
+    }
+    // Even without a preferred language, installing the first file can
+    // reset the offset. Wait for those cues before adjusting the delay.
+    if (index < 0 && prefs.timing != null && Array.isArray(jw?.state?.currentCues) &&
+        !jw.state.currentCues.length) return true;
+    if (prefs.timing != null && Number.isFinite(jw?.state?.subOffset) && jw.state.subOffset !== prefs.timing) {
+      const timing = vidTiming(tracks);
+      if (!timing) return true;
+      if (prefs.timing === 0 && timing[1]) timing[1].reset();
+      else {
+        // Let the provider update the sync label and rendered cues together.
+        for (let i=0; i<80; i++) {
+          const before = prefs.timing - jw.state.subOffset;
+          if (Math.abs(before) < 0.01) break;
+          timing[0].adjust(Math.sign(before));
+          const after = prefs.timing - jw.state.subOffset;
+          if (before * after < 0 && Math.abs(after) > Math.abs(before)) timing[0].adjust(-Math.sign(before));
+          if (Math.abs(after) >= Math.abs(before) || before * after < 0) break;
+        }
+      }
+    }
+    session.settled = session.applied = true;
+    session.cue = jw?.state?.currentCues?.[0];
+    return false;
+  }
+
   function restoreCaptions(v, src, caption, deadline) {
-    if (v.currentSrc !== src || chosenCaptions.has(v) || osdState.ccOpen || playbackTarget() !== v) return;
+    if (v.currentSrc !== src || chosenCaptions.has(v) || captionSessions.get(v)?.saved ||
+        osdState.ccOpen || playbackTarget() !== v) return;
     const tracks = getTracks(v);
     const idx = caption === 'off' ? 0 : tracks.findIndex(t =>
       languageCode(t.language) === caption || t.label === caption) + 1;
@@ -1881,12 +3118,13 @@
         !Number.isFinite(v.duration) || v.duration < 120 || !Number.isFinite(v.currentTime)) return;
     const at = Math.floor(v.currentTime);
     const prev = positions.get(v);
-    if (!force && prev && prev.src === v.currentSrc && Math.abs(prev.at - at) < 2) return;
+    const paused = TV && !!v.paused;
+    if (!force && prev && prev.src === v.currentSrc && prev.paused === paused && Math.abs(prev.at - at) < 2) return;
     if (playbackTarget() !== v) return;
-    const item = {src:v.currentSrc, at};
+    const item = {src:v.currentSrc, at, paused};
     positions.set(v, item);
     const data = {imPosition:at, lengthSeconds:Math.round(v.duration)};
-    if (TV && v.paused) data.paused = true;
+    if (paused) data.paused = true;
     if (chosenCaptions.has(v)) data.caption = chosenCaptions.get(v);
     if (at > 4 || (prev && prev.src === item.src)) {
       window.parent.postMessage(data, '*');
@@ -1927,8 +3165,9 @@
     if (port) {
       const saved = lastPosition?.key === key ? lastPosition : progress.get(titleId(key));
       const same = saved && saved.key === key && Math.abs(duration - saved.duration) <= 5;
-      const transfer = same && saved.server !== frame.src && (saved.caption || saved.paused);
-      port.postMessage(transfer ? {at:saved.at, caption:saved.caption, paused:saved.paused} : same ? saved.at : 0);
+      const legacyCaption = window.__imStartup?.episodeCaptions?.(frame) ? undefined : saved?.caption;
+      const transfer = same && saved.server !== frame.src && (legacyCaption || saved.paused);
+      port.postMessage(transfer ? {at:saved.at, caption:legacyCaption, paused:saved.paused} : same ? saved.at : 0);
       port.close();
     } else {
       lastPosition = at < duration - 10 && (at >= 10 || caption || paused)
@@ -1976,9 +3215,14 @@
       return null;
     }
     const picker = vidPicker || cinePicker;
-    const heading = vidPicker ? vidPicker.heading : 'Subtitles';
-    const hint = !vidPicker ? 'OK to select · Back to cancel' : vidPicker.languages ?
-      'OK Switch language  ·  ← Versions' : 'OK Select  ·  → Languages  ·  Back Cancel';
+    const heading = picker?.tuning ? (vidPicker ? 'Subtitle timing' : 'Timing & appearance') :
+      vidPicker ? vidPicker.heading : 'Subtitles';
+    const hint = picker?.tuning ? picker.rows[osdState.ccIndex]?.reset ? 'OK Reset timing  ·  Back Close' :
+      osdState.ccIndex === 0 ? '← Earlier  ·  → Later  ·  ↑ ↓ Options  ·  OK Done' : '← → Adjust  ·  ↑ ↓ Options  ·  OK Done' :
+      cinePicker?.appearance ? 'OK Select  ·  → Timing & appearance' :
+      !vidPicker ? 'OK to select · Back to cancel' : vidPicker.languages ?
+      'OK Switch language  ·  ← Versions' : vidPicker.rows.some(r => r.timing) ?
+      '← Timing  ·  → Languages  ·  OK Select' : 'OK Select  ·  → Languages  ·  Back Cancel';
     if (osdCcHeading.textContent !== heading) osdCcHeading.textContent = heading;
     if (osdCcHint.textContent !== hint) osdCcHint.textContent = hint;
     const opts = picker ? picker.rows.map(row => row.label) :
@@ -2026,7 +3270,7 @@
     return next;
   }
 
-  function renderOsd(v, fromTick) {
+  function renderOsd(v, fromTick, cachedTracks) {
     if (!TV) return;
     osdVideo = osdState.visible ? v : null;
     if (!osdState.ccOpen || !osdState.visible || vidPicker && vidPicker.v !== v) vidPicker = null;
@@ -2070,10 +3314,12 @@
     osdBarWrap.style.boxShadow = onScrub ? '0 0 0 0.45vh rgba(255,255,255,0.85)' : 'none';
     osdThumb.style.display = onScrub ? 'block' : 'none';
 
-    const tracks = getTracks(v);
+    const tracks = cachedTracks || getTracks(v);
     const custom = usesCustomCaptions(v, tracks);
     if (vidPicker && !tracks.panel) { vidPicker = null; osdState.ccOpen = false; }
-    if (vidPicker) refreshVidPicker(tracks);
+    if (vidPicker) {
+      if (!cachedTracks) refreshVidPicker(tracks);
+    }
     else if (!cinePicker) refreshTrackFocus(tracks, custom);
     const activeCc = activeTrackIndex(tracks, custom);
     const canChooseCc = tracks.length > 0 || !!cineTrigger(v);
@@ -2175,7 +3421,17 @@
     else if (window.__imStartup) window.__imStartup.chooseServer();
   }
 
-  function handleTvKey(key, outer, media = queryAllDeep('video, iframe'), active = largestPlayerMedia(media, true)) {
+  function handleTvKey(key, outer, media, active) {
+    // Players mount hundreds of visible and hidden menu nodes. While scrolling
+    // its light-DOM list, check the video stack without walking every node for
+    // shadow roots. Selection and transport still recheck the whole tree.
+    if (!media) {
+      const picker = cinePicker || vidPicker;
+      const scrolling = picker && !picker.tuning && (key === 'up' || key === 'down') &&
+        picker.v.getRootNode?.() === document;
+      media = scrolling ? document.querySelectorAll('video, iframe') : queryAllDeep('video, iframe');
+    }
+    if (active === undefined) active = largestPlayerMedia(media, true);
     if (window.__imStartup && window.__imStartup.key(key)) return;
     if (key === 'down' && !childOsdOpen && !osdState.visible && window.__imStartup &&
         window.__imStartup.chooseServer && window.__imStartup.chooseServer()) return;
@@ -2209,6 +3465,14 @@
       }
       if (cinePicker && cinePickerKey(key, cinePicker)) {
         renderOsd(v);
+        return;
+      }
+      // Moving through a loaded VidSrc list only changes the highlight.
+      // OK still checks the current row and the language before applying it.
+      if (vidPicker?.v === v && vidPicker.tracks && !vidPicker.waiting && !vidPicker.tuning &&
+          (key === 'up' || key === 'down')) {
+        osdState.ccIndex = Math.max(0, Math.min(vidPicker.rows.length - 1, osdState.ccIndex + (key === 'up' ? -1 : 1)));
+        renderOsd(v, false, vidPicker.tracks);
         return;
       }
       if (key === 'ok' && osdState.visible && !osdState.ccOpen &&
@@ -2348,6 +3612,9 @@
   }
 
   function setFullscreen(on) {
+    // An Android exit callback from episode N can arrive after episode N+1
+    // has mounted. Keep the new site's expanded view and its remote controls.
+    if (!on && window.__imStartup?.keepingExpanded?.()) return;
     if (inFullscreen && !on) clearStall();
     inFullscreen = !!on;
     // Native custom views can open or close without Android leaving PiP.
@@ -2377,7 +3644,12 @@
         renderOsd(null);
       }
       if (host === 'intomovies.vercel.app') {
-        setTimeout(ensureExitSiteFullscreen, 150);
+        const frame = document.querySelector('.watch-page .player iframe');
+        setTimeout(() => {
+          // An automatic episode change can already have opened a new player.
+          if (!inFullscreen && !window.__imStartup?.keepingExpanded?.() &&
+              document.querySelector('.watch-page .player iframe') === frame) ensureExitSiteFullscreen();
+        }, 150);
       }
     }
     const frames = queryAllDeep('iframe');
@@ -2391,10 +3663,32 @@
   }
   window.__imFs = setFullscreen;
 
+  // A scripted Play after a series transition can only enter the site's
+  // expanded view on some WebViews. Android sends ordinary keys in that view.
+  if (TV && window === window.top && host === 'intomovies.vercel.app') {
+    window.addEventListener('keydown', event => {
+      if (!inFullscreen || fullscreenTarget() || event.defaultPrevented ||
+          !document.querySelector('[data-tv-fullscreen]') || document.querySelector('[data-tv-dialog]')) return;
+      const key = {ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',
+        Enter:'ok',Escape:'back',MediaPlayPause:'media_toggle',MediaPlay:'media_play',MediaPause:'media_pause'}[event.key];
+      if (!key) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      // The old player may have left focus on the page body. In that
+      // case the site's watch-page handler never receives a Back key.
+      if (key === 'back' && !childOsdOpen && !osdState.visible) {
+        if (!window.__imStartup?.key?.(key)) ensureExitSiteFullscreen();
+        return;
+      }
+      handleTvKey(key, true);
+    }, true);
+  }
+
   function mediaCommand(cmd, outer) {
     const media = queryAllDeep('video, iframe');
     // Leaving the app must silence even hidden or previously active players.
     if (cmd === 'pause') {
+      if (window === window.top) window.__imStartup?.setPaused?.(true);
       for (const el of media.concat(queryAllDeep('audio'))) {
         try {
           if (el.tagName === 'IFRAME') el.contentWindow.postMessage({ imMedia: cmd }, '*');
@@ -2639,6 +3933,7 @@
 
   // Report video play/pause up to parent frames so embedwave.cc hides its server picker when playing.
   const startedStreams = new WeakSet();
+  const pendingStarts = new WeakSet();
   function activePlaying(active) {
     if (!active) return false;
     if (active.tagName === 'IFRAME') return playingChildren.has(active.contentWindow);
@@ -2676,6 +3971,7 @@
     const playing = activePlaying(active);
     if (!TV) refreshInlinePip(active);
     if (playing !== isPlaying) notifyPlaying(playing);
+    if (playing) confirmStart(active);
   }
   function notifyPlaying(playing) {
     isPlaying = !!playing;
@@ -2692,30 +3988,53 @@
     if (window !== window.top) window.parent.postMessage({imStarted:true}, '*');
     else if (window.__imStartup) window.__imStartup.started(active);
   }
+  // On phones a new episode can start while the site is still fading its
+  // iframe in. Deliver that first 'playing' once the picture becomes visible.
+  function confirmStart(v) {
+    if (!pendingStarts.delete(v)) return;
+    reportStarted(v);
+    requestEpisodeCaptions(v);
+    matchVidSrc(v);
+    preferOriginal(v, true);
+    reportPosition(v);
+  }
   function onMediaPlayEvent(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
-    if (!TV && e.type === 'playing') startedStreams.add(e.target);
+    if (e.type === 'playing') {
+      startedStreams.add(e.target);
+      pendingStarts.add(e.target);
+    }
     const media = queryAllDeep('video, iframe');
     const active = playbackTarget(media);
     syncPlaying(active, media);
-    if (e.type === 'playing' && active === e.target) {
-      reportStarted(active);
-      preferOriginal(active, true);
-      reportPosition(active);
-    }
+    if (active === e.target) confirmStart(active);
   }
   function onMediaPauseEvent(e) {
     if (stall && stall.video === e.target) clearStall();
     if (e.target && e.target.tagName === 'VIDEO' && (!TV || !e.target.seeking)) {
       syncPlaying();
+      if (TV && !e.target.ended && startedStreams.has(e.target)) reportPosition(e.target);
       checkPromptSoon();
     }
   }
   function onMediaEndedEvent(e) {
-    if (stall && stall.video === e.target) clearStall();
-    if (e.target && e.target.tagName === 'VIDEO') {
-      syncPlaying();
-      checkPromptSoon();
+    const v = e.target;
+    if (stall && stall.video === v) clearStall();
+    if (!v || v.tagName !== 'VIDEO') return;
+    pendingStarts.delete(v);
+    const media = queryAllDeep('video, iframe'), active = playbackTarget(media);
+    syncPlaying(active, media);
+    checkPromptSoon();
+    // A paused, stalled or replaced stream must never advance the watch page.
+    // Ignore short prerolls as well as live streams with no definite end.
+    if (!startedStreams.delete(v) || v !== active || !v.ended || v.error || v.seeking ||
+        v.loop || !Number.isFinite(v.duration) || v.duration < 120 ||
+        !(Math.abs(v.currentTime - v.duration) < 2) || document.hidden || pipMode !== 'off') return;
+    if (window !== window.top) {
+      // An unavailable provider control must never prevent autoplay.
+      let captions;
+      try { captions = episodeSnapshot(v); } catch (e) {}
+      window.parent.postMessage({imEnded:true,captions}, '*');
     }
   }
   // Streams sometimes stop at a tiny discontinuity between segments.
@@ -2846,10 +4165,9 @@
     const reset = e => {
       if (e.target.tagName !== 'VIDEO') return;
       if (stall && stall.video === e.target) clearStall();
-      if (!TV) {
-        startedStreams.delete(e.target);
-        syncPlaying();
-      }
+      startedStreams.delete(e.target);
+      pendingStarts.delete(e.target);
+      if (!TV) syncPlaying();
     };
     root.addEventListener('emptied', reset, true);
     root.addEventListener('error', reset, true);
@@ -2861,7 +4179,7 @@
   // VidSrc can consume 'playing' before it reaches document on phones.
   window.addEventListener('playing', onMediaPlayEvent, true);
   document.addEventListener('pause', onMediaPauseEvent, true);
-  document.addEventListener('ended', onMediaEndedEvent, true);
+  window.addEventListener('ended', onMediaEndedEvent, true);
   document.addEventListener('fullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
   document.addEventListener('webkitfullscreenchange', () => { syncPromptObserver(); syncPromptHighlight(); }, true);
   window.addEventListener('load', () => { activeVideo(); syncPromptObserver(); syncPromptHighlight(); });
@@ -2872,6 +4190,7 @@
       const active = playbackTarget();
       if (TV) syncChildOsd(active);
       isPlaying = activePlaying(active);
+      if (isPlaying) confirmStart(active);
       if (!TV) refreshInlinePip(active);
       syncEmbedWaveUi();
       const osdOpen = !!(osdState.visible || childOsdOpen);
@@ -2952,6 +4271,30 @@
       }
       return;
     }
+    if (e.data.imCaptionUpdate) {
+      const frame = playbackTarget();
+      if (frame?.tagName !== 'IFRAME' || frame.contentWindow !== e.source) return;
+      const prefs = cleanEpisodeCaptions(e.data.imCaptionUpdate);
+      if (!prefs) return;
+      const edit = e.data.imCaptionEdits;
+      const edits = edit && {language:edit.language === true, timing:edit.timing === true, appearance:edit.appearance === true};
+      if (window !== window.top) window.parent.postMessage({imCaptionUpdate:prefs,imCaptionEdits:edits}, '*');
+      else if (window.__imStartup?.updateCaptions?.(frame,prefs) && (edits?.language || edits?.timing || edits?.appearance)) {
+        captionPreferences(frame.src,edits,prefs);
+      }
+      return;
+    }
+    if (e.data.imEpisodeCaptions === true && e.ports?.length === 1) {
+      const port = e.ports[0], frame = playbackTarget();
+      if (frame?.tagName !== 'IFRAME' || frame.contentWindow !== e.source) return port.close();
+      if (window !== window.top) window.parent.postMessage({imEpisodeCaptions:true}, '*', [port]);
+      else {
+        const prefs = window.__imStartup?.episodeCaptions?.(frame, () => captionPreferences(frame.src) || null);
+        if (prefs !== undefined) port.postMessage(prefs);
+        port.close();
+      }
+      return;
+    }
     if (e.data.imLanguage === true && e.ports && e.ports.length === 1) {
       const port = e.ports[0];
       const frame = playbackTarget();
@@ -2991,7 +4334,7 @@
       }
       return;
     }
-    const reportsState = e.data.imStarted === true ||
+    const reportsState = e.data.imStarted === true || e.data.imEnded === true ||
       typeof e.data.imOsdOpen === 'boolean' || typeof e.data.imPlaying === 'boolean'
       || e.data.imExitFs === true;
     // Providers also post time, buffering and analytics messages. Only our
@@ -3004,6 +4347,12 @@
       if (e.data.imPlaying === true) playingChildren.add(e.source);
       else if (e.data.imPlaying === false) playingChildren.delete(e.source);
       const active = reportsState ? playbackTarget(media) : null;
+      if (e.data.imEnded === true && !document.hidden && pipMode === 'off' &&
+          active && active.tagName === 'IFRAME' && active.contentWindow === e.source) {
+        const captions = cleanEpisodeCaptions(e.data.captions);
+        if (window !== window.top) window.parent.postMessage({imEnded:true,captions}, '*');
+        else window.__imStartup?.ended(active, captions);
+      }
       if (e.data.imStarted === true) {
         // The watch player may be scrolled offscreen before the first frame.
         // At the top level the timer is tied to the exact server iframe.

@@ -17,8 +17,53 @@ const {
   trackFocus,
   reconcileTrackFocus,
   originalTrack,
+  matchingRelease,
   containsDeep
 } = require('../../main/assets/player.js');
+
+test('VidSrc breaks release ties with runtime and cut, preserving a good or uncertain default', () => {
+  const hdtv = {name:'Show.S02E01.HDTV.srt',score:48};
+  const web = {name:'Show.S02E01.WEBRip.srt',score:48};
+  const video = 'Show.S02E01.WEB-DL.H264.mkv';
+  assert.equal(matchingRelease(video,1308,[hdtv,web]),1);
+  assert.equal(matchingRelease('',1308,[hdtv,web]),0);
+  assert.equal(matchingRelease(video,1308,[hdtv,{...web,ms:1370000}]),0);
+  assert.equal(matchingRelease(video,1308,[{...hdtv,ms:1308000},web]),0);
+  assert.equal(matchingRelease('',1308,[{...web,ms:1250000},{...hdtv,ms:1308100}]),1);
+  assert.equal(matchingRelease(video,1308,[web,{name:'Show.S02E01.WEB-DL.H264.srt',score:48}]),1);
+  assert.equal(matchingRelease(video,1308,[{...hdtv,ms:1308000,score:99},
+    {name:'Show.S02E01.WEB-DL.H264.srt',ms:1312000,score:6}]),0);
+});
+
+test('a runtime tie cannot replace full dialogue with a different episode, language or cut', () => {
+  const current = {name:'Show.S02E01.HDTV.srt',lang:'eng',score:48,ms:1322000};
+  for (const fields of [{name:'Show.S02E02.WEBRip.srt'}, {name:'Show.1x01.WEBRip.srt'},
+      {name:'Show.WEBRip.Forced.srt'}, {name:'Show.WEBRip.Foreign.Parts.Only.srt'},
+      {episode:'2/2'}, {forced:true}, {lang:'spa'}, {score:0}]) {
+    const candidate = {name:'Show.S02E01.WEBRip.srt',score:48,ms:1308000,...fields};
+    assert.equal(matchingRelease('Show.2x01.WEB-DL.mkv',1308,[current,candidate]),0);
+    assert.equal(matchingRelease('',1308,[current,candidate]),0);
+  }
+  for (const name of ['Movie.1968.WEBRip','Movie.2024.Theatrical.WEBRip']) {
+    assert.equal(matchingRelease('Movie.2024.Directors.Cut.WEB-DL.mkv',7200,
+      [{name:'Movie.2024.HDTV',score:40},{name,score:50}]),0);
+  }
+});
+
+test('VidSrc skips mismatched titles, double episodes, discs and partial captions even at the exact runtime', () => {
+  const video = 'My.Show.S02E03.WEBRip.mkv';
+  const current = {name:'My.Show.S02E03.HDTV.srt',score:50,ms:1322000};
+  const match = name => matchingRelease(video,1308,[current,{name,score:50,ms:1308000}]);
+  for (const name of ['Other.Show.S02E03.WEBRip','My.Show.S02E03E04.WEBRip',
+      'My.Show.S02E03-04.WEBRip','My.Show.S02E03-S02E04.WEBRip','My.Show.S02E03.Foreign.Only.WEBRip',
+      'My_Show_S02E03E04_WEBRip.srt','My_Show_S02E03-04_WEBRip.srt',
+      'My.Show.S02E03.WEBRip.Signs.Only','My.Show.S02E03.WEBRip.Commentary',
+      'My.Show.S02E03.WEBRip.CD2','My.Show.S02E03.WEBRip.Songs.and.Signs']) {
+    assert.equal(match(name),0,name);
+  }
+  assert.equal(match('[Release] My Show 2x03 WEBRip.srt'),1);
+  assert.equal(match('My.Show.S02E03.x264.WEBRip.srt'),1);
+});
 
 test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
   assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, false), true);
