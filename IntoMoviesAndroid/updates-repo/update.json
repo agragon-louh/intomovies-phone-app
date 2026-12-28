@@ -1,6 +1,6 @@
 {
-  "versionCode": 17,
-  "versionName": "1.2.14",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.14/IntoMovies.apk",
-  "notes": "Try another subtitle version from the TV CC menu. This update also improves server switching, stops competing videos and saves your place in History."
+  "versionCode": 18,
+  "versionName": "1.2.15",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.15/IntoMovies.apk",
+  "notes": "Wave and VidSrc remember your subtitle language and appearance when you reopen the app. TV shows and anime can play the next episode automatically in fullscreen."
 }
