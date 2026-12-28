@@ -8,9 +8,9 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- The subtitle and fullscreen autoplay changes are on `main` after `cca106a`.
-  The Android project is in `IntoMoviesAndroid/`. The app remains at v1.2.14
-  (versionCode 17). No new tag, GitHub release or in-app update was published.
+- Prepared v1.2.15 (versionCode 18) with the subtitle and fullscreen autoplay
+  changes from `605868c`. The phone and TV updater stays on v1.2.14 until the
+  published APK is verified. The Android project is in `IntoMoviesAndroid/`.
 - Wave and VidSrc now remember explicit subtitle choices across app restarts on each device.
   The top-level catalogue saves language or Off and compatible appearance settings in
   `im-subtitles-v1`. Up to 40 timing adjustments are keyed by movie or series. Removing a
@@ -94,13 +94,15 @@ WebView. The website is the owner's brother's; this repo never changes it.
   Offline tests cover immediate switches, delayed language downloads, manual overrides,
   Off, pause, timing, color, size and return trips. The cached CineSrc movie menu was
   also tested with simulated incoming preferences and locally supplied captions.
-- Verified the v2 APK signature and matched the four changed scripts to the source in
-  `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` (492,224 bytes).
+- Verified the v2 APK signature, matching v1.2.14 signing certificate, phone and
+  TV launcher entries, version code 18 and four changed scripts in
+  `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` (492,244 bytes).
+  SHA-256 `2a674615cf36553e6a0f389371972b9370eac589d8b102a8954f0bc8ed474ba8`.
   The tracked `IntoMovies-test.apk` at the repo root is an earlier build.
 - No Android device was connected. Live streams, download time and actual audio sync are unverified.
 
 ## Next
-1. Check the signed test build on the TCL TV and phone with Wave and VidSrc. Adjust timing
+1. Check v1.2.15 on the TCL TV and phone with Wave and VidSrc. Adjust timing
    and style, choose another language or Off, close the app and reopen on each server.
    Check the delay on the same series and then another title. Check appearance and timing
    against speech after switching and autoplay.
