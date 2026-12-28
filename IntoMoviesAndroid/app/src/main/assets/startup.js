@@ -515,12 +515,25 @@
     }
   }
 
+  // Keep update prompts out of the whole expanded view, including the wait
+  // for native fullscreen and iframe changes between episodes.
+  let expandedShell = null;
+  function reportTvExpansion() {
+    const shell = document.querySelector('[data-tv-fullscreen]');
+    if (!!shell !== !!expandedShell) {
+      try { window.imEpisodeFullscreen?.postMessage(shell ? 'expanded' : 'inline'); } catch (e) {}
+    }
+    expandedShell = shell;
+    return shell;
+  }
+
   // Expanded view belongs to the watch page. A quick server fallback can
   // replace the iframe before we know whether native fullscreen was granted.
   function syncExpanded() {
     if (!tv || !window.__imFs) return;
+    const shell = reportTvExpansion();
     const native = document.fullscreenElement || document.webkitFullscreenElement;
-    if (native || !document.querySelector('[data-tv-fullscreen]')) {
+    if (native || !shell) {
       clearTimeout(expandTimer);
       expandTimer = null;
       const leaving = expanded && !native;
@@ -740,6 +753,8 @@
       releasePhoneFullscreen();
     }
     if (tv && changes.some(change => change.attributeName === 'data-tv-fullscreen')) syncExpanded();
+    // Site navigation can remove the entire watch page without an attribute change.
+    else if (expandedShell?.isConnected === false) reportTvExpansion();
     for (const change of changes) {
       if (change.type === 'attributes' ? change.target.tagName === 'IFRAME' :
           Array.from(change.addedNodes).some(hasFrame) || Array.from(change.removedNodes).some(hasFrame)) {

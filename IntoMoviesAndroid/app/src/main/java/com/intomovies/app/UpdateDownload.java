@@ -10,6 +10,14 @@ final class UpdateDownload {
     final AtomicBoolean cancelled = new AtomicBoolean();
     final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
     private final CompletableFuture<Boolean> commit = new CompletableFuture<>();
+    private int readySession = -1;
+
+    // The worker posts this only after closing the installer's output stream.
+    void ready(int sessionId) { readySession = sessionId; }
+
+    boolean acceptsStatus(int sessionId) {
+        return readySession >= 0 && readySession == sessionId && commit.getNow(false);
+    }
 
     // Cancel and allowCommit run on the UI thread, including cancellation on destroy.
     boolean cancel() {
@@ -19,8 +27,8 @@ final class UpdateDownload {
         return true;
     }
 
-    void allowCommit(Runnable showInstalling) {
-        if (commit.isDone()) return;
+    void allowCommit(boolean foreground, Runnable showInstalling) {
+        if (!foreground || readySession < 0 || commit.isDone()) return;
         showInstalling.run();
         commit.complete(true);
     }

@@ -15,7 +15,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
@@ -132,6 +131,7 @@ final class Updater {
         // First start after an update: say so.
         int last = prefs.getInt("lastVersion", 0);
         if (last != 0 && BuildConfig.VERSION_CODE > last) {
+            forgetInstall(prefs);
             toast(act.getString(R.string.update_installed, BuildConfig.VERSION_NAME));
         }
         prefs.edit().putInt("lastVersion", BuildConfig.VERSION_CODE).apply();
@@ -153,7 +153,7 @@ final class Updater {
         active = new WeakReference<>(this);
         resumeUpdateUi();
         // The first resume is the launch check. Creating the activity only restores cached data.
-        checkOnResume();
+        retryCheck();
     }
 
     void onPause() {
@@ -171,6 +171,13 @@ final class Updater {
         if (!resumed || videoMode || gone()) return;
         launchPendingConfirm();
         continueAfterPermission();
+        allowInstallWhenReady();
+    }
+
+    private void allowInstallWhenReady() {
+        if (state == DOWNLOADING && currentDownload != null) {
+            currentDownload.allowCommit(resumed && !videoMode && !gone(), () -> setState(INSTALLING));
+        }
     }
 
     void onDestroy() {
@@ -198,10 +205,19 @@ final class Updater {
 
     private static void clearConfirmation(SharedPreferences prefs) {
         pendingConfirm = null;
-        if (prefs.contains("confirmSession")) {
+        if (prefs.contains("confirmAt") || prefs.contains("confirmSession")) {
             prefs.edit().remove("confirmSession").remove("confirmInstaller").remove("confirmAt")
                     .remove("confirmVersion").apply();
         }
+    }
+
+    private static void forgetInstall(SharedPreferences prefs) {
+        clearConfirmation(prefs);
+        prefs.edit().remove("installSession").remove("prompted").apply();
+    }
+
+    static boolean acceptsInstallResult(int expected, int incoming, boolean prompt, boolean prompted) {
+        return expected >= 0 && expected == incoming && !(prompt && prompted);
     }
 
     static boolean canRestoreConfirmation(long age, int installed, int original, String app,
@@ -213,13 +229,17 @@ final class Updater {
     // Retain only the identity of the system installer and its session across process death.
     private Intent restoredConfirmation() {
         int id = prefs.getInt("confirmSession", -1);
-        if (id < 0 || available == null) return null;
+        if (available == null || !prefs.contains("confirmAt")) return null;
+        long age = System.currentTimeMillis() - prefs.getLong("confirmAt", 0);
+        int original = prefs.getInt("confirmVersion", -1);
+        if (age < 0 || age > PENDING_MAX_AGE_MS || original != BuildConfig.VERSION_CODE) return null;
+        // Some vendors provide a one-use intent without a recoverable session ID.
+        if (id < 0) return pendingConfirm;
         try {
             PackageInstaller.SessionInfo info = act.getPackageManager().getPackageInstaller().getSessionInfo(id);
-            long age = System.currentTimeMillis() - prefs.getLong("confirmAt", 0);
-            if (info == null || !canRestoreConfirmation(age, BuildConfig.VERSION_CODE,
-                    prefs.getInt("confirmVersion", -1), act.getPackageName(),
+            if (info == null || !canRestoreConfirmation(age, BuildConfig.VERSION_CODE, original, act.getPackageName(),
                     info.getInstallerPackageName(), info.getAppPackageName())) return null;
+            if (pendingConfirm != null) return pendingConfirm;
             ComponentName installer = ComponentName.unflattenFromString(prefs.getString("confirmInstaller", ""));
             if (installer == null) return null;
             return new Intent(CONFIRM_INSTALL).setComponent(installer)
@@ -230,8 +250,12 @@ final class Updater {
     }
 
     private void launchPendingConfirm() {
-        Intent confirm = pendingConfirm != null ? pendingConfirm : restoredConfirmation();
+        Intent confirm = restoredConfirmation();
         clearConfirmation(prefs);
+        launchConfirmation(confirm);
+    }
+
+    private void launchConfirmation(Intent confirm) {
         if (confirm == null || gone()) return;
         if (!isSystemActivity(act, confirm)) {
             restoreOffer();
@@ -266,7 +290,9 @@ final class Updater {
         }
     }
 
-    private void checkOnResume() {
+    // The catalogue's Retry action also recovers from an offline launch.
+    void retryCheck() {
+        if (!resumed || gone()) return;
         if (!checks.start(SystemClock.elapsedRealtime())) return;
         bg.execute(() -> {
             boolean success = false;
@@ -288,7 +314,8 @@ final class Updater {
         if (available != null && !available.sameRelease(next)) {
             if (permissionDialog != null) permissionDialog.dismiss();
             prefs.edit().remove("pending").remove("pendingAt").apply();
-            if (state == DOWNLOADING && next == null && cancelDownload()) setState(HIDDEN);
+            if (state != INSTALLING) forgetInstall(prefs);
+            if (state == DOWNLOADING && cancelDownload()) setState(HIDDEN);
         }
         available = next;
         if (state != DOWNLOADING && state != INSTALLING) restoreOffer();
@@ -309,7 +336,7 @@ final class Updater {
         bg.setColor(0xF2262626);
         bg.setCornerRadius(12 * dp);
         bar.setBackground(bg);
-        bar.setZ(12 * dp);
+        bar.setZ(18 * dp);   // above a site error (16), below the TV pointer (24)
         int vPad = (int) ((isTv ? 10 : 4) * dp);
         bar.setPadding((int) ((isTv ? 20 : 16) * dp), vPad, (int) ((isTv ? 8 : 4) * dp), vPad);
         bar.setClickable(true);   // taps on the bar don't fall through to the page
@@ -422,14 +449,14 @@ final class Updater {
         notifyInset();
     }
 
-    int bannerTopInset() {
-        if (!isTv || !bannerVisible() || banner.getHeight() <= 0) return 0;
+    private int bannerInset() {
+        if (!bannerVisible() || banner.getHeight() <= 0) return 0;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) banner.getLayoutParams();
-        return banner.getHeight() + lp.topMargin;
+        return banner.getHeight() + (isTv ? lp.topMargin : lp.bottomMargin);
     }
 
     private void notifyInset() {
-        if (insetListener != null) insetListener.accept(bannerTopInset());
+        if (insetListener != null) insetListener.accept(bannerInset());
     }
 
     boolean bannerVisible() { return banner != null && banner.getVisibility() == View.VISIBLE; }
@@ -456,7 +483,7 @@ final class Updater {
             return;
         }
         if (state != AVAILABLE) return;
-        clearConfirmation(prefs);
+        forgetInstall(prefs);
         if (available != null) prefs.edit().putInt("dismissed", available.code).apply();
         available = null;
         setState(HIDDEN);
@@ -532,7 +559,7 @@ final class Updater {
         if (state == DOWNLOADING || state == INSTALLING) return;
         UpdateDownload download = new UpdateDownload();
         currentDownload = download;
-        clearConfirmation(prefs);
+        forgetInstall(prefs);
         setState(DOWNLOADING);
         Context app = act.getApplicationContext();
 
@@ -579,24 +606,33 @@ final class Updater {
                             }
                         }
                     }
+                    if (done == 0 || (len > 0 && done != len)) throw new IOException("Incomplete update");
                     session.fsync(out);
                 }
                 if (download.cancelled.get()) throw new IOException("cancelled");
 
                 // Android's answer goes to a receiver no other app can reach (not exported).
-                Intent status = new Intent(app, InstallReceiver.class);
+                int readySession = sessionId;
+                Intent status = new Intent(app, InstallReceiver.class)
+                        .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT
                         | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-                PendingIntent pi = PendingIntent.getBroadcast(app, 0, status, flags);
+                PendingIntent pi = PendingIntent.getBroadcast(app, sessionId, status, flags);
                 // Let the UI settle any pending Cancel and hide its button before committing.
                 boolean posted = ui.post(() -> {
                     if (!gone() && currentDownload == download && state == DOWNLOADING) {
-                        download.allowCommit(() -> setState(INSTALLING));
+                        download.ready(readySession);
+                        allowInstallWhenReady();
                     } else {
                         download.cancel();
                     }
                 });
                 if (!posted || !download.awaitCommit()) throw new IOException("cancelled");
+                // Android may deliver the result to a recreated activity. Record which
+                // session owns it before handing the package to the installer.
+                if (!prefs.edit().putInt("installSession", sessionId).remove("prompted").commit()) {
+                    throw new IOException("Cannot save update session");
+                }
                 session.commit(pi.getIntentSender());
             } catch (Exception e) {
                 // Abandon by id too: openSession can fail after createSession made one.
@@ -610,6 +646,7 @@ final class Updater {
                     ui.post(() -> {
                         if (gone() || currentDownload != download) return;
                         currentDownload = null;
+                        forgetInstall(prefs);
                         restoreOffer();
                         toast(act.getString(R.string.update_download_failed, why));
                     });
@@ -627,13 +664,19 @@ final class Updater {
 
     /** Android's answer about the install (from {@link InstallReceiver}). */
     static void onInstallStatus(Context ctx, Intent i) {
+        Updater owner = active.get();
+        int sessionId = i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+        if (owner != null && !owner.gone() && owner.currentDownload != null
+                && !owner.currentDownload.acceptsStatus(sessionId)) return;
         int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         SharedPreferences prefs = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE);
-        if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            clearConfirmation(prefs);
-        }
+        boolean prompt = status == PackageInstaller.STATUS_PENDING_USER_ACTION;
+        if (!acceptsInstallResult(prefs.getInt("installSession", -1), sessionId,
+                prompt, prefs.getBoolean("prompted", false))) return;
+        if (prompt) prefs.edit().putBoolean("prompted", true).apply();
+        else forgetInstall(prefs);
         if (status == PackageInstaller.STATUS_SUCCESS) return;   // the app is being replaced
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+        if (prompt) {
             Intent rawConfirm = Build.VERSION.SDK_INT >= 33
                     ? i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
                     : legacyIntentExtra(i);
@@ -645,19 +688,20 @@ final class Updater {
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
                 // InstallReceiver runs on the main thread. Save before returning from onReceive.
                 clearConfirmation(prefs);
-                pendingConfirm = confirm;
                 Updater u = active.get();
                 if (u != null && !u.gone() && u.resumed && !u.videoMode) {
-                    u.launchPendingConfirm();
+                    u.launchConfirmation(confirm);
                 } else {
+                    pendingConfirm = confirm;
+                    SharedPreferences.Editor saved = prefs.edit().putLong("confirmAt", System.currentTimeMillis())
+                            .putInt("confirmVersion", BuildConfig.VERSION_CODE);
                     int id = confirm.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
                     ComponentName installer = confirm.resolveActivity(ctx.getPackageManager());
                     if (id >= 0 && CONFIRM_INSTALL.equals(confirm.getAction()) && installer != null) {
-                        prefs.edit().putInt("confirmSession", id)
-                                .putString("confirmInstaller", installer.flattenToString())
-                                .putLong("confirmAt", System.currentTimeMillis())
-                                .putInt("confirmVersion", BuildConfig.VERSION_CODE).apply();
+                        saved.putInt("confirmSession", id)
+                                .putString("confirmInstaller", installer.flattenToString());
                     }
+                    saved.apply();
                     if (u != null && !u.gone()) u.restoreOffer();
                 }
                 return;
@@ -680,11 +724,14 @@ final class Updater {
 
     /** The install didn't happen: show the message and put the Update banner back. */
     private static void failed(Context ctx, String message) {
-        new Handler(Looper.getMainLooper()).post(() -> {
-            if (message != null) Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
-            Updater u = active.get();
-            if (u != null && !u.gone()) u.restoreOffer();
-        });
+        // InstallReceiver already runs on the UI thread. A posted callback
+        // could reset a new download started after a cancellation.
+        if (message != null) Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
+        Updater u = active.get();
+        if (u != null && !u.gone()) {
+            u.currentDownload = null;
+            u.restoreOffer();
+        }
     }
 
     @SuppressWarnings("deprecation")

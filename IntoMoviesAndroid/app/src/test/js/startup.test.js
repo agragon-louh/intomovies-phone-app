@@ -246,12 +246,14 @@ test('slow season loading survives tapping its status, and cancels on Back, Andr
 });
 
 test('TV expanded controls follow fast server fallback and a second denied fullscreen request', () => {
-  const w = wavePage(true), states = [];
+  const w = wavePage(true), states = [], messages = [];
   let shell = true;
   w.document.querySelector = s=>s === '[data-tv-fullscreen]' && shell ? {} : null;
   w.window.__imFs = value=>states.push(value);
+  w.window.imEpisodeFullscreen = {postMessage:name=>messages.push(name)};
   w.wave(2);
   w.load('https://vidsrc.to/embed/tv/8592/1/2');
+  assert.deepEqual(messages,['expanded']);
   w.expireFullscreen(300);
   assert.ok(w.keepingExpanded());
   shell = false;
@@ -261,6 +263,43 @@ test('TV expanded controls follow fast server fallback and a second denied fulls
   w.expandedChanged();
   w.expireFullscreen(300);
   assert.deepEqual(states,[true,false,true]);
+  assert.deepEqual(messages,['expanded','inline','expanded']);
+});
+
+test('TV reports the expanded player across native fullscreen and releases it on page removal', () => {
+  const w = wavePage(true), messages = [], states = [];
+  const shell = {isConnected:true};
+  w.document.querySelector = s=>s === '[data-tv-fullscreen]' && shell.isConnected ? shell : null;
+  w.window.__imFs = value=>states.push(value);
+  w.window.imEpisodeFullscreen = {postMessage:name=>messages.push(name)};
+  w.wave(2);
+  w.document.fullscreenElement = shell;
+  w.expandedChanged();
+  w.expireFullscreen(300);
+  assert.deepEqual(states,[]);
+  assert.deepEqual(messages,['expanded']);
+  w.document.fullscreenElement = null;
+  w.expandedChanged();
+  w.expireFullscreen(300);
+  assert.deepEqual(states,[true]);
+  assert.deepEqual(messages,['expanded']);
+  shell.isConnected = false;
+  w.unload();
+  assert.deepEqual(messages,['expanded','inline']);
+});
+
+test('TV expanded controls still work without an Android fullscreen bridge', () => {
+  for (const bridge of [undefined, {postMessage() { throw Error('bridge disconnected'); }}]) {
+    const w = wavePage(true), states = [];
+    w.window.imEpisodeFullscreen = bridge;
+    w.window.__imFs = value=>states.push(value);
+    w.document.querySelector = s=>s === '[data-tv-fullscreen]' ? {} : null;
+    w.wave(2);
+    w.expireFullscreen(300);
+    w.document.querySelector = ()=>null;
+    w.expandedChanged();
+    assert.deepEqual(states,[true,false]);
+  }
 });
 
 test('autoplay keeps captions through consecutive anime episodes and a server fallback only on the same watch page', async () => {

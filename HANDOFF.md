@@ -8,11 +8,15 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Published [IntoMovies v1.2.15](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.15)
-  (versionCode 18, tag at `343d16e`) as the latest stable GitHub release. The
-  shared phone and TV updater on `main` offers the verified `IntoMovies.apk`
-  through `IntoMoviesAndroid/updates-repo/update.json`. The Android project is
-  in `IntoMoviesAndroid/`.
+- Prepared v1.2.16 (versionCode 19) in `IntoMoviesAndroid/`. The shared phone
+  and TV updater stays on v1.2.15 until the public download has been verified.
+- The installed version handles the upgrade. If its banner is hidden or dismissed,
+  install the signed release APK over the existing app to keep settings and history.
+- In v1.2.16, update controls remain accessible on the catalogue error page. On TV,
+  Up from Try again reaches Update and Down returns. Retry repeats a failed feed check.
+  Installation waits until the app is visible outside fullscreen. The updater matches
+  callbacks to their session, ignores duplicate prompts, expires old confirmations
+  and cancels incomplete or superseded downloads.
 - Wave and VidSrc now remember explicit subtitle choices across app restarts on each device.
   The top-level catalogue saves language or Off and compatible appearance settings in
   `im-subtitles-v1`. Up to 40 timing adjustments are keyed by movie or series. Removing a
@@ -53,6 +57,26 @@ WebView. The website is the owner's brother's; this repo never changes it.
   fallback and a second denied fullscreen request.
 
 ## Verification
+- v1.2.16 passed 79 JVM tests, 251 JavaScript tests, release lint and signed release
+  assembly. Verified version code 19, both launcher entries, the same package and
+  signing certificate as the downloaded v1.2.15 release, and four packaged scripts.
+  The APK is 493,192 bytes, SHA-256
+  `7df1248b3624eb4ec73fca563d0bde7c7e060f0ea4ced402276d17cb27c38ba3`.
+- Seven Android 14 simulations passed for v1.2.15 → v1.2.16. Five exercised the
+  previous updater with the new APK, a fixture feed and a simulated installer.
+  Two checked the first two launches after upgrading on phone and TV. The offer
+  cleared and the installed message appeared once. No physical install was tested.
+- The v1.2.14 network code fetched the public feed and followed GitHub's redirect to
+  the exact signed v1.2.15 APK. Both releases have the same package, signing certificate,
+  minimum SDK and phone and TV launchers. Version code increases from 17 to 18.
+- Android 14 Robolectric tests in ignored `IntoMoviesAndroid/build/upgrade-review/`
+  used the downloaded feed and APK with a simulated installer. Five v1.2.14 checks
+  covered phone and TV input, permission, restart, confirmation and cancel/retry.
+  Two v1.2.15 checks confirmed the installed message appears once and the offer clears.
+  Eleven checks with the local fixes also passed, including the TV error page and
+  delayed callbacks. No hardware, emulator or real Android package replacement was tested.
+
+### Published v1.2.15
 - `gradlew.bat testDebugUnitTest --rerun test assembleRelease --offline --no-daemon` passed
   with 76 JVM tests. `node --test app/src/test/js/*.test.js` passed with 249 tests.
 - A fresh blind review reproduced resets after closing the player. Chrome restart checks
@@ -96,17 +120,12 @@ WebView. The website is the owner's brother's; this repo never changes it.
   Offline tests cover immediate switches, delayed language downloads, manual overrides,
   Off, pause, timing, color, size and return trips. The cached CineSrc movie menu was
   also tested with simulated incoming preferences and locally supplied captions.
-- Verified the v2 APK signature, matching v1.2.14 signing certificate, phone and
-  TV launcher entries, version code 18 and four changed scripts in
-  `IntoMoviesAndroid/app/build/outputs/apk/release/app-release.apk` (492,244 bytes).
-  SHA-256 `2a674615cf36553e6a0f389371972b9370eac589d8b102a8954f0bc8ed474ba8`.
-  The public v1.2.15 and latest download URLs both returned that exact build.
-  The tracked `IntoMovies-test.apk` at the repo root is an earlier build.
+- The tracked `IntoMovies-test.apk` at the repo root is an earlier build.
 - No Android device was connected. Live streams, download time and actual audio sync are unverified.
 
 ## Next
-1. Check the in-app update from v1.2.14 on the TCL TV and phone outside fullscreen.
-   In v1.2.15, try Wave and VidSrc. Adjust timing
+1. Check the in-app update from v1.2.15 on the TCL TV and phone outside fullscreen.
+   In v1.2.16, try Wave and VidSrc. Adjust timing
    and style, choose another language or Off, close the app and reopen on each server.
    Check the delay on the same series and then another title. Check appearance and timing
    against speech after switching and autoplay.

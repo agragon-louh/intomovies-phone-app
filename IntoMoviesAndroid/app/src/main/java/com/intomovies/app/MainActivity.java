@@ -119,6 +119,8 @@ public class MainActivity extends Activity {
     // Keep the WebView immersive between phone episodes after the native
     // custom view disappears with its iframe.
     private boolean episodeFullscreen;
+    // The TV page can expand its player without an Android custom view.
+    private boolean tvExpanded;
     private boolean inlinePipReady;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
@@ -252,6 +254,7 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (view != web) return;
                 endEpisodeFullscreen();
+                setTvExpanded(false);
                 setInlinePipReady(false);
                 cancelFallbackAutoplay();
                 if (offline != null) offline.onLoadStarted();
@@ -472,8 +475,8 @@ public class MainActivity extends Activity {
             if (!isTv && hasVoice) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, "window.__imHasVoice=true;", siteOrigins);
             }
+            installEpisodeFullscreen(siteOrigins);
             if (!isTv) {
-                installEpisodeFullscreen(siteOrigins);
                 installLockVisibility(siteOrigins);
                 installInlinePip(siteOrigins);
             }
@@ -510,15 +513,16 @@ public class MainActivity extends Activity {
         offline = new OfflineOverlay(this, root, ui, isTv, new OfflineOverlay.Listener() {
             @Override public void onRetry() {
                 if (isFinishing() || isDestroyed() || web == null) return;
+                if (updater != null) updater.retryCheck();
                 web.loadUrl(failedUrl != null ? failedUrl : HOME_URL);
             }
             @Override public void onShown() {
                 nav.invalidateFocus();
                 if (loadingView != null) loadingView.setVisibility(View.GONE);
-                if (isTv) offline.focusRetry();
+                if (isTv && (updater == null || !updater.bannerHasFocus())) offline.focusRetry();
             }
             @Override public void onHidden() {
-                if (isTv && web != null) web.requestFocus();
+                if (isTv && web != null && (updater == null || !updater.bannerHasFocus())) web.requestFocus();
             }
         });
         offline.watchNetwork();
@@ -527,7 +531,11 @@ public class MainActivity extends Activity {
         // On a TV the banner takes the highlight when it shows, and gives it back when it goes.
         updater.setBannerListener(shown -> {
             nav.invalidateFocus();
-            if (!isTv || web == null || fullscreenView != null || (offline != null && offline.isVisible())) return;
+            if (!isTv || web == null || fullscreenView != null) return;
+            if (offline.isVisible()) {
+                if (!shown) offline.focusRetry();
+                return;
+            }
             if (shown) {
                 long request = nav.focusGeneration();
                 if (imeWasVisible || !nav.canFocusBanner(request)) return;
@@ -549,9 +557,10 @@ public class MainActivity extends Activity {
                 web.requestFocus();
             }
         });
-        updater.setBannerInsetListener(topPx -> {
+        updater.setBannerInsetListener(inset -> {
+            offline.reserveBannerSpace(isTv ? inset : 0, isTv ? 0 : inset);
             if (!isTv || refresh == null) return;
-            int targetTop = fullscreenView != null ? 0 : topPx;
+            int targetTop = fullscreenView != null ? 0 : inset;
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) refresh.getLayoutParams();
             if (lp.topMargin != targetTop) {
                 lp.topMargin = targetTop;
@@ -599,7 +608,10 @@ public class MainActivity extends Activity {
         androidx.webkit.WebViewCompat.addWebMessageListener(web, "imEpisodeFullscreen", siteOrigins,
                 (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                     if (view != web || !isMainFrame || !isAllowedTop(sourceOrigin)) return;
-                    if ("exit".equals(message.getData())) {
+                    if (isTv) {
+                        if ("expanded".equals(message.getData())) setTvExpanded(true);
+                        else if ("inline".equals(message.getData())) setTvExpanded(false);
+                    } else if ("exit".equals(message.getData())) {
                         endEpisodeFullscreen();
                     } else if ("hold".equals(message.getData())) {
                         // Only extend a fullscreen session the viewer already entered.
@@ -609,6 +621,12 @@ public class MainActivity extends Activity {
                         replyProxy.postMessage(allow ? "ready" : "inline");
                     }
                 });
+    }
+
+    private void setTvExpanded(boolean expanded) {
+        if (tvExpanded == expanded) return;
+        tvExpanded = expanded;
+        updater.setVideoMode(tvExpanded || fullscreenView != null || isInPictureInPictureMode());
     }
 
     private void endEpisodeFullscreen() {
@@ -622,7 +640,7 @@ public class MainActivity extends Activity {
         if (touchUi != null) touchUi.onExitFullscreen();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
-        updater.setVideoMode(isInPictureInPictureMode());
+        updater.setVideoMode(tvExpanded || isInPictureInPictureMode());
         tvCursor.setVideoMode(false);
         if (isTv) applyMode();
         else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -901,14 +919,16 @@ public class MainActivity extends Activity {
         }
         if (!isTv && docStartScripts && isPlayerFullscreen() && !locked && handleMediaKey(e)) return true;
         if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
-                && offline != null && offline.isVisible()) {
+                && offline != null && offline.isVisible() && !updater.bannerHasFocus()) {
             int k = e.getKeyCode();
             if (k == android.view.KeyEvent.KEYCODE_DPAD_UP
                     || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                     || k == android.view.KeyEvent.KEYCODE_DPAD_LEFT
                     || k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && !offline.retryHasFocus()) {
-                    offline.focusRetry();
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                    if (k == android.view.KeyEvent.KEYCODE_DPAD_UP && updater.bannerVisible()) {
+                        updater.focusBanner();
+                    } else if (!offline.retryHasFocus()) offline.focusRetry();
                 }
                 return true;
             }
@@ -1132,12 +1152,13 @@ public class MainActivity extends Activity {
      * also goes to the banner.
      */
     private boolean handleBannerKey(android.view.KeyEvent e) {
-        if (!updater.bannerVisible() || (offline != null && offline.isVisible())) return false;
+        if (!updater.bannerVisible()) return false;
         int k = e.getKeyCode();
         if (updater.bannerHasFocus()) {
             if (k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
-                    web.requestFocus();
+                    if (offline != null && offline.isVisible()) offline.focusRetry();
+                    else web.requestFocus();
                 }
                 return true;
             }

@@ -12,6 +12,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 
 public class UpdateDownloadTest {
+    @Test public void deferredInstallerResultsBelongToOneSessionAndOnlyPromptOnce() {
+        assertFalse(Updater.acceptsInstallResult(-1, -1, true, false));
+        assertFalse(Updater.acceptsInstallResult(42, 41, false, false));
+        assertTrue(Updater.acceptsInstallResult(42, 42, true, false));
+        assertFalse(Updater.acceptsInstallResult(42, 42, true, true));
+        assertTrue(Updater.acceptsInstallResult(42, 42, false, true));
+        assertFalse(Updater.acceptsInstallResult(-1, 42, true, false));
+    }
+
     @Test public void cancelAtTheCommitBoundaryStopsOnlyThatDownload() throws Exception {
         UpdateDownload first = new UpdateDownload();
         UpdateDownload retry = new UpdateDownload();
@@ -23,11 +32,13 @@ public class UpdateDownloadTest {
 
         assertTrue(readyToCommit.await(5, TimeUnit.SECONDS));
         assertTrue(first.cancel());
-        first.allowCommit(() -> fail("A cancelled download must not show Installing"));
+        first.ready(8);
+        first.allowCommit(true, () -> fail("A cancelled download must not show Installing"));
         assertFalse(canCommit.get(5, TimeUnit.SECONDS));
         assertTrue(first.cancelled.get());
 
-        retry.allowCommit(() -> { });
+        retry.ready(9);
+        retry.allowCommit(true, () -> { });
         assertTrue(CompletableFuture.supplyAsync(retry::awaitCommit).get(5, TimeUnit.SECONDS));
         assertFalse(retry.cancelled.get());
     }
@@ -42,8 +53,35 @@ public class UpdateDownloadTest {
         });
 
         assertTrue(readyToCommit.await(5, TimeUnit.SECONDS));
-        download.allowCommit(() -> installing.set(true));
+        download.ready(3);
+        download.allowCommit(true, () -> installing.set(true));
         assertFalse(download.cancel());
         assertTrue(canCommit.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test public void installWaitsForBothACompleteDownloadAndForegroundOutsideVideo() {
+        UpdateDownload d = new UpdateDownload();
+        d.allowCommit(true, () -> fail("The file is incomplete"));
+        assertFalse(d.acceptsStatus(7));
+        d.ready(8);
+        d.allowCommit(false, () -> fail("Do not install during playback"));
+        assertFalse(d.acceptsStatus(7));
+        assertFalse(d.acceptsStatus(8));
+        assertFalse(d.acceptsStatus(-1));
+        d.allowCommit(true, () -> { });
+        assertTrue(d.awaitCommit());
+        assertTrue(d.acceptsStatus(8));
+        assertFalse(d.acceptsStatus(7));
+        assertFalse(d.acceptsStatus(-1));
+        d.allowCommit(true, () -> fail("Do not install twice"));
+    }
+
+    @Test public void aReplacedOfferCanCancelWhileWaitingToExitFullscreen() {
+        UpdateDownload d = new UpdateDownload();
+        d.ready(4);
+        d.allowCommit(false, () -> fail("Still in fullscreen"));
+        assertTrue(d.cancel());
+        d.allowCommit(true, () -> fail("The old release was replaced"));
+        assertFalse(d.awaitCommit());
     }
 }

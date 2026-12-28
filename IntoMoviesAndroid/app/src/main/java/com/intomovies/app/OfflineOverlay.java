@@ -18,7 +18,7 @@ import android.widget.TextView;
 
 /**
  * Full-screen offline / error overlay with automatic retry when a validated network returns.
- * Fixed Z-layer (16 dp) sits above the page and update banner, below the TV pointer (24 dp).
+ * The site can be down while GitHub is reachable. Keep the native update controls accessible.
  */
 final class OfflineOverlay {
 
@@ -34,6 +34,7 @@ final class OfflineOverlay {
     private final View errorView;
     private final TextView errorTitle, errorText;
     private final Button retryButton;
+    private final int verticalPadding;
 
     private ConnectivityManager.NetworkCallback netCallback;
     private final Reconnect reconnect = new Reconnect();
@@ -90,8 +91,8 @@ final class OfflineOverlay {
         box.setClickable(true);
         box.setZ(16 * dp);
         int hPad = (int) ((isTv ? 48 : 32) * dp);
-        int vPad = (int) ((isTv ? 27 : 32) * dp);
-        box.setPadding(hPad, vPad, hPad, vPad);
+        verticalPadding = (int) ((isTv ? 27 : 32) * dp);
+        box.setPadding(hPad, verticalPadding, hPad, verticalPadding);
 
         errorTitle = new TextView(act);
         errorTitle.setTextColor(Color.WHITE);
@@ -130,6 +131,12 @@ final class OfflineOverlay {
     }
 
     boolean isVisible() { return errorView.getVisibility() == View.VISIBLE; }
+
+    void reserveBannerSpace(int top, int bottom) {
+        // Keep the error view covering the page, even at the banner's margins.
+        errorView.setPadding(errorView.getPaddingLeft(), verticalPadding + top,
+                errorView.getPaddingRight(), verticalPadding + bottom);
+    }
 
     void focusRetry() { retryButton.requestFocus(); }
 
