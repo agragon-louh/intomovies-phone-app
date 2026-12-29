@@ -8,8 +8,9 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Preparing v1.2.17 (versionCode 20) for phones, tablets and TVs. The shared update
-  feed stays on v1.2.16 until the public v1.2.17 download has been checked.
+- Published [IntoMovies v1.2.17](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.17)
+  (versionCode 20, tag at `77d8067`) as the latest stable release. The shared update
+  feed on `main` offers the same signed APK to phones, tablets and TVs.
 - The catalogue still links to the old VidFast embed.
   In the app, the selected movie or TV episode now uses the [direct player](https://docs.vidfast.vc/embedding)
   with autoplay, no title or poster and episode navigation left to IntoMovies.
@@ -79,7 +80,13 @@ WebView. The website is the owner's brother's; this repo never changes it.
   release lint. The APK is 497,584 bytes with SHA-256
   `897093274c7239e0542d10da84cc02e46634e4c65a4bb03dcf90bf4be8dbdfb4`.
   It matches the v1.2.16 release package and signing certificate, has both launchers
-  and contains the four verified player and TV scripts.
+  and contains the four verified player and TV scripts. Both the public v1.2.17
+  and latest release downloads returned this exact signed APK.
+- All 15 Android 14 Robolectric checks passed in `IntoMoviesAndroid/build/v17-flow/`.
+  Eleven ran the v1.2.16 updater with the new manifest and APK, including phone and
+  TV input, staging, retry, fullscreen and cancellation. Four ran v1.2.17 twice with
+  saved updater state. Each showed the installed message once and cleared old offers.
+  The installer and network were simulated. No physical installation was tested.
 - The new blind review reproduced exposed startup screens and missing
   sound. Offline Chromium used the cached index-DEYj_hM9.js catalogue and local frames.
   In build/sitecheck/blind-start.cjs, 28 delayed mute and 28 zero-volume checks passed

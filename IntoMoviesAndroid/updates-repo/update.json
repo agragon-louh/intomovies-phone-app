@@ -1,6 +1,6 @@
 {
-  "versionCode": 19,
-  "versionName": "1.2.16",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.16/IntoMovies.apk",
-  "notes": "Future updates stay accessible if the catalogue fails to load. Installation waits for you to leave fullscreen, and old prompts no longer interrupt a retry."
+  "versionCode": 20,
+  "versionName": "1.2.17",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.17/IntoMovies.apk",
+  "notes": "Start videos with sound and a single loading screen on phones and TVs. Fixes VidFast startup, saves subtitle Off faster and improves update retries."
 }
