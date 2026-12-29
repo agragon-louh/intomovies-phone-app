@@ -261,6 +261,177 @@ test('a nested player reports startup on window capture even when document never
   }
 });
 
+test('only the selected playing video restores startup sound and a later mute sticks', () => {
+  for (const tv of [false,true]) {
+    for (const volume of [0,.35,1]) {
+      const requests = [];
+      const m = make(tv,{postMessage(data, origin, ports) {
+        if (data.imStarted && ports?.length) requests.push(ports[0]);
+      }},false,'player.vidfast.vc');
+      const v = Object.assign(m.video(),{paused:false,readyState:4,muted:true,volume});
+      m.nodes.push(v);
+      m.document.emit('playing',{target:v});
+      assert.equal(v.muted,true);
+      requests[0].postMessage(true);
+      assert.equal(v.muted,false);
+      assert.equal(v.volume,volume || .5);
+      v.muted = true;
+      m.document.emit('playing',{target:v});
+      m.advance(3000);
+      assert.equal(requests.length,1);
+      assert.equal(v.muted,true);
+      assert.equal(m.document.documentElement.classList.contains('im-started'),true);
+    }
+  }
+});
+
+test('user sound controls and changed playback take precedence over a pending unmute', () => {
+  for (const reason of ['mute','volume','key','late','pause','hidden','expired','replaced','other','denied']) {
+    let port;
+    const m = make(false,{postMessage(data,origin,ports) {
+      if (data.imStarted) port = ports?.[0];
+    }});
+    const v = Object.assign(m.video(),{paused:false,readyState:4,muted:true,volume:0});
+    m.nodes.push(v);
+    const button = el('button',{textContent:'Mute',closest:s=>s.includes('button,')?button:null});
+    const mute = () => m.window.emit('click',{target:button,isTrusted:true});
+    if (reason === 'mute') mute();
+    if (reason === 'volume') m.window.emit('input',{target:{closest:s=>s.includes('volume')?{}:null},isTrusted:true});
+    if (reason === 'key') m.window.emit('keydown',{key:'m',isTrusted:true,target:v});
+    m.document.emit('playing',{target:v});
+    if (reason === 'late') mute();
+    if (reason === 'pause') v.paused = true;
+    if (reason === 'hidden') m.document.hidden = true;
+    if (reason === 'expired') m.advance(3600);
+    if (reason === 'replaced') v.currentSrc = 'other';
+    if (reason === 'other') m.nodes.splice(0,1,m.video());
+    port?.postMessage(reason !== 'denied');
+    assert.equal(v.muted,true,reason);
+    assert.equal(v.volume,0,reason);
+  }
+});
+
+test('VidFast only activates its fallback Play button on a deliberate TV command', () => {
+  for (const tv of [false,true]) {
+    const m = make(tv,{},false,'player.vidfast.vc');
+    let clicks = 0;
+    const button = el('button',{click(){clicks++;}});
+    m.document.querySelector = s => s.includes('.vf-center-play') ? button : null;
+    m.document.elementFromPoint = () => button;
+    m.window.__imMedia('startLanding');
+    assert.equal(clicks,0);
+    m.window.__imMedia('play',true);
+    assert.equal(clicks,tv?1:0);
+  }
+});
+
+test('a ready VidFast video uses Play even if a stale center button remains', () => {
+  const m = make(true, {postMessage(){}}, false, 'player.vidfast.vc');
+  const v = Object.assign(m.video(),{readyState:4});
+  m.nodes.push(v);
+  const button = el('button',{click(){assert.fail('stale button stole the remote command');}});
+  m.document.querySelector = s => s.includes('.vf-center-play') ? button : null;
+  m.document.elementFromPoint = () => button;
+  m.window.__imMedia('play',true);
+  assert.equal(v.paused,false);
+});
+
+test('startup handles one delayed provider mute but respects input, pause, replay and shadow controls', () => {
+  for (const tv of [false,true]) {
+    for (const reason of ['provider','tap','shadow','pause','replay']) {
+      let port;
+      const m = make(tv,{postMessage(data,origin,ports) {
+        if (data.imStarted && ports?.length) port=ports[0];
+      }});
+      const v = Object.assign(m.video(),{readyState:4,paused:false,muted:true,volume:.32});
+      m.nodes.push(v);
+      m.document.emit('playing',{target:v});
+      if (reason === 'shadow') {
+        const control = el('button',{textContent:'Mute',closest:s=>s.startsWith('button,')?control:null});
+        const host = el('x-control');
+        m.window.emit('click',{isTrusted:true,target:host,composedPath:()=>[control,host]});
+      }
+      port.postMessage(true);
+      assert.equal(v.muted,reason==='shadow');
+      if (reason === 'tap') m.window.emit('pointerdown',{isTrusted:true,target:v});
+      if (reason === 'pause') m.document.emit('pause',{target:v});
+      if (reason === 'replay') m.document.emit('playing',{target:v});
+      v.muted = true;
+      v.volume = 0;
+      port.postMessage('settled');
+      assert.equal(v.muted,reason!=='provider',reason);
+      assert.equal(v.volume,reason === 'provider' ? .32 : 0);
+      v.muted = true;
+      port.postMessage('settled');
+      assert.equal(v.muted,true);
+    }
+  }
+});
+
+test('a browser that pauses on unmute keeps the episode playing and offers a manual sound action', async () => {
+  for (const tv of [false,true]) {
+    let allowed = false, muted = true;
+    const m = make(tv,{postMessage(data,origin,ports) {
+      if (data.imStarted) ports?.[0]?.postMessage(true);
+    }});
+    const v = Object.assign(m.video(),{readyState:4,paused:false,volume:.3});
+    Object.defineProperty(v,'muted',{
+      get(){return muted;},
+      set(value){muted=value;if (!value && !allowed) this.paused=true;}
+    });
+    m.nodes.push(v);
+    m.document.emit('playing',{target:v});
+    await Promise.resolve();
+    assert.equal(v.paused,false);
+    assert.equal(v.muted,true);
+    const prompt = m.document.body.children.find(el=>el.textContent?.includes('for sound'));
+    assert.ok(prompt);
+    let removed = false;
+    prompt.remove = ()=>{removed=true;};
+    allowed = true;
+    if (tv) m.window.__imTvKey('ok',true);
+    else prompt.onclick({stopPropagation(){}});
+    assert.equal(removed,true);
+    assert.equal(v.muted,false);
+    assert.equal(v.volume,.3);
+    assert.equal(v.paused,false);
+  }
+});
+
+test('a nested first picture survives a fade but only the active branch can restore sound', () => {
+  for (const tv of [false,true]) {
+    for (const reason of ['visible','switch','pause','covered','mute','hidden','rival','expired']) {
+      const reports = [];
+      const wrapper = make(tv,{postMessage(data,origin,ports) {
+        if (data.imStarted) reports.push(ports?.[0]);
+      }},false,'embedwave.cc');
+      let visible = false;
+      const frame = el('iframe',{src:'https://player.example/video',checkVisibility:()=>visible,
+        contentWindow:{postMessage(){}}});
+      wrapper.nodes.push(frame);
+      const leaf = make(tv,{postMessage(data,origin,ports) {
+        wrapper.window.emit('message',{source:frame.contentWindow,data,ports});
+      }});
+      const v = Object.assign(leaf.video(),{muted:true,paused:false,readyState:4,volume:.4});
+      leaf.nodes.push(v);
+      leaf.document.emit('playing',{target:v});
+      assert.deepEqual(reports,[]);
+      if (reason === 'switch') frame.src += '?new';
+      if (reason === 'pause') wrapper.window.emit('message',{source:frame.contentWindow,data:{imPlaying:false}});
+      if (reason === 'rival') wrapper.nodes.unshift(wrapper.video());
+      wrapper.advance(reason==='expired'?2600:900);
+      visible = true;
+      wrapper.advance(200);
+      assert.equal(reports.length,['switch','pause','rival','expired'].includes(reason)?0:1,reason);
+      if (reason === 'covered') visible = false;
+      if (reason === 'hidden') wrapper.document.hidden = true;
+      if (reason === 'mute') wrapper.window.emit('keydown',{isTrusted:true,key:'m',target:frame});
+      reports[0]?.postMessage(true);
+      assert.equal(v.muted,reason!=='visible',reason);
+    }
+  }
+});
+
 test('only a started, visible episode ending at its duration reports completion once', () => {
   for (const tv of [false,true]) {
     for (const scenario of ['ok','paused','failed','hidden','short','replaced','early','unstarted']) {

@@ -15,6 +15,8 @@ final class UpdateDownload {
     // The worker posts this only after closing the installer's output stream.
     void ready(int sessionId) { readySession = sessionId; }
 
+    boolean isReady() { return readySession >= 0 && !commit.isDone(); }
+
     boolean acceptsStatus(int sessionId) {
         return readySession >= 0 && readySession == sessionId && commit.getNow(false);
     }
@@ -28,7 +30,7 @@ final class UpdateDownload {
     }
 
     void allowCommit(boolean foreground, Runnable showInstalling) {
-        if (!foreground || readySession < 0 || commit.isDone()) return;
+        if (!foreground || !isReady()) return;
         showInstalling.run();
         commit.complete(true);
     }

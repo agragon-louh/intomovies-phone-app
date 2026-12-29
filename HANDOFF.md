@@ -1,17 +1,33 @@
 # Handoff
 
 Where the work stands, so any session (or person) can pick it up. Newest state only; history is
-in Git. **Updated: 28 Dec 2026.**
+in Git. **Updated 29 Dec 2026.**
 
 ## The app in one line
 An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in a locked-down
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Published [IntoMovies v1.2.16](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.16)
-  (versionCode 19, tag at `b3dc2cc`) as the latest stable GitHub release. The shared
-  phone and TV updater on `main` offers the verified `IntoMovies.apk` through
-  `IntoMoviesAndroid/updates-repo/update.json`. The Android project is in `IntoMoviesAndroid/`.
+- Preparing v1.2.17 (versionCode 20) for phones, tablets and TVs. The shared update
+  feed stays on v1.2.16 until the public v1.2.17 download has been checked.
+- The catalogue still links to the old VidFast embed.
+  In the app, the selected movie or TV episode now uses the [direct player](https://docs.vidfast.vc/embedding)
+  with autoplay, no title or poster and episode navigation left to IntoMovies.
+  Older WebViews without document-start scripts get the direct URL only. They cannot
+  run the nested player checks and retain their original controls.
+- On supported WebViews the app covers all seven players during startup. Tap or
+  press OK for controls. The cover clears on playback or recovery. VidSrc handles
+  its Play page on phones and TVs, including after closing the TV server picker.
+  TV fullscreen also hides the Artplayer and Plyr transport bars.
+- Startup sound follows the selected video through nested frames and brief fades.
+  It preserves positive player volume, uses 50% for zero and leaves device volume
+  alone. One follow-up after 400 ms handles a late automatic mute. A manual choice,
+  pause or replay stops that follow-up. If unmuting pauses playback because a gesture
+  is required, keep playing muted and offer Tap or OK for sound. An explicit subtitle
+  Off choice is sent immediately to help it survive closing the app.
+- The v1.2.17 updater retries an overlapping failed check, verifies an offer before
+  releasing a delayed install and handles missing or stale installer replies.
+  The shared phone and TV feed is `IntoMoviesAndroid/updates-repo/update.json` on `main`.
 - The installed version handles the upgrade. If its banner is hidden or dismissed,
   install the signed release APK over the existing app to keep settings and history.
 - In v1.2.16, update controls remain accessible on the catalogue error page. On TV,
@@ -59,14 +75,31 @@ WebView. The website is the owner's brother's; this repo never changes it.
   fallback and a second denied fullscreen request.
 
 ## Verification
+- v1.2.17 passed 82 JVM tests, 265 JavaScript tests, signed release assembly and
+  release lint. The APK is 497,584 bytes with SHA-256
+  `897093274c7239e0542d10da84cc02e46634e4c65a4bb03dcf90bf4be8dbdfb4`.
+  It matches the v1.2.16 release package and signing certificate, has both launchers
+  and contains the four verified player and TV scripts.
+- The new blind review reproduced exposed startup screens and missing
+  sound. Offline Chromium used the cached index-DEYj_hM9.js catalogue and local frames.
+  In build/sitecheck/blind-start.cjs, 28 delayed mute and 28 zero-volume checks passed
+  across phone and TV layouts with direct and nested Wave, VidLink, VidFast, VidSrc,
+  HiAnime, VidNest and AnimePahe. Tests sampled the loading screen, measured a local
+  tone, then checked silence after a manual mute and resume. Also checked nested fades,
+  shadow controls, wrapper mute, VidSrc Play, TV picker cancellation and next-episode
+  playback on Wave and VidSrc. No device connected to ADB. Live playback, Android
+  speaker output and provider screens remain unverified.
+- Rechecked the v1.2.15 to v1.2.16 path with the live manifest and signed APK.
+  All seven released-version simulations passed again. Fourteen more Android 14
+  simulations in build/upgrade-review/pending and eleven in build/upgrade-review/v14
+  passed with the local changes. The installer and network were simulated in those tests.
 - v1.2.16 passed 79 JVM tests, 251 JavaScript tests, release lint and signed release
   assembly. Verified version code 19, both launcher entries, the same package and
   signing certificate as the downloaded v1.2.15 release, and four packaged scripts.
   The APK is 493,192 bytes, SHA-256
   `7df1248b3624eb4ec73fca563d0bde7c7e060f0ea4ced402276d17cb27c38ba3`.
   Both GitHub's latest download and the v1.2.16 download returned that exact build.
-- Seven Android 14 simulations passed for v1.2.15 → v1.2.16. Five exercised the
-  previous updater with the new APK, a fixture feed and a simulated installer.
+- Five Android 14 simulations exercised the v1.2.15 updater with the new APK.
   Two checked the first two launches after upgrading on phone and TV. The offer
   cleared and the installed message appeared once. No physical install was tested.
 - The v1.2.14 network code fetched the public feed and followed GitHub's redirect to
@@ -127,12 +160,15 @@ WebView. The website is the owner's brother's; this repo never changes it.
 - No Android device was connected. Live streams, download time and actual audio sync are unverified.
 
 ## Next
-1. Check the in-app update from v1.2.15 on the TCL TV and phone outside fullscreen.
-   In v1.2.16, try Wave and VidSrc. Adjust timing
+1. Check VidFast in v1.2.17 on a phone and the TCL.
+   Verify sound on first playback, manual mute and resume, TV controls, startup on a
+   slow connection, server switching and the next episode. Check the other six choices too.
+2. Check the in-app update from v1.2.16 on the TCL TV and phone outside fullscreen.
+   In v1.2.17, try Wave and VidSrc. Adjust timing
    and style, choose another language or Off, close the app and reopen on each server.
    Check the delay on the same series and then another title. Check appearance and timing
    against speech after switching and autoplay.
-2. On a phone, let a series and anime advance twice in fullscreen. Check landscape, hidden
+3. On a phone, let a series and anime advance twice in fullscreen. Check landscape, hidden
    system bars, lock, swipes, PiP and Back. Check TV autoplay and Back on the TCL as well.
 
 ## Files not committed (on purpose)

@@ -4,8 +4,8 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(require.resolve('../../main/assets/startup.js'), 'utf8');
 
-function watch(tv = false, search = '', fetch) {
-  const window = {__imTv:tv, addEventListener() {}, removeEventListener() {}};
+function watch(tv = false, search = '', fetch, legacy = false) {
+  const window = {__imTv:tv, __imLegacyPlayer:legacy, addEventListener() {}, removeEventListener() {}};
   window.top = window;
   const listeners = {};
   const fullscreenTimers = new Map();
@@ -44,7 +44,7 @@ function watch(tv = false, search = '', fetch) {
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
       if (delay === 40 || delay === 200) { elapsed += delay; queueMicrotask(fn); return fn; }
-      if ([300,500,10000].includes(delay)) { fullscreenTimers.set(fn,delay); return fn; }
+      if ([100,300,400,500,10000].includes(delay)) { fullscreenTimers.set(fn,delay); return fn; }
       if (delay === 6000) return fn;
       if (delay === 750 || delay === 1000) { landing.push(fn); return fn; }
       assert.ok(delay === 12000 || delay === 20000);
@@ -84,6 +84,7 @@ function watch(tv = false, search = '', fetch) {
     media, tickLanding:() => landing.shift()?.(),
     deadline:() => timer?.delay,
     loading:() => notice?.isConnected ? notice.textContent : '',
+    reveal:() => notice?.onclick({stopPropagation(){}}),
     expire() { const fn = timer; timer = undefined; if (fn) fn(); },
     visible:() => panel?.isConnected ? panel.children : []
   };
@@ -503,6 +504,145 @@ test('a healthy Wave start, manual server picker, background or PiP cancels auto
       assert.ok(w.key('back'));
       assert.match(w.visible()[0].textContent,/Taking too long/);
     }
+  }
+});
+
+test('VidFast opens the direct player once and leaves the next episode to IntoMovies', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['movie/123','tv/8592/1/6']) {
+      const w = watch(tv);
+      const frame = w.load('https://vidfast.pro/embed/' + path + '?theme=2997ff&sub=fr');
+      const url = new URL(frame.src);
+      assert.equal(url.origin,'https://player.vidfast.vc');
+      assert.equal(url.pathname,'/' + path);
+      assert.deepEqual(Object.fromEntries(url.searchParams),{
+        theme:'2997ff',sub:'fr',autoPlay:'true',poster:'false',title:'false',nextButton:'false',autoNext:'false'
+      });
+      assert.deepEqual(w.status,[[url.href,false]]);
+      w.started(frame);
+      assert.equal(w.deadline(),undefined);
+      assert.equal(w.load(url.href).src,url.href);
+    }
+    for (const url of ['https://vidfast.pro.example/embed/movie/1','https://vidfast.pro/embed/movie/1/more',
+                       'https://vidlink.pro/movie/1','https://vidsrc.to/embed/movie/1']) {
+      assert.equal(watch(tv).load(url).src,url);
+    }
+  }
+});
+
+test('old WebViews still use the direct VidFast link without waiting for unavailable playback reports', () => {
+  for (const tv of [true,false]) {
+    const w = watch(tv,'',undefined,true);
+    const url = new URL(w.load('https://vidfast.pro/embed/tv/123/1/2?theme=2997ff').src);
+    assert.equal(url.origin,'https://player.vidfast.vc');
+    assert.equal(url.searchParams.get('autoPlay'),'true');
+    assert.equal(w.deadline(),undefined);
+    assert.equal(w.loading(),'');
+    assert.equal(w.window.__imStartup,undefined);
+    assert.equal(w.load('https://vidlink.pro/movie/2').src,'https://vidlink.pro/movie/2');
+  }
+});
+
+test('the IntoMovies loading screen covers every server until playback or explicit controls', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['embedwave.cc/embed/movie/1','vidlink.pro/movie/1','vidfast.pro/embed/movie/1',
+                        'vidsrc.to/embed/movie/1','megaplay.buzz/stream/mal/1/1/sub',
+                        'vidnest.fun/anime/1/1/sub','vidnest.fun/animepahe/1/1/sub']) {
+      const w = watch(tv);
+      const old = w.load('https://vidlink.pro/movie/3');
+      const frame = w.load('https://' + path);
+      w.started(old);
+      assert.match(w.loading(),/Starting/,path);
+      w.started(frame);
+      assert.equal(w.loading(),'');
+      w.load('https://' + path);
+      if (tv) assert.equal(w.key('ok'),false);
+      else w.reveal();
+      assert.equal(w.loading(),'');
+      assert.ok(w.deadline(),'manual controls keep server recovery available');
+    }
+  }
+});
+
+test('direct VidSrc launches on phones and TVs resume the Play check after a pause or picker', () => {
+  for (const tv of [false,true]) {
+    const w = watch(tv);
+    w.buttons[0].getAttribute = ()=>'false';
+    w.buttons[3].getAttribute = key=>String(key==='aria-checked');
+    const frame = w.load('https://vidsrc.to/embed/movie/3');
+    if (tv) {
+      w.document.fullscreenElement = {contains:el=>el===frame};
+      assert.ok(w.chooseServer());
+    } else w.setPaused(true);
+    w.tickLanding();
+    assert.deepEqual(w.media,[]);
+    if (tv) {
+      w.key('back');
+      assert.match(w.loading(),/VidSrc/);
+    } else w.setPaused(false);
+    w.tickLanding();
+    w.started(frame);
+    w.tickLanding();
+    assert.deepEqual(w.media,['startLanding']);
+  }
+});
+
+test('startup sound follows the first visible frame of all seven selected servers only', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['embedwave.cc/embed/movie/1','vidlink.pro/movie/1','vidfast.pro/embed/movie/1',
+                        'vidsrc.to/embed/movie/1','megaplay.buzz/stream/mal/1/1/sub',
+                        'vidnest.fun/anime/1/1/sub','vidnest.fun/animepahe/1/1/sub']) {
+      const w = watch(tv);
+      w.window.__imPlaybackKey = ()=>'fixture';
+      const frame = w.load('https://' + path);
+      const replies = [];
+      const port = () => ({postMessage:v=>replies.push(v),close(){}});
+      let visible = false;
+      w.started(frame,port(),()=>visible);
+      assert.deepEqual(replies,[]);
+      visible = true;
+      w.expireFullscreen(100);
+      w.started(frame,port(),()=>visible);
+      assert.deepEqual(replies,[true],path);
+      w.expireFullscreen(400);
+      assert.deepEqual(replies,[true,'settled'],path);
+    }
+  }
+});
+
+test('a sound request cannot follow a stale, hidden, background or non-player iframe', () => {
+  for (const state of ['replaced','changed','hidden','paused','pip','preview','unknown','unpainted']) {
+    const w = watch(true);
+    w.window.__imPlaybackKey = () => state === 'preview' ? '' : 'movie/1';
+    const frame = w.load(state === 'unknown' ? 'https://other.example/movie/1' : 'https://vidlink.pro/movie/1');
+    let visible = false, closed = false;
+    w.started(frame,{postMessage:()=>assert.fail(state),close(){closed=true;}},()=>visible);
+    if (state === 'replaced') w.load('https://vidsrc.to/embed/movie/1');
+    if (state === 'changed') frame.src += '?other';
+    if (state === 'hidden') w.document.hidden = true;
+    if (state === 'paused') w.setPaused(true);
+    if (state === 'pip') w.setPip(true);
+    visible = state !== 'unpainted';
+    for (let i=0;i<26;i++) w.expireFullscreen(100);
+    assert.equal(closed,true,state);
+  }
+});
+
+test('the settling sound check ends on a server switch, pause or hidden frame', () => {
+  for (const reason of ['switch','paused','hidden','pip','covered']) {
+    const w = watch(false);
+    w.window.__imPlaybackKey = ()=>'movie/1';
+    const frame = w.load('https://vidlink.pro/movie/1');
+    const replies = [];
+    let visible = true;
+    w.started(frame,{postMessage:v=>replies.push(v),close(){}},()=>visible);
+    if (reason === 'switch') w.load('https://vidsrc.to/embed/movie/1');
+    if (reason === 'paused') w.setPaused(true);
+    if (reason === 'hidden') w.document.hidden = true;
+    if (reason === 'pip') w.setPip(true);
+    if (reason === 'covered') visible = false;
+    w.expireFullscreen(400);
+    assert.deepEqual(replies,[true],reason);
   }
 });
 

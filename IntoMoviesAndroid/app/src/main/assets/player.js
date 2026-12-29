@@ -7,7 +7,7 @@
     '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="dialog"], ' +
     '[role="listbox"], [role="option"], .jw-menu, .jw-controls, .notflix-settings-menu, media-control-bar, ' +
     'media-time-range, media-volume-range, .notflix-controlbar, .notflix-custom-time-range, ' +
-    '.vjs-control-bar, .emb-bar, .emb-menu';
+    '.vjs-control-bar, .vf-progress, .vf-button, .vf-menu, .art-controls, .plyr__controls, .emb-bar, .emb-menu';
 
   const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed', 'exit_fs'];
 
@@ -351,6 +351,16 @@
   hideCss.textContent = 'button[aria-label="Lock controls"]{display:none!important}';
   hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
+  const vidFast = host === 'player.vidfast.vc' && window !== window.top;
+  if (vidFast) {
+    // Avoid a second Play screen during autoplay. Keep the loader and
+    // errors visible, and return manual controls if autoplay doesn't start.
+    hideCss.textContent += 'html:not(.im-started):not(.im-vf-manual) [data-vf-player] ' +
+      ':is(.vf-controls,.vf-center-play){display:none!important}';
+    const manual = () => document.documentElement?.classList.add('im-vf-manual');
+    window.addEventListener('pointerdown', manual, {capture:true,once:true});
+    setTimeout(manual, 2000);
+  }
   if (host === 'web.nxsha.app') {
     hideCss.textContent += '.im-restore-cc aside[aria-label="Subtitles"],.im-restore-cc aside[aria-label="Subtitle Appearance"]' +
       '{opacity:0!important;pointer-events:none!important}';
@@ -500,7 +510,12 @@
       '.im-cine-cc aside[aria-label="Subtitles"],.im-cine-cc aside[aria-label="Subtitle Appearance"]' +
       '{opacity:0!important;pointer-events:none!important}' +
       'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
-      'html.im-fs .notflix-center-btn{display:none!important}' +
+      'html.im-fs .notflix-center-btn,html.im-fs .art-video-player .art-bottom,' +
+      'html.im-fs .plyr .plyr__controls,' +
+      'html.im-fs.im-started [data-vf-player] :is(.vf-controls,.vf-center-play),' +
+      'html.im-fs.im-started .art-video-player .art-state,' +
+      'html.im-fs.im-started .plyr .plyr__control--overlaid{display:none!important}' +
+      'html.im-fs [data-vf-player] .vf-controls:not(:has(.vf-center-play)){display:none!important}' +
       (host === 'web.nxsha.app' ? '' : 'video::-webkit-media-text-track-container{transform:none!important}') +
       ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-25vh)!important}' +
       ':root.im-osd-open .jw-captions,:root.im-osd-open [data-media-captions]{bottom:25vh!important}' +
@@ -1064,6 +1079,7 @@
   }
 
   function playVideo(v) {
+    if (TV && vidFast && v.readyState < 2 && !startedStreams.has(v) && pressLandingPlay()) return;
     const jw = jwFor(v);
     if (jw && typeof jw.play === 'function') {
       try { jw.play(true); return; } catch (e) {}
@@ -2173,12 +2189,15 @@
   }
 
   // VidSrc creates the video only after its landing button is activated.
-  // Only press a painted, unobstructed player button in the selected leaf.
+  // VidFast uses autoplay, with a manual TV fallback for the center button.
   let landingPressed = false, lastLandingPress = -Infinity;
   function pressLandingPlay(automatic = false) {
     if ((!TV && !automatic) || window === window.top || !document.querySelector ||
         (automatic && (landingPressed || document.hidden))) return false;
-    const button = document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
+    if (vidFast && !automatic) document.documentElement?.classList.add('im-vf-manual');
+    const button = vidFast && !automatic
+      ? document.querySelector('[data-vf-player] button.vf-center-play[aria-label="Play" i]')
+      : document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
     if (!isPromptVisible(button)) return false;
     // A loading landing page may still accept OK while it creates a new
     // player frame. Allow a deliberate retry if it never appears.
@@ -2524,8 +2543,11 @@
       // before reporting the first edit and replacing the episode snapshot.
       if (!session.asked) requestEpisodeCaptions(v);
     }
-    if (session.pending) return;
-    session.pending = setTimeout(() => {
+    // Off is known during the click, before a provider repaints its menu.
+    // Send it before a quick close can discard the pending timer.
+    const off = edit?.language && (session.vidLanguage === 'off' || session.waveLanguage === 'off');
+    if (session.pending && !off) return;
+    function send() {
       session.pending = null;
       if (captionSessions.get(v) !== session || v.currentSrc !== session.src ||
           v.srcObject !== session.object || v.ended || playbackTarget() !== v) return;
@@ -2543,7 +2565,11 @@
       if (session.sent === key) return;
       session.sent = key;
       window.parent.postMessage({imCaptionUpdate:prefs,imCaptionEdits:edits}, '*');
-    }, 0);
+    }
+    if (off) {
+      clearTimeout(session.pending);
+      send();
+    } else session.pending = setTimeout(send, 0);
   }
 
   function vidAppearance(root) {
@@ -3444,6 +3470,10 @@
     syncPlaying(active, media);
     const fs = fullscreenTarget();
     const v = active && active.tagName === 'VIDEO' ? active : null;
+    if (v && soundPrompt?.video === v && key === 'ok' && !osdState.visible && !childOsdOpen) {
+      soundPrompt.enable();
+      return;
+    }
     if (!active && (fs || outer || inFullscreen) &&
         (key === 'ok' || key === 'media_play' || key === 'media_toggle') && pressLandingPlay()) return;
     if (!v && (fs || outer) && !osdState.visible && !childOsdOpen && key === 'ok') {
@@ -3982,17 +4012,157 @@
       try { window.parent.postMessage({ imPlaying: !!playing }, '*'); } catch (e) {}
     }
   }
+  // Browsers that require an extra gesture can synchronously pause a muted
+  // autoplay when unmuted. Keep playback going and offer one explicit action.
+  let soundPrompt = null;
+  function offerSound(v) {
+    soundPrompt?.remove();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = TV ? 'Press OK for sound' : 'Tap for sound';
+    button.style.cssText = 'position:fixed;inset:6% auto auto 50%;transform:translateX(-50%);margin:0;' +
+      'z-index:2147483647;padding:.55em 1em;min-height:44px;border:1px solid #ffffff55;border-radius:24px;' +
+      'background:#10141cee;color:white;font:600 clamp(15px,2.5vh,28px) system-ui;pointer-events:auto';
+    const src = v.currentSrc, object = v.srcObject;
+    function remove() {
+      if (soundPrompt?.video !== v) return;
+      soundPrompt = null;
+      for (const event of ['ended','emptied','error']) v.removeEventListener(event, remove);
+      v.removeEventListener('volumechange', check);
+      promoteTopLayer(button,false);
+      button.remove();
+      button._imDialog?.remove();
+    }
+    function check() {
+      if (!v.muted || v.currentSrc !== src || v.srcObject !== object) remove();
+    }
+    function enable() {
+      check();
+      if (soundPrompt?.video !== v || document.hidden || playbackTarget() !== v) return;
+      v.muted = false;
+      remove();
+    }
+    button.onclick = e => { e.stopPropagation(); enable(); };
+    soundPrompt = {video:v,enable,remove};
+    for (const event of ['ended','emptied','error']) v.addEventListener(event, remove);
+    v.addEventListener('volumechange', check);
+    mountOverlay(button);
+    promoteTopLayer(button,true);
+  }
+
+  // Some providers use muted autoplay even after the viewer pressed Play.
+  // Ask the watch page via the same visible chain as the first frame.
+  // Never set device volume or keep enforcing sound on pause/resume.
+  let soundRequested = false, soundChosen = false, touchedDuringStart = false;
+  const soundEvents = ['pointerdown','click','input','keydown'];
+  function stopWatchingSound() {
+    for (const name of soundEvents) window.removeEventListener(name, noticeSoundChoice, true);
+  }
+  function noticeSoundChoice(e) {
+    if (!e.isTrusted || soundChosen) return;
+    if (soundRequested) touchedDuringStart = true;
+    // Custom controls can retarget a tap from the real button to its host.
+    const path = e.composedPath?.() || [e.target];
+    if (/^(m|AudioVolumeMute)$/i.test(e.key) || path.some(node => {
+      const button = node?.closest?.('button,[role="button"]');
+      return /^\s*(un)?mute(?: (audio|sound|video))?\s*$/i.test(button?.textContent) ||
+        node?.closest?.('[aria-label*="mute" i],[aria-label*="volume" i],[title*="mute" i],' +
+          '[title*="volume" i],[data-plyr="mute"],[data-plyr="volume"],.jw-icon-volume,' +
+          '.art-volume,.vjs-volume-panel,media-mute-button,media-volume-range');
+    })) {
+      soundChosen = true;
+      stopWatchingSound();
+    }
+  }
+  if (window !== window.top) {
+    for (const name of soundEvents) window.addEventListener(name, noticeSoundChoice, true);
+  }
+  function startupSound(v, childPort) {
+    if (soundRequested || soundChosen || document.hidden || window === window.top) {
+      childPort?.close();
+      return;
+    }
+    soundRequested = true;
+    const child = v.contentWindow, src = child ? v.src : v.currentSrc, object = v.srcObject;
+    let volume = v.volume || 0.5;
+    const {port1, port2} = new MessageChannel();
+    const close = () => {
+      clearTimeout(expiry);
+      stopWatchingSound();
+      port1.close();
+      childPort?.close();
+    };
+    const expiry = setTimeout(close, 3500);
+    const current = () => !soundChosen && !document.hidden && pipMode === 'off' &&
+      (child ? v.contentWindow === child && v.src === src && playingChildren.has(child)
+        : !v.paused && !v.ended && v.currentSrc === src && v.srcObject === object) && playbackTarget() === v;
+    let approved = false;
+    port1.onmessage = e => {
+      const settling = e.data === 'settled' && approved && !touchedDuringStart;
+      const first = e.data === true && !approved;
+      if ((!first && !settling) || !current()) return close();
+      approved = true;
+      // Recheck each wrapper on the return trip. It may have switched
+      // players or received a manual mute while waiting for fullscreen.
+      if (childPort) childPort.postMessage(e.data);
+      else {
+        if (v.volume === 0) v.volume = volume;
+        else volume = v.volume;
+        if (v.muted) {
+          v.muted = false;
+          // Only recover a pause caused by this exact assignment. Never
+          // resume a viewer pause or retry a blocked unmute in a loop.
+          if (v.paused && !v.ended && !v.error) {
+            close();
+            v.muted = true;
+            v.play().then(() => {
+              if (v.muted && current()) offerSound(v);
+            }).catch(() => {});
+            return;
+          }
+        }
+      }
+      if (settling) close();
+    };
+    return port2;
+  }
+
+  // During a fade-in, a wrapper can temporarily have no visible child.
+  // Wait only for the reporting frame, never for a competing player.
+  function childStarted(frame, active, port) {
+    const source = frame.contentWindow, src = frame.src;
+    let left = 25;
+    function relay(target) {
+      if (target === frame) {
+        reportStarted(frame, port && startupSound(frame, port));
+      } else if (!target && left-- > 0 && !document.hidden) {
+        setTimeout(() => {
+          if (frame.isConnected === false || frame.contentWindow !== source ||
+              frame.src !== src || !playingChildren.has(source)) return port?.close();
+          const current = playbackTarget();
+          if (current === frame) syncPlaying(current);
+          relay(current);
+        }, 100);
+      } else port?.close();
+    }
+    relay(active);
+  }
   // 'play' can fire before the provider has fetched any media. Only forward
   // 'playing' along the active frame chain to finish the watch-page timer.
-  function reportStarted(active) {
-    if (window !== window.top) window.parent.postMessage({imStarted:true}, '*');
-    else if (window.__imStartup) window.__imStartup.started(active);
+  function reportStarted(active, port) {
+    if (window !== window.top) {
+      if (TV || vidFast) document.documentElement?.classList.add('im-started');
+      window.parent.postMessage({imStarted:true}, '*', port ? [port] : []);
+    } else if (window.__imStartup) {
+      window.__imStartup.started(active, port, () => playbackTarget() === active);
+    }
   }
   // On phones a new episode can start while the site is still fading its
   // iframe in. Deliver that first 'playing' once the picture becomes visible.
   function confirmStart(v) {
     if (!pendingStarts.delete(v)) return;
-    reportStarted(v);
+    if (soundRequested) touchedDuringStart = true;
+    reportStarted(v, startupSound(v));
     requestEpisodeCaptions(v);
     matchVidSrc(v);
     preferOriginal(v, true);
@@ -4010,6 +4180,7 @@
     if (active === e.target) confirmStart(active);
   }
   function onMediaPauseEvent(e) {
+    if (soundRequested && e.target?.tagName === 'VIDEO') touchedDuringStart = true;
     if (stall && stall.video === e.target) clearStall();
     if (e.target && e.target.tagName === 'VIDEO' && (!TV || !e.target.seeking)) {
       syncPlaying();
@@ -4357,9 +4528,9 @@
         // The watch player may be scrolled offscreen before the first frame.
         // At the top level the timer is tied to the exact server iframe.
         if (window === window.top && window.__imStartup) {
-          window.__imStartup.started(childFrame(e.source, media, false));
-        } else if (active && active.contentWindow === e.source) {
-          reportStarted(active);
+          reportStarted(childFrame(e.source, media, false), e.ports?.[0]);
+        } else if (window !== window.top) {
+          childStarted(childFrame(e.source, media, false), active, e.ports?.[0]);
         }
       }
       // VidSrc can replace the landing document after the last load query.

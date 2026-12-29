@@ -466,6 +466,7 @@ public class MainActivity extends Activity {
                         + tvBootJs;
             }
         }
+        String startupJs = readAsset("startup.js");
         boolean classifiesSwipeTarget = false;
         if (playerJs != null && androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -482,8 +483,6 @@ public class MainActivity extends Activity {
             }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
-            // Only arm the startup timer when nested players can report the first frame.
-            String startupJs = readAsset("startup.js");
             if (startupJs != null) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, startupJs, siteOrigins);
             }
@@ -496,6 +495,10 @@ public class MainActivity extends Activity {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, tvNavJs, siteOrigins);
             }
             docStartScripts = true;
+        } else if (playerJs != null && startupJs != null) {
+            // Old WebViews can still use the direct player URL on the watch page.
+            // They cannot report the first frame from a cross-origin player.
+            playerJs += "\n;window.__imLegacyPlayer=true;\n" + startupJs;
         }
         if (isTv) {
             if (android.os.Build.VERSION.SDK_INT < 30 && web instanceof KeyboardWebView) {

@@ -61,14 +61,17 @@ public class UpdateDownloadTest {
 
     @Test public void installWaitsForBothACompleteDownloadAndForegroundOutsideVideo() {
         UpdateDownload d = new UpdateDownload();
+        assertFalse(d.isReady());
         d.allowCommit(true, () -> fail("The file is incomplete"));
         assertFalse(d.acceptsStatus(7));
         d.ready(8);
         d.allowCommit(false, () -> fail("Do not install during playback"));
+        assertTrue(d.isReady());
         assertFalse(d.acceptsStatus(7));
         assertFalse(d.acceptsStatus(8));
         assertFalse(d.acceptsStatus(-1));
         d.allowCommit(true, () -> { });
+        assertFalse(d.isReady());
         assertTrue(d.awaitCommit());
         assertTrue(d.acceptsStatus(8));
         assertFalse(d.acceptsStatus(7));
@@ -81,6 +84,7 @@ public class UpdateDownloadTest {
         d.ready(4);
         d.allowCommit(false, () -> fail("Still in fullscreen"));
         assertTrue(d.cancel());
+        assertFalse(d.isReady());
         d.allowCommit(true, () -> fail("The old release was replaced"));
         assertFalse(d.awaitCommit());
     }

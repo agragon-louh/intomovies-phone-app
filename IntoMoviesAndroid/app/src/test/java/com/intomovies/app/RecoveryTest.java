@@ -89,8 +89,44 @@ public class RecoveryTest {
         assertTrue(checks.start(100));
         assertFalse(checks.start(101));
         assertFalse(checks.start(300101));
-        checks.finish(false, 300102);
+        assertFalse(checks.finish(false, 300102));
         assertTrue(checks.start(300103));
+    }
+
+    @Test public void catalogueRetriesDuringAnOfflineCheckRequestOneFollowUpOnlyOnFailure() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertTrue(checks.start(100));
+        assertFalse(checks.start(101, true));
+        assertFalse(checks.start(102, true));
+        assertTrue(checks.finish(false, 103));
+        assertTrue(checks.start(104));
+        assertFalse(checks.finish(false, 105));
+
+        assertTrue(checks.start(106));
+        assertFalse(checks.start(107, true));
+        assertFalse(checks.finish(true, 108));
+        assertFalse(checks.start(109, true));
+        assertTrue(checks.start(300108));
+        assertFalse(checks.finish(false, 300109));
+    }
+
+    @Test public void aStagedDownloadWaitsForFreshReleaseDataAndExpiresAfterAnHour() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertFalse(checks.fresh(0));
+        assertTrue(checks.start(0));
+        checks.finish(true, 100);
+        assertTrue(checks.fresh(300099));
+        assertFalse(checks.fresh(300100));
+        assertTrue(checks.start(300100));
+        assertFalse(checks.fresh(300101));
+        checks.finish(false, 300102);
+        assertFalse(checks.fresh(300103));
+        assertTrue(checks.start(300104));
+        checks.finish(true, 300105);
+        assertTrue(checks.fresh(300105));
+        assertTrue(Updater.recentRequest(3600000));
+        assertFalse(Updater.recentRequest(3600001));
+        assertFalse(Updater.recentRequest(-1));
     }
 
     @Test public void aSuccessfulRefreshCanWithdrawOrReplaceACachedOffer() {
@@ -104,6 +140,14 @@ public class RecoveryTest {
         Updater.Update replacement = release(2);
         replacement.apk += ".new";
         assertFalse(old.sameRelease(replacement));
+    }
+
+    @Test public void installerConfirmationMustStillMatchTheCodeAndApkWeDownloaded() {
+        Updater.Update offer = release(2);
+        assertTrue(offer.sameRelease(offer.code, offer.apk));
+        assertFalse(offer.sameRelease(offer.code - 1, offer.apk));
+        assertFalse(offer.sameRelease(offer.code, offer.apk + ".old"));
+        assertFalse(offer.sameRelease(offer.code, null));
     }
 
     private static Updater.Update release(int increment) {

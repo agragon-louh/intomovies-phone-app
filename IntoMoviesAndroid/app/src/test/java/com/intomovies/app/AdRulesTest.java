@@ -40,6 +40,10 @@ public class AdRulesTest {
 
     @Test public void onlyReportDirectPlayerPagesAsFailedServers() {
         assertTrue(AdRules.playerEntry("vidfast.pro", "/embed/movie/42"));
+        assertTrue(AdRules.playerEntry("player.vidfast.vc", "/movie/42"));
+        assertTrue(AdRules.playerEntry("player.vidfast.vc", "/tv/42/1/2"));
+        assertFalse(AdRules.playerEntry("vidfast.vc", "/tv/42/1/2"));
+        assertFalse(AdRules.playerEntry("player.vidfast.vc", "/tv/42/1/2/chunk.ts"));
         assertTrue(AdRules.playerEntry("vidlink.pro", "/tv/42/1/2"));
         assertFalse(AdRules.playerEntry("ads.vidlink.pro", "/tv/42/1/2"));
         assertFalse(AdRules.playerEntry("vidsrc.to", "/embed/movie/42/subtitle.vtt"));
@@ -53,7 +57,7 @@ public class AdRulesTest {
             assertFalse(path, AdRules.blocked("cdn.example", path, BASE, EXTRA));
         }
         for (String host : new String[]{"intomovies.vercel.app","embedwave.cc","cinesrc.st",
-                "vidsrc.to","vidlink.pro","vidfast.pro","vidnest.fun","megaplay.buzz"}) {
+                "vidsrc.to","vidlink.pro","vidfast.pro","player.vidfast.vc","vidnest.fun","megaplay.buzz"}) {
             assertFalse(AdRules.blocked(host, "/14", BASE, Collections.singleton(host)));
             assertTrue(AdRules.blocked(host, "/script/suurl5.php", BASE, EXTRA));
         }

@@ -12,7 +12,7 @@ final class AdRules {
 
     private static final Set<String> REQUIRED = new HashSet<>(Arrays.asList(
             "intomovies.vercel.app", "vidsrc.to", "vidnest.fun", "megaplay.buzz", "embedwave.cc",
-            "vidlink.pro", "vidfast.pro", "cinesrc.st", "image.tmdb.org", "graphql.anilist.co",
+            "vidlink.pro", "vidfast.pro", "player.vidfast.vc", "cinesrc.st", "image.tmdb.org", "graphql.anilist.co",
             "fonts.googleapis.com", "fonts.gstatic.com"));
 
     // Rotating domains reuse loader URLs. Match whole paths to leave media segments,
@@ -36,7 +36,7 @@ final class AdRules {
         if (host == null || path == null || !ENTRY.matcher(path).matches()) return false;
         String h = normalize(host);
         return h.equals("embedwave.cc") || h.equals("vidsrc.to")
-                || h.equals("vidlink.pro") || h.equals("vidfast.pro");
+                || h.equals("vidlink.pro") || h.equals("vidfast.pro") || h.equals("player.vidfast.vc");
     }
 
     private static String normalize(String host) {

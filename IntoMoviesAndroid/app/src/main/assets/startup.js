@@ -5,6 +5,7 @@
 
   const tv = window.__imTv === true;
   const selector = '.watch-page .player iframe';
+  const playerOrigin = /^https:\/\/(?:embedwave\.cc|vidlink\.pro|player\.vidfast\.vc|vidsrc\.to|megaplay\.buzz|vidnest\.fun)\//;
   let attempt = null;
   let panel = null;
   let inPip = false;
@@ -55,12 +56,78 @@
     if (frames.length < 2) return frames[0] || null;
     for (const frame of frames) {
       const rect = frame.getBoundingClientRect();
-      if (rect.width && rect.height &&
-          document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === frame) {
-        return frame;
-      }
+      if (!rect.width || !rect.height) continue;
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      // A loading notice catches taps. Look beneath it when the site keeps
+      // two server frames mounted during a switch.
+      const top = document.elementsFromPoint
+        ? document.elementsFromPoint(x,y).find(el => el !== attempt?.loading)
+        : document.elementFromPoint(x,y);
+      if (top === frame) return frame;
     }
     return null;
+  }
+
+  // The catalogue still links to VidFast's old /embed route. Point only
+  // the selected watch iframe at the player, keeping the title and theme.
+  function configureVidFast(frame) {
+    if (!/^https:\/\/(?:vidfast\.pro\/embed|player\.vidfast\.vc)\/(?:movie\/\d+|tv\/\d+\/\d+\/\d+)\/?(?:[?#]|$)/.test(frame.src)) return;
+    const url = new URL(frame.src);
+    url.hostname = 'player.vidfast.vc';
+    url.pathname = url.pathname.replace(/^\/embed\//, '/');
+    url.searchParams.set('autoPlay', 'true');
+    url.searchParams.set('poster', 'false');
+    url.searchParams.set('title', 'false');
+    // IntoMovies owns the episode transition and its fullscreen handoff.
+    url.searchParams.set('nextButton', 'false');
+    url.searchParams.set('autoNext', 'false');
+    if (url.href !== frame.src) frame.src = url.href;
+  }
+
+  const hasFrame = node => node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
+  const frameChanged = change => change.type === 'attributes' ? change.target.tagName === 'IFRAME' :
+    Array.from(change.addedNodes).some(hasFrame) || Array.from(change.removedNodes).some(hasFrame);
+
+  // The late script runs only on the watch page. Without first-frame
+  // reports a loading cover could block the user's only playback controls.
+  if (window.__imLegacyPlayer) {
+    if (window.__imLegacyWatch) return;
+    const configure = () => {
+      const frame = currentFrame();
+      if (frame) configureVidFast(frame);
+    };
+    window.__imLegacyWatch = new MutationObserver(changes => {
+      if (changes.some(frameChanged)) configure();
+    });
+    window.__imLegacyWatch.observe(document, {childList:true, subtree:true, attributeFilter:['src']});
+    configure();
+    return;
+  }
+
+  // A TV fullscreen transition can briefly leave no painted iframe even
+  // though the first picture has arrived. Keep the original request tied
+  // to that exact frame and attempt while the layout settles.
+  function allowStartupSound(item, port, visible, retries = 25, settling = false) {
+    const frame = item.frame;
+    if (item === attempt && frame.isConnected && frame.src === item.src &&
+        !document.hidden && !appPaused && !inPip && frame === currentFrame() &&
+        playerOrigin.test(frame.src) &&
+        window.__imPlaybackKey?.(frame.src)) {
+      if (visible()) {
+        if (!settling) {
+          port.postMessage(true);
+          // Recheck the same frame once for players that restore a muted
+          // autoplay default just after their first picture.
+          setTimeout(() => allowStartupSound(item, port, visible, 0, true), 400);
+          return;
+        }
+        port.postMessage('settled');
+      } else if (retries) {
+        setTimeout(() => allowStartupSound(item, port, visible, retries - 1), 100);
+        return;
+      }
+    }
+    port.close();
   }
 
   // Anime has another radio group for Sub and Dub in the same bar.
@@ -97,12 +164,21 @@
   }
 
   function showLoading(item, text) {
-    if (document.hidden || inPip || panel) return;
-    const note = item.loading = document.createElement('div');
-    // TV focus treats .im-startup as an interactive dialog.
+    if (document.hidden || appPaused || inPip || panel || !playerOrigin.test(item.src)) return;
+    // Keep the iframe painted for media selection and the provider's own
+    // Play hit test. Cover only this player, never the server switcher.
+    const note = item.loading = document.createElement(tv ? 'div' : 'button');
     note.className = 'im-loading';
-    note.setAttribute('role', 'status');
+    if (tv) note.setAttribute('role','status');
+    else note.type = 'button';
+    const hint = tv ? 'Press OK for controls' : 'Tap to show controls';
+    note.setAttribute('data-hint', hint);
+    note.setAttribute('aria-label', text + ' ' + hint);
     note.textContent = text;
+    note.onclick = e => {
+      e.stopPropagation();
+      if (item.loading === note) clearLoading(item);
+    };
     item.frame.closest('.player').appendChild(note);
   }
 
@@ -118,7 +194,6 @@
       !b.disabled && b.getAttribute('aria-disabled') !== 'true') || nextServer(frame);
     if (!server) return;
     record.triedOther = true;
-    record.autoStart = server.textContent.trim();
     clearLoading(item);
     if (tv && servers.includes(document.activeElement)) server.focus({preventScroll:true});
     // The site's click handler also synchronously saves a global default.
@@ -149,8 +224,10 @@
   // VidSrc sometimes waits at a Play screen. Only activate its landing
   // button, never toggle an existing video or resume one the viewer paused.
   function startLanding(item, remaining) {
-    if (!isCurrent(item) || document.hidden || appPaused || inPip || panel || serverName() !== 'VidSrc') return;
-    item.frame.contentWindow.postMessage({imMedia:'startLanding'}, '*');
+    if (!isCurrent(item)) return;
+    if (!document.hidden && !appPaused && !inPip && !panel && serverName() === 'VidSrc') {
+      item.frame.contentWindow.postMessage({imMedia:'startLanding'}, '*');
+    }
     if (remaining > 1) item.landingTimer = setTimeout(() => startLanding(item, remaining - 1), 1000);
   }
 
@@ -264,7 +341,8 @@
       .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
     const current = options.findIndex(b => b.getAttribute('aria-checked') === 'true');
     if (current < 0 || options.length < 2) return false;
-    if (attempt) clearLoading(attempt);
+    // Keep startup covered behind the picker. Back may return to a server
+    // that is still waiting for its first picture.
     const element = document.createElement('div');
     element.className = 'im-startup im-servers';
     element.setAttribute('role', 'group');
@@ -560,6 +638,7 @@
       if (!phoneFullscreen?.pending) releasePhoneFullscreen();
       return;
     }
+    configureVidFast(frame);
     const item = attempt = {frame, src:frame.src, done:false, due:false};
     if (window.__imServerStatus) window.__imServerStatus(frame.src, false);
     const record = item.episode = episodeState(frame);
@@ -581,14 +660,11 @@
     syncExpanded();
     const wave = /^https:\/\/embedwave\.cc\//.test(frame.src);
     const firstWave = wave && !record.triedOther;
-    if (wave) showLoading(item, 'Waiting for Wave…');
-    else if (record.autoStart && record.autoStart === serverName()) {
-      showLoading(item, 'Trying ' + record.autoStart + '…');
-    }
-    if ((tv || autoNext || record.autoStart === 'VidSrc') && /^https:\/\/vidsrc\.to\//.test(frame.src)) {
+    const server = serverName();
+    showLoading(item, server ? 'Starting ' + server + '…' : 'Starting playback…');
+    if (/^https:\/\/vidsrc\.to\//.test(frame.src)) {
       item.landingTimer = setTimeout(() => startLanding(item, 12), 750);
     }
-    record.autoStart = null;
     if (!wave) record.triedOther = true;
     item.language = originalLanguage(frame);
     item.timer = setTimeout(() => startupDeadline(item), firstWave ? 12000 : 20000);
@@ -601,6 +677,10 @@
 
   function key(name) {
     if (name === 'back' && cancelEpisodeWait()) return true;
+    if (!panel && attempt?.loading && ['ok','media_play','media_toggle'].includes(name)) {
+      clearLoading(attempt);
+      // The same key still reaches the selected player's manual Play action.
+    }
     if (!panel || !panel.element.isConnected) return false;
     if (panel.buttons) {
       const buttons = panel.buttons;
@@ -684,8 +764,10 @@
       if (tv && window.__imServerStatus) window.__imServerStatus(src, false);
       startupDeadline(item);
     },
-    started(frame) {
+    started(frame, port, visible) {
       if (attempt && attempt.frame === frame && frame.src === attempt.src) {
+        if (port && !attempt.started) allowStartupSound(attempt, port, visible);
+        else port?.close();
         // The viewer may restart the episode while a picker or Android's
         // fullscreen reply is pending. The next real end can advance again.
         if (attempt.advanced && !attempt.nextEpisode) {
@@ -696,7 +778,7 @@
         if (tv) attempt.episode.names.add(serverName());
         if (window.__imServerStatus) window.__imServerStatus(frame.src, true);
         finish(true);
-      }
+      } else port?.close();
     },
     // The player has already tried one recovery and checked the visible frame chain.
     // Use the existing text badge if the site has no usable server selector.
@@ -747,7 +829,6 @@
     }
   });
 
-  const hasFrame = node => node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
   new MutationObserver(changes => {
     if (phoneFullscreen && (!phoneFullscreen.page.isConnected || location.search !== phoneFullscreen.search)) {
       releasePhoneFullscreen();
@@ -755,13 +836,7 @@
     if (tv && changes.some(change => change.attributeName === 'data-tv-fullscreen')) syncExpanded();
     // Site navigation can remove the entire watch page without an attribute change.
     else if (expandedShell?.isConnected === false) reportTvExpansion();
-    for (const change of changes) {
-      if (change.type === 'attributes' ? change.target.tagName === 'IFRAME' :
-          Array.from(change.addedNodes).some(hasFrame) || Array.from(change.removedNodes).some(hasFrame)) {
-        sync();
-        break;
-      }
-    }
+    if (changes.some(frameChanged)) sync();
   }).observe(document, {childList:true, subtree:true, attributeFilter:['src','data-tv-fullscreen']});
   document.addEventListener('visibilitychange', refresh);
   if (tv) window.addEventListener('fullscreenchange', () => {
@@ -795,7 +870,15 @@
       'width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;aspect-ratio:auto!important;' +
       'padding:0!important;margin:0!important;border:0!important;border-radius:0!important;' +
       'animation-duration:0s!important;animation-delay:0s!important;transform:none!important;transition:none!important}' +
-      '.im-loading{pointer-events:none;bottom:10%;padding:.45em 1em}' +
+      '.watch-page .player .im-loading{appearance:none;position:absolute;inset:0;z-index:2147483646;display:flex;' +
+      'flex-direction:column;align-items:center;justify-content:center;gap:.75em;' +
+      'width:100%;max-width:none;height:100%;padding:0;border:0;border-radius:0;' +
+      'background:#080b10;color:#f5f7fc;cursor:pointer;touch-action:manipulation}' +
+      '.im-loading:before{content:"";width:1.6em;height:1.6em;border-radius:50%;border:.16em solid #334155;' +
+      'border-top-color:#56b1ff;animation:im-loading-spin .9s linear infinite}' +
+      '.im-loading:after{content:attr(data-hint);font-size:.9em;color:#b8c4d6}' +
+      '@keyframes im-loading-spin{to{transform:rotate(360deg)}}' +
+      '@media(prefers-reduced-motion:reduce){.im-loading:before{animation:none}}' +
       '.im-startup button{appearance:none;font:inherit;font-weight:600;min-height:max(44px,2.6em);' +
       'padding:.45em .8em;margin:.6em .2em 0;border:0;border-radius:10px;background:#343840;color:white}' +
       '.im-startup:not(.im-servers) button:last-child,.im-startup.im-servers button:focus{background:white;color:#121418}' +

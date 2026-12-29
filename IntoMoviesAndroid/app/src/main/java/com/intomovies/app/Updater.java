@@ -89,7 +89,11 @@ final class Updater {
         }
 
         boolean sameRelease(Update other) {
-            return other != null && code == other.code && apk.equals(other.apk);
+            return other != null && sameRelease(other.code, other.apk);
+        }
+
+        boolean sameRelease(int targetCode, String targetApk) {
+            return code == targetCode && apk.equals(targetApk);
         }
     }
 
@@ -107,6 +111,8 @@ final class Updater {
     private boolean videoMode;
     private Update available;
     private UpdateDownload currentDownload;
+    private long downloadStartedAt, installingAt;
+    private final Runnable installTimeout = this::recoverStalledInstall;
     private final CheckSchedule checks = new CheckSchedule();
     private AlertDialog permissionDialog;
     private boolean savingPermission;
@@ -151,9 +157,9 @@ final class Updater {
     void onResume() {
         resumed = true;
         active = new WeakReference<>(this);
-        resumeUpdateUi();
         // The first resume is the launch check. Creating the activity only restores cached data.
-        retryCheck();
+        checkForUpdate(false);
+        resumeUpdateUi();
     }
 
     void onPause() {
@@ -169,19 +175,47 @@ final class Updater {
 
     private void resumeUpdateUi() {
         if (!resumed || videoMode || gone()) return;
+        recoverStalledInstall();
         launchPendingConfirm();
         continueAfterPermission();
         allowInstallWhenReady();
     }
 
+    static boolean recentRequest(long age) {
+        return age >= 0 && age <= PENDING_MAX_AGE_MS;
+    }
+
+    // A session can finish in the background. Apply any due feed check before
+    // releasing the worker, so a withdrawn or replaced APK can still be abandoned.
     private void allowInstallWhenReady() {
-        if (state == DOWNLOADING && currentDownload != null) {
-            currentDownload.allowCommit(resumed && !videoMode && !gone(), () -> setState(INSTALLING));
+        if (state != DOWNLOADING || currentDownload == null || !currentDownload.isReady()
+                || !resumed || videoMode || gone()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!recentRequest(now - downloadStartedAt)) {
+            if (cancelDownload()) restoreOffer();
+        } else if (!checks.fresh(now)) {
+            checkForUpdate(false);
+        } else {
+            currentDownload.allowCommit(true, () -> setState(INSTALLING));
         }
+    }
+
+    // Some installers close without delivering a terminal callback. Retire
+    // only that attempt. A late broadcast must not reset a later download.
+    private void recoverStalledInstall() {
+        if (state != INSTALLING || recentRequest(SystemClock.elapsedRealtime() - installingAt)) return;
+        resetInstall();
+    }
+
+    private void resetInstall() {
+        forgetInstall(prefs);
+        currentDownload = null;
+        restoreOffer();
     }
 
     void onDestroy() {
         resumed = false;
+        ui.removeCallbacks(installTimeout);
         cancelDownload();
         if (permissionDialog != null && permissionDialog.isShowing()) {
             permissionDialog.dismiss();
@@ -213,7 +247,13 @@ final class Updater {
 
     private static void forgetInstall(SharedPreferences prefs) {
         clearConfirmation(prefs);
-        prefs.edit().remove("installSession").remove("prompted").apply();
+        prefs.edit().remove("installSession").remove("prompted")
+                .remove("installCode").remove("installApk").remove("installAt").apply();
+    }
+
+    private static boolean recentInstall(SharedPreferences prefs) {
+        return prefs.contains("installAt")
+                && recentRequest(System.currentTimeMillis() - prefs.getLong("installAt", 0));
     }
 
     static boolean acceptsInstallResult(int expected, int incoming, boolean prompt, boolean prompted) {
@@ -222,7 +262,7 @@ final class Updater {
 
     static boolean canRestoreConfirmation(long age, int installed, int original, String app,
                                           String installer, String target) {
-        return age >= 0 && age <= PENDING_MAX_AGE_MS && installed == original
+        return recentRequest(age) && installed == original
                 && app.equals(installer) && app.equals(target);
     }
 
@@ -232,7 +272,7 @@ final class Updater {
         if (available == null || !prefs.contains("confirmAt")) return null;
         long age = System.currentTimeMillis() - prefs.getLong("confirmAt", 0);
         int original = prefs.getInt("confirmVersion", -1);
-        if (age < 0 || age > PENDING_MAX_AGE_MS || original != BuildConfig.VERSION_CODE) return null;
+        if (!recentRequest(age) || original != BuildConfig.VERSION_CODE) return null;
         // Some vendors provide a one-use intent without a recoverable session ID.
         if (id < 0) return pendingConfirm;
         try {
@@ -250,22 +290,38 @@ final class Updater {
     }
 
     private void launchPendingConfirm() {
+        if (!resumed || videoMode || gone() || !prefs.contains("confirmAt")) return;
+        if (!recentInstall(prefs)) {
+            resetInstall();
+            return;
+        }
+        if (!checks.fresh(SystemClock.elapsedRealtime())) {
+            checkForUpdate(false);
+            return;
+        }
         Intent confirm = restoredConfirmation();
         clearConfirmation(prefs);
         launchConfirmation(confirm);
     }
 
     private void launchConfirmation(Intent confirm) {
-        if (confirm == null || gone()) return;
+        if (gone()) return;
+        // A callback can arrive after the feed has already changed.
+        if (confirm == null || available == null || !available.sameRelease(
+                prefs.getInt("installCode", -1), prefs.getString("installApk", null))) {
+            resetInstall();
+            return;
+        }
         if (!isSystemActivity(act, confirm)) {
-            restoreOffer();
+            resetInstall();
             toast(act.getString(R.string.update_installer_unavailable));
             return;
         }
         try {
+            if (state != INSTALLING) setState(INSTALLING);
             act.startActivity(confirm);
         } catch (Exception e) {
-            restoreOffer();
+            resetInstall();
             toast(act.getString(R.string.update_installer_unavailable));
         }
     }
@@ -276,37 +332,70 @@ final class Updater {
     static final class CheckSchedule {
         private static final long COOLDOWN_MS = 5L * 60 * 1000;
         private long nextCheck;
-        private boolean checking;
+        private boolean checking, retryPending;
 
-        synchronized boolean start(long now) {
-            if (checking || now < nextCheck) return false;
+        boolean fresh(long now) { return now < nextCheck; }
+
+        boolean start(long now) { return start(now, false); }
+
+        boolean start(long now, boolean retry) {
+            if (checking) {
+                retryPending |= retry;
+                return false;
+            }
+            if (fresh(now)) return false;
             checking = true;
             return true;
         }
 
-        synchronized void finish(boolean success, long now) {
+        boolean finish(boolean success, long now) {
             if (success) nextCheck = now + COOLDOWN_MS;
             checking = false;
+            boolean followUp = retryPending && !success;
+            retryPending = false;
+            return followUp;
         }
     }
 
-    // The catalogue's Retry action also recovers from an offline launch.
-    void retryCheck() {
+    // Coalesce catalogue retries while the launch request is still in flight.
+    void retryCheck() { checkForUpdate(true); }
+
+    private void checkForUpdate(boolean retry) {
+        checkForUpdate(retry, false);
+    }
+
+    private void checkForUpdate(boolean retry, boolean followUp) {
         if (!resumed || gone()) return;
-        if (!checks.start(SystemClock.elapsedRealtime())) return;
+        if (!checks.start(SystemClock.elapsedRealtime(), retry)) return;
         bg.execute(() -> {
-            boolean success = false;
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
-                SharedPreferences.Editor e = prefs.edit();
-                if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
-                e.apply();
-                success = true;
-                // A successful check can withdraw a previously cached release.
-                ui.post(() -> { if (!gone()) offer(u); });
-            } catch (Exception ignored) { }   // offline, repo not set up yet, bad file: try later
-            finally { checks.finish(success, SystemClock.elapsedRealtime()); }
+                ui.post(() -> finishCheck(u, null, followUp));
+            } catch (Exception e) {
+                ui.post(() -> finishCheck(null, e, followUp));
+            }
         });
+    }
+
+    // Publish freshness and the corresponding offer together on the UI thread.
+    private void finishCheck(Update u, Exception error, boolean followUp) {
+        if (gone()) return;
+        boolean retry = checks.finish(u != null, SystemClock.elapsedRealtime());
+        boolean staged = resumed && !videoMode && state == DOWNLOADING && currentDownload != null
+                && currentDownload.isReady();
+        if (u != null) {
+            SharedPreferences.Editor e = prefs.edit();
+            if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
+            e.apply();
+            offer(u);
+            launchPendingConfirm();
+            allowInstallWhenReady();
+        } else if (!followUp && (retry || staged)) {
+            checkForUpdate(false, true);
+        } else if (staged && cancelDownload()) {
+            restoreOffer();
+            toast(act.getString(R.string.update_download_failed, Net.plainReason(error)));
+        }
     }
 
     private void offer(Update u) {
@@ -392,6 +481,11 @@ final class Updater {
 
     private void setState(int s) {
         int prev = state;
+        if (prev == INSTALLING) ui.removeCallbacks(installTimeout);
+        if (s == INSTALLING) {
+            installingAt = SystemClock.elapsedRealtime();
+            ui.postDelayed(installTimeout, PENDING_MAX_AGE_MS + 1);
+        }
         state = s;
         switch (s) {
             case AVAILABLE:
@@ -492,6 +586,11 @@ final class Updater {
     private void onUpdateTapped() {
         Update u = available;
         if (state != AVAILABLE || u == null || savingPermission) return;
+        if (prefs.contains("confirmAt") && recentInstall(prefs)) {
+            if (checks.fresh(SystemClock.elapsedRealtime())) launchPendingConfirm();
+            else checkForUpdate(true);
+            return;
+        }
         if (act.getPackageManager().canRequestPackageInstalls()) {
             download(u);
             return;
@@ -544,7 +643,7 @@ final class Updater {
         long at = prefs.getLong("pendingAt", 0);
         prefs.edit().remove("pending").remove("pendingAt").apply();
         long age = System.currentTimeMillis() - at;
-        if (age < 0 || age > PENDING_MAX_AGE_MS) return;
+        if (!recentRequest(age)) return;
         try {
             Update u = Update.from(new JSONObject(json));
             if (!u.sameRelease(available)) return;
@@ -559,6 +658,7 @@ final class Updater {
         if (state == DOWNLOADING || state == INSTALLING) return;
         UpdateDownload download = new UpdateDownload();
         currentDownload = download;
+        downloadStartedAt = SystemClock.elapsedRealtime();
         forgetInstall(prefs);
         setState(DOWNLOADING);
         Context app = act.getApplicationContext();
@@ -630,7 +730,9 @@ final class Updater {
                 if (!posted || !download.awaitCommit()) throw new IOException("cancelled");
                 // Android may deliver the result to a recreated activity. Record which
                 // session owns it before handing the package to the installer.
-                if (!prefs.edit().putInt("installSession", sessionId).remove("prompted").commit()) {
+                if (!prefs.edit().putInt("installSession", sessionId).remove("prompted")
+                        .putLong("installAt", System.currentTimeMillis())
+                        .putInt("installCode", u.code).putString("installApk", u.apk).commit()) {
                     throw new IOException("Cannot save update session");
                 }
                 session.commit(pi.getIntentSender());
@@ -673,6 +775,11 @@ final class Updater {
         boolean prompt = status == PackageInstaller.STATUS_PENDING_USER_ACTION;
         if (!acceptsInstallResult(prefs.getInt("installSession", -1), sessionId,
                 prompt, prefs.getBoolean("prompted", false))) return;
+        if (!recentInstall(prefs)) {
+            forgetInstall(prefs);
+            failed(ctx, null);
+            return;
+        }
         if (prompt) prefs.edit().putBoolean("prompted", true).apply();
         else forgetInstall(prefs);
         if (status == PackageInstaller.STATUS_SUCCESS) return;   // the app is being replaced
@@ -680,7 +787,9 @@ final class Updater {
             Intent rawConfirm = Build.VERSION.SDK_INT >= 33
                     ? i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
                     : legacyIntentExtra(i);
-            if (rawConfirm != null && isSystemActivity(ctx, rawConfirm)) {
+            // Some installers omit the nested ID. If present it must match the callback.
+            if (rawConfirm != null && rawConfirm.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                    == sessionId && isSystemActivity(ctx, rawConfirm)) {
                 Intent confirm = new Intent(rawConfirm);
                 confirm.setFlags(confirm.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -689,7 +798,8 @@ final class Updater {
                 // InstallReceiver runs on the main thread. Save before returning from onReceive.
                 clearConfirmation(prefs);
                 Updater u = active.get();
-                if (u != null && !u.gone() && u.resumed && !u.videoMode) {
+                if (u != null && !u.gone() && u.resumed && !u.videoMode
+                        && u.checks.fresh(SystemClock.elapsedRealtime())) {
                     u.launchConfirmation(confirm);
                 } else {
                     pendingConfirm = confirm;
@@ -702,10 +812,14 @@ final class Updater {
                                 .putString("confirmInstaller", installer.flattenToString());
                     }
                     saved.apply();
-                    if (u != null && !u.gone()) u.restoreOffer();
+                    if (u != null && !u.gone()) {
+                        u.restoreOffer();
+                        u.launchPendingConfirm();
+                    }
                 }
                 return;
             }
+            forgetInstall(prefs);
             failed(ctx, ctx.getString(R.string.update_installer_unavailable));
             return;
         }
