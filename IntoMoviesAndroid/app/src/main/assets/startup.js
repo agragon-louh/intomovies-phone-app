@@ -5,7 +5,7 @@
 
   const tv = window.__imTv === true;
   const selector = '.watch-page .player iframe';
-  const playerOrigin = /^https:\/\/(?:embedwave\.cc|vidlink\.pro|player\.vidfast\.vc|vidsrc\.to|megaplay\.buzz|vidnest\.fun)\//;
+  const playerOrigin = /^https:\/\/(?:cinesrc\.st|embedwave\.cc|vidlink\.pro|player\.vidfast\.vc|vidsrc\.to|megaplay\.buzz|vidnest\.(?:fun|org))\//;
   let attempt = null;
   let panel = null;
   let inPip = false;
@@ -68,13 +68,24 @@
     return null;
   }
 
-  // The catalogue still links to VidFast's old /embed route. Point only
-  // the selected watch iframe at the player, keeping the title and theme.
-  function configureVidFast(frame) {
-    if (!/^https:\/\/(?:vidfast\.pro\/embed|player\.vidfast\.vc)\/(?:movie\/\d+|tv\/\d+\/\d+\/\d+)\/?(?:[?#]|$)/.test(frame.src)) return;
+  function configurePlayer(frame, captions) {
+    // The catalogue grants fullscreen to the iframe's source origin.
+    // Starting at the redirect destination preserves that grant on both
+    // routes, without changing the chosen provider, episode or audio.
+    if (/^https:\/\/vidnest\.fun\/(?:animepahe|anime)\/\d+\/\d+\/(?:sub|dub)\/?(?:[?#]|$)/.test(frame.src)) {
+      frame.src = frame.src.replace('https://vidnest.fun/', 'https://vidnest.org/');
+      return;
+    }
+    // Both catalogue routes redirect through VidFast's landing page.
+    if (!/^https:\/\/(?:vidfast\.pro(?:\/embed)?|player\.vidfast\.vc)\/(?:movie\/\d+|tv\/\d+\/\d+\/\d+)\/?(?:[?#]|$)/.test(frame.src)) return;
     const url = new URL(frame.src);
     url.hostname = 'player.vidfast.vc';
     url.pathname = url.pathname.replace(/^\/embed\//, '/');
+    // Use VidFast's startup option once. Its controls own later changes.
+    if (!url.searchParams.has('sub')) {
+      const language = window.__imVidFastSub?.(url.href,captions?.language) ?? 'en';
+      if (language) url.searchParams.set('sub',language);
+    }
     url.searchParams.set('autoPlay', 'true');
     url.searchParams.set('poster', 'false');
     url.searchParams.set('title', 'false');
@@ -94,7 +105,7 @@
     if (window.__imLegacyWatch) return;
     const configure = () => {
       const frame = currentFrame();
-      if (frame) configureVidFast(frame);
+      if (frame) configurePlayer(frame);
     };
     window.__imLegacyWatch = new MutationObserver(changes => {
       if (changes.some(frameChanged)) configure();
@@ -150,11 +161,9 @@
     const servers = serverButtons(frame);
     const index = servers.findIndex(button => button.getAttribute('aria-checked') === 'true');
     if (index < 0) return null;
-    for (let offset = 1; offset < servers.length; offset++) {
-      const button = servers[(index + offset) % servers.length];
-      if (!button.disabled && button.getAttribute('aria-disabled') !== 'true') return button;
-    }
-    return null;
+    const available = b => !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+    const others = servers.slice(index + 1).concat(servers.slice(0,index)).filter(available);
+    return others[0] || null;
   }
 
   function clearLoading(item) {
@@ -224,11 +233,13 @@
   // VidSrc sometimes waits at a Play screen. Only activate its landing
   // button, never toggle an existing video or resume one the viewer paused.
   function startLanding(item, remaining) {
-    if (!isCurrent(item)) return;
+    if (!isCurrent(item) || item.due) return;
     if (!document.hidden && !appPaused && !inPip && !panel && serverName() === 'VidSrc') {
       item.frame.contentWindow.postMessage({imMedia:'startLanding'}, '*');
+      remaining--;
     }
-    if (remaining > 1) item.landingTimer = setTimeout(() => startLanding(item, remaining - 1), 1000);
+    // Suspended attempts still end at the normal startup deadline.
+    if (remaining > 0) item.landingTimer = setTimeout(() => startLanding(item, remaining), 1000);
   }
 
   function hide() {
@@ -263,8 +274,11 @@
   function show(item) {
     if (!isCurrent(item) || document.hidden || inPip || panel || !item.due) return;
     const frame = item.frame;
-    const server = nextServer(frame);
-    if (!server || !frame.getClientRects().length) return;
+    // Retry startup on the selected player. Reloading after playback has
+    // begun would lose the current position during a buffering stall.
+    const retry = !item.started && playerOrigin.test(item.src);
+    const server = retry ? null : nextServer(frame);
+    if ((!retry && !server) || !frame.getClientRects().length) return;
 
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
     // When the provider itself is fullscreen, keep the buttons above its iframe.
@@ -276,20 +290,33 @@
     const label = document.createElement('div');
     label.setAttribute('role', 'status');
     const name = serverName() || 'This server';
-    label.textContent = item.failed ? name + ' is unavailable. Try another server.' :
-      item.at ? name + ' · Buffering at ' + item.at + '. Try another server.' :
-      name + ' · Taking too long? Try another server.';
+    label.textContent = item.failed ? name + ' is unavailable.' :
+      item.at ? name + ' · Buffering at ' + item.at + '.' :
+      name + ' · Taking too long?';
+    if (!retry) label.textContent += ' Try another server.';
     const wait = document.createElement('button');
     const change = document.createElement('button');
     wait.type = change.type = 'button';
     wait.textContent = item.failed ? 'Dismiss' : 'Keep waiting';
-    change.textContent = 'Try ' + server.textContent.trim();
+    change.textContent = retry ? 'Retry ' + name : 'Try ' + server.textContent.trim();
     element.append(label, wait, change);
     wait.onclick = () => {
       if (panel && panel.element === element) finish();
     };
     change.onclick = () => {
       if (!panel || panel.element !== element || !isCurrent(item)) return;
+      if (retry) {
+        if (appPaused || document.hidden || inPip) return;
+        // A rapid same-URL assignment can leave the failed document in place.
+        // Reattach the site's own iframe in the same spot for a fresh context.
+        // Detaching a fullscreen iframe would also exit fullscreen.
+        finish();
+        attempt = null;
+        if (useDialog) frame.src = item.src;
+        else frame.parentNode.insertBefore(frame, frame.nextSibling);
+        sync();
+        return;
+      }
       if (nextServer(frame) !== server) {
         hide();
         show(item);
@@ -299,7 +326,7 @@
       finish();
       // A programmatic click does not move focus. Don't leave OK on the failed server.
       if (tv && !fullscreen) server.focus({preventScroll:true});
-      server.click();
+      selectServer(frame, item.src, server, tv && useDialog);
       if (tv && !fullscreen && server.scrollIntoView) {
         requestAnimationFrame(() => {
           if (document.activeElement === server) server.scrollIntoView({block:'center',behavior:'instant'});
@@ -330,20 +357,46 @@
     }
   }
 
+  // Replacing a provider's fullscreen iframe would also exit fullscreen.
+  // Return to the shell underneath, or expand the stable player first.
+  async function selectServer(frame, src, server, providerFullscreen) {
+    if (providerFullscreen && currentFrame() === frame && frame.src === src) {
+      const player = frame.closest('.player');
+      const shell = frame.closest('.player-shell');
+      try {
+        if (player.matches(':fullscreen') || shell?.matches(':fullscreen')) {
+          await document.exitFullscreen();
+        } else if (!shell?.hasAttribute('data-tv-fullscreen')) {
+          const toggle = shell?.querySelector('.tv-fullscreen-toggle');
+          if (toggle) toggle.click();
+          else await player.requestFullscreen();
+        }
+      } catch (e) {
+        // A WebView can decline fullscreen without a gesture. The selected
+        // server should still open in its normal inline player.
+      }
+    }
+    if (currentFrame() === frame && frame.src === src && server.isConnected && !server.disabled &&
+        server.getAttribute('aria-disabled') !== 'true') server.click();
+  }
+
   // The site's radio buttons remain the source of truth. Opening the picker
   // never changes providers or interrupts playback until the viewer confirms.
   function chooseServer() {
     const frame = currentFrame();
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement ||
       (expanded && frame?.closest('[data-tv-fullscreen]'));
-    if (!tv || !frame || panel || !fullscreen || fullscreen === frame || !fullscreen.contains(frame)) return false;
+    if (!tv || !frame || panel || !fullscreen || !(fullscreen === frame || fullscreen.contains(frame))) return false;
     const options = serverButtons(frame)
       .filter(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
     const current = options.findIndex(b => b.getAttribute('aria-checked') === 'true');
     if (current < 0 || options.length < 2) return false;
     // Keep startup covered behind the picker. Back may return to a server
     // that is still waiting for its first picture.
-    const element = document.createElement('div');
+    // Only a modal dialog can sit above a provider's fullscreen iframe.
+    const useDialog = fullscreen === frame;
+    const element = document.createElement(useDialog ? 'dialog' : 'div');
+    if (useDialog && typeof element.showModal !== 'function') return false;
     element.className = 'im-startup im-servers';
     element.setAttribute('role', 'group');
     element.setAttribute('aria-label', 'Choose server');
@@ -366,13 +419,17 @@
         if (!panel || panel.element !== element) return;
         if (i === current) { refresh(); return; }
         hide();
-        if (currentFrame() === frame && frame.src === src && server.isConnected) server.click();
+        selectServer(frame, src, server, useDialog);
       };
       element.append(button);
       return button;
     });
     panel = {element, previous:document.activeElement, buttons};
-    frame.closest('.player').appendChild(element);
+    if (useDialog) {
+      element.addEventListener('cancel', refresh);
+      document.body.appendChild(element);
+      element.showModal();
+    } else frame.closest('.player').appendChild(element);
     buttons[current].focus({preventScroll:true});
     return true;
   }
@@ -629,23 +686,65 @@
     }, 300);
   }
 
+  // Only the catalogue knows the selected episode. A nested player can
+  // request a language, never supply a title ID or a download address.
+  function vidCaptionKey(frame) {
+    if (!frame || attempt?.frame !== frame || frame.src !== attempt.src ||
+        frame !== currentFrame() || !frame.isConnected) return;
+    const path = /^https:\/\/vidsrc\.to\/(?:embed\/)?(tv\/\d+\/\d+\/\d+|movie\/\d+)\/?(?:[?#]|$)/.exec(frame.src);
+    const title = /[?&]watch=(tv|movie)-(\d+)(?:&|$)/.exec(location.search);
+    if (path && title && path[1] === attempt.episode.id &&
+        path[1].split('/').slice(0,2).join('/') === title[1] + '/' + title[2]) return path[1];
+  }
+
+  async function lookupVidCaptions(frame, request) {
+    const key = vidCaptionKey(frame), item = attempt;
+    const lang = request?.language, duration = request?.duration;
+    if (!key || !item.started || appPaused || document.hidden || inPip ||
+        item.episode.captions?.language === 'off' || typeof window.__imSubtitleLookup !== 'function' ||
+        typeof lang !== 'string' || !/^(?:fil|[a-z]{2}(?:-[A-Z]{2})?)$/.test(lang) ||
+        !Number.isFinite(duration) || duration < 120 || duration > 43200) return null;
+    const last = item.lookup;
+    if (last?.lang === lang && Math.abs(last.duration - duration) < 3 &&
+        !last.controller.signal.aborted) return last.promise;
+    last?.controller.abort();
+    const controller = new AbortController();
+    const lookup = item.lookup = {lang,duration,controller};
+    const timeout = setTimeout(() => controller.abort(),14000);
+    lookup.promise = (async () => {
+      try {
+        const file = await window.__imSubtitleLookup(key,lang,duration,controller.signal);
+        if (file && !controller.signal.aborted && item === attempt && key === vidCaptionKey(frame) &&
+            item.episode.captions?.language !== 'off') return file;
+      } catch (e) {
+        // A subtitle outage must not affect the video or the provider's CC menu.
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (item.lookup === lookup) item.lookup = null;
+      return null;
+    })();
+    return lookup.promise;
+  }
+
   function sync() {
     const frame = currentFrame();
     if (attempt && frame === attempt.frame && frame.src === attempt.src) return;
+    attempt?.lookup?.controller.abort();
     finish();
     attempt = null;
     if (!frame || !frame.src || frame.src === 'about:blank') {
       if (!phoneFullscreen?.pending) releasePhoneFullscreen();
       return;
     }
-    configureVidFast(frame);
-    const item = attempt = {frame, src:frame.src, done:false, due:false};
-    if (window.__imServerStatus) window.__imServerStatus(frame.src, false);
-    const record = item.episode = episodeState(frame);
+    const record = episodeState(frame);
     const autoNext = advancing && advancing.page === frame.closest('.watch-page') &&
       record.id.startsWith(advancing.episode.id.split('/').slice(0,2).join('/') + '/') &&
       record.id.endsWith('/' + advancing.nextEpisode);
     if (autoNext) record.captions = advancing.nextCaptions;
+    configurePlayer(frame,record.captions);
+    const item = attempt = {frame, src:frame.src, episode:record, done:false, due:false};
+    if (window.__imServerStatus) window.__imServerStatus(frame.src, false);
     if (phoneFullscreen) {
       if (autoNext && phoneFullscreen.pending === advancing) {
         clearTimeout(phoneFullscreen.timer);
@@ -703,9 +802,12 @@
 
   window.__imStartup = {
     key,
+    vidCaptionKey,
+    lookupVidCaptions,
     cancelEpisodeWait,
     ended:advanceEpisode,
     exitPhoneFullscreen() {
+      cancelEpisodeWait();
       clearPhoneFullscreen();
       restoreInlinePlayer();
     },
@@ -724,10 +826,29 @@
     // record belongs to this watch page and this movie or episode only.
     updateCaptions(frame, prefs) {
       if (attempt?.frame === frame && attempt.src === frame.src && frame === currentFrame()) {
+        if (prefs.language && prefs.language !== attempt.episode.captions?.language) {
+          attempt.lookup?.controller.abort();
+        }
         attempt.episode.captions = prefs;
+        if (prefs.language === 'off') delete attempt.episode.sessionTrack;
         return true;
       }
       return false;
+    },
+    // The record belongs to this watch page and episode. It is never
+    // serialized to history or carried forward by next-episode playback.
+    storeSessionTrack(frame, origin, key, track) {
+      if (attempt?.frame !== frame || attempt.src !== frame.src || frame !== currentFrame() ||
+          !/^https:\/\/(cinesrc\.st|vidlink\.pro|player\.vidfast\.vc)$/.test(origin) ||
+          new URL(frame.src).origin !== origin || key !== attempt.episode.id ||
+          !/^tv\/\d+\/\d+\/\d+$/.test(key) ||
+          /[?&]watch=tv-(\d+)(?:&|$)/.exec(location.search)?.[1] !== key.split('/')[1]) return;
+      attempt.episode.sessionTrack = track;
+    },
+    sessionTrack(frame) {
+      if (attempt?.frame === frame && attempt.src === frame.src && frame === currentFrame() &&
+          /^https:\/\/vidsrc\.to\/(?:embed\/)?tv\/\d+\/\d+\/\d+\/?(?:[?#]|$)/.test(frame.src) &&
+          attempt.episode.captions?.language !== 'off') return attempt.episode.sessionTrack;
     },
     episodeCaptions(frame, defaults) {
       if (attempt?.frame === frame && attempt.src === frame.src && frame === currentFrame()) {
@@ -757,11 +878,18 @@
     },
     failed(src) {
       const item = attempt;
-      if (!item || item.src !== src || item.due || !isCurrent(item)) return;
+      if (!item || item.due || !isCurrent(item)) return;
+      // VidNest redirects to .org. VidSrc loads its movie or episode inside
+      // KeepFast. Match only the corresponding player, including the full path.
+      if (item.src !== src &&
+          item.src.replace(/^https:\/\/vidnest\.fun\//, 'https://vidnest.org/') !== src &&
+          item.src.replace(/^https:\/\/vidsrc\.to\/embed\//, 'https://keepfast.st/embed/') !== src) return;
       clearTimeout(item.timer);
+      clearTimeout(item.landingTimer);
       item.failed = true;
-      if (tv) item.episode.names.delete(serverName());
-      if (tv && window.__imServerStatus) window.__imServerStatus(src, false);
+      const name = serverName();
+      item.episode.names.delete(name);
+      if (tv && window.__imServerStatus) window.__imServerStatus(item.src, false);
       startupDeadline(item);
     },
     started(frame, port, visible) {
@@ -775,7 +903,8 @@
           attempt.advanced = false;
         }
         attempt.started = true;
-        if (tv) attempt.episode.names.add(serverName());
+        const name = serverName();
+        attempt.episode.names.add(name);
         if (window.__imServerStatus) window.__imServerStatus(frame.src, true);
         finish(true);
       } else port?.close();
@@ -784,7 +913,8 @@
     // Use the existing text badge if the site has no usable server selector.
     buffering(frame, at, port) {
       const item = attempt;
-      if (!item || item.frame !== frame || frame.src !== item.src || item.port) return false;
+      // Keep OK on the viewer's chosen server if a stall report arrives mid-selection.
+      if (!item || item.frame !== frame || frame.src !== item.src || item.port || panel?.buttons) return false;
       finish();
       item.done = false;
       item.failed = false;

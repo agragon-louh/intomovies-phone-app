@@ -27,6 +27,12 @@ final class MediaKeys {
 
     static final String TV_POINTER = "pointer";
 
+    /** The expanded catalogue still owns arrows, OK and Back after autoplay. */
+    static String expandedPlayerKey(int keyCode) {
+        String key = tvPlayerKeyFor(keyCode);
+        return commandFor(keyCode) != null || TV_WAKE.equals(key) ? key : null;
+    }
+
     /** Without scripts inside the iframe, use the pointer and leave media keys to Android. */
     static String tvPlayerKeyFor(int keyCode, boolean docStartScripts) {
         String key = tvPlayerKeyFor(keyCode);

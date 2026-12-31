@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const {
-  shouldFixCinesrcLift,
+  hasCinePosition,
   isInteractiveTarget,
   shouldRelayOuter,
   isPlayerMedia,
@@ -18,8 +18,28 @@ const {
   reconcileTrackFocus,
   originalTrack,
   matchingRelease,
+  repairCineCaptions,
   containsDeep
 } = require('../../main/assets/player.js');
+
+test('CineSrc repairs recognizable cue files without retiming text or losing line breaks', () => {
+  const text = '\ufeff1\r\n0:01:02,4 --> 0:01:04,50\r\nA first line\r\nA second line\r\n\r\n2\r\n01:06.205 --> 01:08.215\r\nNext';
+  assert.equal(repairCineCaptions(text),
+    'WEBVTT\n\n00:01:02.400 --> 00:01:04.500\nA first line\nA second line\n\n00:01:06.205 --> 00:01:08.215\nNext\n');
+  assert.equal(repairCineCaptions('00:12.001-->00:13.002\nText'),
+    'WEBVTT\n\n00:00:12.001 --> 00:00:13.002\nText\n');
+});
+
+test('CineSrc leaves supported files, error pages and broken or incomplete cues untouched', () => {
+  for (const input of ['WEBVTT\n\n00:10.000 --> 00:11.000\nOkay',
+    '1\n00:00:01,000 --> 00:00:02,000\nOkay', '', 'not a caption file',
+    '{"message":"unavailable"}', '<html>\n\n00:10.000 --> 00:11.000\nNo',
+    '00:62.000 --> 01:05.000\nNo', '00:10.000 --> 00:01.000\nNo',
+    '00:00.001 --> 00:03.000\n', '00:10.000 --> 00:11.000\nOne\n\ninvalid block',
+    '00:10.000 --> 00:11.000\nOne\n00:12.000 --> 00:14.000\nTwo']) {
+    assert.equal(repairCineCaptions(input),null,input);
+  }
+});
 
 test('VidSrc breaks release ties with runtime and cut, preserving a good or uncertain default', () => {
   const hdtv = {name:'Show.S02E01.HDTV.srt',score:48};
@@ -58,6 +78,9 @@ test('VidSrc skips mismatched titles, double episodes, discs and partial caption
       'My.Show.S02E03-04.WEBRip','My.Show.S02E03-S02E04.WEBRip','My.Show.S02E03.Foreign.Only.WEBRip',
       'My_Show_S02E03E04_WEBRip.srt','My_Show_S02E03-04_WEBRip.srt',
       'My.Show.S02E03.WEBRip.Signs.Only','My.Show.S02E03.WEBRip.Commentary',
+      'My.Show.S02E03.WEBRip.Songs.Only','My.Show.S02E03.WEBRip.Partial',
+      'My.Show.S02E03.WEBRip.Sign.Only','My.Show.S02E03.WEBRip.Foreign.Parts',
+      'My.Show.S02E03.WEBRip.Song.and.Sign','My.Show.S02E03.WEBRip.Trailer','My.Show.S02E03.WEBRip.SignsAndSongs',
       'My.Show.S02E03.WEBRip.CD2','My.Show.S02E03.WEBRip.Songs.and.Signs']) {
     assert.equal(match(name),0,name);
   }
@@ -65,17 +88,13 @@ test('VidSrc skips mismatched titles, double episodes, discs and partial caption
   assert.equal(match('My.Show.S02E03.x264.WEBRip.srt'),1);
 });
 
-test('shouldFixCinesrcLift always applies on Android TV even when customized', () => {
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, false), true);
-  assert.strictEqual(shouldFixCinesrcLift('sub.cinesrc.st', true, 960, 540, false), true);
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', true, 960, 540, true), true);
+test('CineSrc desktop and touch defaults do not count as custom position changes', () => {
+  for (const lift of [100,-25,null,undefined,NaN]) assert.equal(hasCinePosition(lift,null),false);
 });
 
-test('shouldFixCinesrcLift skips phone landscape/customized tablets and applies on uncustomized tablets', () => {
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 800, 360, false), false);
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 1024, 768, false), true);
-  assert.strictEqual(shouldFixCinesrcLift('cinesrc.st', false, 1024, 768, true), false);
-  assert.strictEqual(shouldFixCinesrcLift('embedwave.cc', true, 960, 540, false), false);
+test('CineSrc preserves intentional positions even at the original default value', () => {
+  for (const lift of [0,55,-40]) assert.equal(hasCinePosition(lift,null),true);
+  for (const lift of [100,-25]) assert.equal(hasCinePosition(lift,String(lift)),true);
 });
 
 test('isInteractiveTarget detects controls and ignores plain video/overlay', () => {

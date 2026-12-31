@@ -168,17 +168,23 @@
     const btn = doc.querySelector('.nav-pills [aria-current="page"], .nav-pills button.active, .nav-links button.active');
     const txt = btn ? btn.textContent || '' : '';
     if (/my list/i.test(txt)) return 'list';
+    if (/history/i.test(txt)) return 'history';
     if (/anime/i.test(txt)) return 'anime';
     if (/tv/i.test(txt)) return 'tv';
     if (/movie/i.test(txt)) return 'movie';
     return 'multi';
   }
 
+  // Discover shelves and History add a prefix to the same catalogue ID.
+  function posterKey(el) {
+    return (el.getAttribute('data-focus-key') || '')
+      .replace(/^(?:top10|continue|hist|love|pop|ani)-(?=(?:movie|tv|anime)-\d+$)/, '');
+  }
+
   function posterItem(el) {
-    const key = el.getAttribute('data-focus-key') || '';
-    const focusKey = key.replace(/^(?:top10|continue)-(?=(?:movie|tv|anime)-\d+$)/, '');
+    const focusKey = posterKey(el);
     let title = (el._imTitle || el.getAttribute('aria-label') || '').replace(/^View\s+/i, '').trim();
-    if (key.startsWith('top10-')) title = title.replace(/^#\d+\s+/, '');
+    if (el.getAttribute('data-focus-key')?.startsWith('top10-')) title = title.replace(/^#\d+\s+/, '');
     const card = el.closest('article');
     const meta = card && card.querySelector && card.querySelector('.card-meta');
     const text = meta ? meta.textContent : (card && card.innerText) || '';
@@ -191,7 +197,7 @@
   function findPoster(posters, choice) {
     if (choice.focusKey) {
       for (const el of posters) {
-        if (el.getAttribute('data-focus-key') === choice.focusKey) return el;
+        if (posterKey(el) === choice.focusKey) return el;
       }
     }
     const name = titleKey(choice.title);
@@ -217,14 +223,17 @@
   }
 
   function posterTitles(tab) {
-    if (tab === 'list') {
-      // The site filters My List locally. Include saved cards it already filtered out.
+    if (tab === 'list' || tab === 'history') {
+      // Both tabs filter locally. Include titles already filtered out of the grid.
       try {
-        const saved = localStorage.getItem('intomovies-list');
-        if (saved) return savedTitles(JSON.parse(saved));
+        const saved = JSON.parse(localStorage.getItem('intomovies-' + tab));
+        if (Array.isArray(saved)) {
+          return savedTitles(tab === 'history' ? saved.map(entry => entry?.media) : saved);
+        }
       } catch (e) {}
     }
-    const els = document.querySelectorAll('.poster-button[aria-label]');
+    const els = document.querySelectorAll(tab === 'history'
+      ? '.movie-grid .continue-card .poster-button[aria-label]' : '.poster-button[aria-label]');
     const titles = [];
     for (let i = 0; i < Math.min(els.length, 120); i++) {
       titles.push(posterItem(els[i]));
@@ -285,7 +294,7 @@
     return async function search(query, alternatives, tab, signal, render) {
       const cancelled = () => signal && signal.aborted;
       if (cancelled()) return;
-      if (tab === 'list') {
+      if (tab === 'list' || tab === 'history') {
         const saved = rankSuggestions(query, alternatives, [], getPosters(tab));
         render(saved.filter(it => it.meta !== 'Also heard'));
         return;
@@ -378,7 +387,7 @@
     cancelPoster();
     const tab = activeTab(document);
     const gridSelector = '.movie-grid .poster-button';
-    const identity = el => el.getAttribute('data-focus-key') || titleKey(el.getAttribute('aria-label'));
+    const identity = el => posterKey(el) || titleKey(el.getAttribute('aria-label'));
     const previous = new Set(Array.from(document.querySelectorAll(gridSelector), identity));
     const identified = choice.focusKey || (choice.meta && choice.meta !== 'Also heard');
     const query = titleKey(choice.title);
@@ -402,7 +411,7 @@
         if (poster && poster.getClientRects().length) {
           poster.focus({preventScroll:true});
           try { poster.scrollIntoView({block:'center', behavior:'instant'}); } catch (e) {}
-          if (choice.focusKey && poster.getAttribute('data-focus-key') === choice.focusKey && poster.click) {
+          if (choice.focusKey && posterKey(poster) === choice.focusKey && poster.click) {
             poster.click();
             return;
           }

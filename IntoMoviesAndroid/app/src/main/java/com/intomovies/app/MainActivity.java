@@ -15,6 +15,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -65,7 +67,7 @@ public class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebResourceRequest req) {
             java.lang.ref.WeakReference<MainActivity> r = ref;
             MainActivity act = r != null ? r.get() : null;
-            return act != null && act.isBlockedUrl(req.getUrl()) ? blockedResponse() : null;
+            return act == null ? null : act.filterPlayerRequest(req);
         }
     }
 
@@ -85,7 +87,7 @@ public class MainActivity extends Activity {
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private final FallbackAutoplay fallbackAutoplay = new FallbackAutoplay(ui::postDelayed);
     private static final int REQ_VOICE = 701;
-    private boolean docStartScripts;
+    private volatile boolean docStartScripts;
     private boolean shownLegacyPlayerTip;
     private boolean hasVoice;
     private String playerJs;
@@ -93,8 +95,8 @@ public class MainActivity extends Activity {
     private String tvNavJs;
     /** TV only: turns the site's own TV mode on and hides its switch (tvboot.js). */
     private String tvBootJs;
-    private final NavMode nav = new NavMode();
-    private final NavMode videoNav = new NavMode();
+    private final NavMode.Remote remote = new NavMode.Remote();
+    private final NavMode nav = remote.page;
     private boolean isTv;
     private Updater updater;
     private TvCursor tvCursor;
@@ -105,6 +107,13 @@ public class MainActivity extends Activity {
     private boolean backPending;
     private int playerBackRequest;
     private long lastExitBackMs;
+    // Both a new offer and a delayed navigation callback can move focus to Update.
+    private static final String PAGE_BUSY =
+            "(function(){var a=document.activeElement;"
+            + "var ed=a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'"
+            + "||a.tagName==='SELECT'||a.isContentEditable);"
+            + "return !!(ed||document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-episode-wait,"
+            + ".im-startup,.im-confirm-clear,.im-search-bar,[role=\"dialog\"],[aria-modal=\"true\"]'));})()";
     private boolean imeWasVisible;
     private boolean webPaused;
     private String pendingVoice;
@@ -240,8 +249,7 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if (req.isForMainFrame() && !isAllowedTop(u)) return blockedResponse();
-                if (isBlockedUrl(u)) return blockedResponse();
-                return null;
+                return filterPlayerRequest(req);
             }
 
             @Override
@@ -260,7 +268,7 @@ public class MainActivity extends Activity {
                 if (offline != null) offline.onLoadStarted();
                 loadFailed = false;
                 nav.pageStarted();
-                if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
+                if (isTv && remote.current().mode() == NavMode.Mode.POINTER) pushNavActive(view);
                 if (!docStartScripts) view.evaluateJavascript(GUARD_JS, null);
             }
 
@@ -279,7 +287,7 @@ public class MainActivity extends Activity {
                     if (tvBootJs != null) view.evaluateJavascript("window.__imBootLate=true;\n" + tvBootJs, null);
                     if (tvNavJs != null) view.evaluateJavascript(tvNavJs, null);
                 }
-                if (isTv && nav.mode() == NavMode.Mode.POINTER) pushNavActive(view);
+                if (isTv && remote.current().mode() == NavMode.Mode.POINTER) pushNavActive(view);
             }
 
             /** The page's renderer crashed or was killed for memory (common on TVs): start over
@@ -292,10 +300,12 @@ public class MainActivity extends Activity {
                 // A dead renderer cannot service saveState, media commands or
                 // pending UI work while Android recreates this activity.
                 web = null;
-                if (episodeFullscreen) {
-                    episodeFullscreen = false;
+                // Recreation retains the orientation request. The dead renderer
+                // cannot send the normal custom-view exit callback to clear it.
+                if (restoreOrientationOnRendererExit(isTv, fullscreenView != null, episodeFullscreen)) {
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 }
+                episodeFullscreen = false;
                 webPaused = true;
                 playerBackRequest++;
                 nav.invalidateFocus();
@@ -321,25 +331,30 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req,
                                         android.webkit.WebResourceError err) {
-                if (!req.isForMainFrame()) return;   // a broken image or ad doesn't count
                 // A load cancelled by a newer one (a quick second tap, a refresh) isn't a failure.
                 CharSequence why = err.getDescription();
                 if (why != null && why.toString().contains("ERR_ABORTED")) return;
-                showLoadFailure(req);
+                if (req.isForMainFrame()) showLoadFailure(req);
+                else reportPlayerFailure(view, req);
             }
 
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse res) {
                 if (OfflineOverlay.retryHttpError(req.isForMainFrame(), req.getMethod(), res.getStatusCode())) {
                     showLoadFailure(req);
-                } else if (view == web && docStartScripts && !req.isForMainFrame()
-                        && res.getStatusCode() >= 400 && "GET".equals(req.getMethod())
-                        && AdRules.playerEntry(req.getUrl().getHost(), req.getUrl().getPath())) {
-                    // Only report the site's direct player URL. The page also checks
-                    // that this specific attempt is still waiting for its first frame.
-                    view.evaluateJavascript("window.__imStartup&&window.__imStartup.failed("
-                            + org.json.JSONObject.quote(req.getUrl().toString()) + ")", null);
+                } else if (!req.isForMainFrame() && res.getStatusCode() >= 400) {
+                    reportPlayerFailure(view, req);
                 }
+            }
+
+            // Ignore failed scripts, ads and images. The page checks that this exact
+            // player URL is still selected and waiting for its first frame.
+            private void reportPlayerFailure(WebView view, WebResourceRequest req) {
+                if (view != web || !docStartScripts || !"GET".equals(req.getMethod())) return;
+                Uri url = req.getUrl();
+                if (!AdRules.playerEntry(url.getHost(), url.getPath())) return;
+                view.evaluateJavascript("window.__imStartup&&window.__imStartup.failed("
+                        + org.json.JSONObject.quote(url.toString()) + ")", null);
             }
 
             private void showLoadFailure(WebResourceRequest req) {
@@ -355,6 +370,36 @@ public class MainActivity extends Activity {
                 return false; // never open popups / new windows
             }
 
+            // Script dialogs do not go through onCreateWindow. A player frame
+            // must not interrupt playback or hold the viewer on a departing page.
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                if (isCatalogue(url)) return false;
+                result.confirm();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                if (isCatalogue(url)) return false;
+                result.cancel();
+                return true;
+            }
+
+            @Override
+            public boolean onJsPrompt(WebView view, String url, String message, String value, JsPromptResult result) {
+                if (isCatalogue(url)) return false;
+                result.cancel();
+                return true;
+            }
+
+            @Override
+            public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
+                if (isCatalogue(url)) return false;
+                result.confirm();
+                return true;
+            }
+
             @Override
             public void onShowCustomView(View v, CustomViewCallback cb) {
                 if (web == null) return;
@@ -364,7 +409,7 @@ public class MainActivity extends Activity {
                 // A new native custom view takes over the existing session.
                 boolean continuing = episodeFullscreen;
                 endEpisodeFullscreen();
-                videoNav.reset();
+                updateTvRemote();
                 fullscreenCallback = cb;
                 if (!isTv) v.addOnLayoutChangeListener(pipLayoutListener);
                 v.setZ(dp);
@@ -373,11 +418,9 @@ public class MainActivity extends Activity {
                 web.setVisibility(View.GONE);
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 updater.setVideoMode(true);
-                nav.cancelHold();
-                ui.removeCallbacks(holdTick);
                 web.evaluateJavascript("window.__imFs&&window.__imFs(true)", null);
                 if (isTv) {
-                    tvCursor.hide();
+                    if (remote.current().mode() != NavMode.Mode.POINTER) tvCursor.hide();
                     pushNavActive(web, false);
                     // The player box is a fallback of tvnav.js; the site has its own fullscreen button.
                     if (!nav.siteTv() && !webPaused) startPlayerIfAsked();
@@ -411,8 +454,7 @@ public class MainActivity extends Activity {
                 fullscreenView.removeOnLayoutChangeListener(pipLayoutListener);
                 root.removeView(fullscreenView);
                 fullscreenView = null;
-                videoNav.reset();
-                ui.removeCallbacks(holdTick);
+                updateTvRemote();
                 web.setVisibility(View.VISIBLE);
                 if (episodeFullscreen) {
                     updatePipParams();
@@ -483,6 +525,10 @@ public class MainActivity extends Activity {
             }
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                     web, playerJs, java.util.Collections.singleton("*"));
+            String subtitleJs = readAsset("subtitles.js");
+            if (subtitleJs != null) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, subtitleJs, siteOrigins);
+            }
             if (startupJs != null) {
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, startupJs, siteOrigins);
             }
@@ -542,20 +588,13 @@ public class MainActivity extends Activity {
             if (shown) {
                 long request = nav.focusGeneration();
                 if (imeWasVisible || !nav.canFocusBanner(request)) return;
-                web.evaluateJavascript(
-                        "(function(){var a=document.activeElement;"
-                                + "var ed=a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'"
-                                + "||a.tagName==='SELECT'||a.isContentEditable);"
-                                + "var dlg=!!document.querySelector('[data-tv-dialog],[data-tv-fullscreen],.im-episode-wait,"
-                                + ".im-search-bar,[role=\"dialog\"],[aria-modal=\"true\"]');"
-                                + "return (ed||dlg)?'1':'0';})()",
-                        busy -> {
-                            if (isFinishing() || isDestroyed() || !isTv || imeWasVisible
-                                    || fullscreenView != null
-                                    || (offline != null && offline.isVisible())
-                                    || !nav.canFocusBanner(request)) return;
-                            if (!"\"1\"".equals(busy)) updater.focusBanner();
-                        });
+                web.evaluateJavascript(PAGE_BUSY, busy -> {
+                    if (isFinishing() || isDestroyed() || !isTv || imeWasVisible
+                            || fullscreenView != null
+                            || (offline != null && offline.isVisible())
+                            || !nav.canFocusBanner(request)) return;
+                    if ("false".equals(busy)) updater.focusBanner();
+                });
             } else {
                 web.requestFocus();
             }
@@ -598,6 +637,10 @@ public class MainActivity extends Activity {
         return previous != 0 && now - previous < 30_000 ? HOME_URL : page;
     }
 
+    static boolean restoreOrientationOnRendererExit(boolean tv, boolean customView, boolean episode) {
+        return !tv && (customView || episode);
+    }
+
     private static WebResourceResponse blockedResponse() {
         return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked",
                 null, new ByteArrayInputStream(new byte[0]));
@@ -620,7 +663,11 @@ public class MainActivity extends Activity {
                         // Only extend a fullscreen session the viewer already entered.
                         boolean allow = fullscreenView != null && !webPaused && !loadFailed
                                 && !isInPictureInPictureMode();
-                        if (allow) episodeFullscreen = true;
+                        if (allow) {
+                            episodeFullscreen = true;
+                            inlinePipReady = false;
+                            updatePipParams();
+                        }
                         replyProxy.postMessage(allow ? "ready" : "inline");
                     }
                 });
@@ -629,6 +676,11 @@ public class MainActivity extends Activity {
     private void setTvExpanded(boolean expanded) {
         if (tvExpanded == expanded) return;
         tvExpanded = expanded;
+        if (fullscreenView == null) {
+            updateTvRemote();
+            tvCursor.setVideoMode(remote.inVideo());
+            applyMode();
+        }
         updater.setVideoMode(tvExpanded || fullscreenView != null || isInPictureInPictureMode());
     }
 
@@ -644,7 +696,7 @@ public class MainActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web.evaluateJavascript("window.__imFs&&window.__imFs(false)", null);
         updater.setVideoMode(tvExpanded || isInPictureInPictureMode());
-        tvCursor.setVideoMode(false);
+        tvCursor.setVideoMode(remote.inVideo());
         if (isTv) applyMode();
         else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         setSystemBarsHidden(false);
@@ -755,8 +807,7 @@ public class MainActivity extends Activity {
         if (!hasFocus) {
             if (touchUi != null) touchUi.cancelUnlockKey();
             ui.removeCallbacks(holdTick);
-            nav.cancelHold();
-            videoNav.cancelHold();
+            remote.current().cancelHold();
         }
     }
 
@@ -772,8 +823,23 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    private WebResourceResponse filterPlayerRequest(WebResourceRequest request) {
+        Uri url = request.getUrl();
+        if (isBlockedUrl(url)) return blockedResponse();
+        if (!docStartScripts && !request.isForMainFrame() && "/embed/src".equals(url.getPath())) {
+            return LegacyVidSrc.intercept(request);
+        }
+        return null;
+    }
+
     private boolean isBlockedUrl(Uri u) {
-        return AdRules.blocked(u.getHost(), u.getPath(), blocked, remoteBlocked);
+        String host = u.getHost(), path = u.getPath();
+        if ("/embed/src".equals(path) && AdRules.adLayer(host, path, u.getQueryParameter("l"))) return true;
+        return AdRules.blocked(host, path, blocked, remoteBlocked);
+    }
+
+    private static boolean isCatalogue(String url) {
+        return url != null && isAllowedTop(Uri.parse(url));
     }
 
     private static boolean isAllowedTop(Uri u) {
@@ -793,13 +859,15 @@ public class MainActivity extends Activity {
             askPlayerBack(++playerBackRequest, 0);
             return;
         }
-        // With the site's TV mode on, ask the page whether a dialog or its fullscreen is open.
-        if (!isLocked() && !isPlayerFullscreen() && nav.siteTv()) {
+        // Inline recovery and Clear history are also available outside TV mode.
+        if (!isLocked() && !isPlayerFullscreen()) {
             backPending = true;
+            int request = ++playerBackRequest;
             web.evaluateJavascript(BackKeys.SITE_OVERLAY_PROBE, v -> {
+                if (request != playerBackRequest) return;
                 backPending = false;
-                if (isFinishing() || isDestroyed() || web == null) return;
-                if ("\"tabs\"".equals(v)) { lastExitBackMs = 0; return; }
+                if (isFinishing() || isDestroyed() || web == null || isPlayerFullscreen()) return;
+                if ("\"handled\"".equals(v)) { lastExitBackMs = 0; return; }
                 runBack("true".equals(v));
             });
         } else {
@@ -906,9 +974,11 @@ public class MainActivity extends Activity {
                 && (fullscreenView == null || docStartScripts)) {
             return handleOkKey(e);
         }
-        if (isTv && fullscreenView != null && !locked) {
-            if (videoNav.mode() == NavMode.Mode.POINTER && tvCursor.onKey(e)) return true;
-            String tvKey = MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
+        if (isTv && !locked && (fullscreenView != null ||
+                (tvExpanded && docStartScripts && !isInPictureInPictureMode()))) {
+            if (remote.current().mode() == NavMode.Mode.POINTER && tvCursor.onKey(e)) return true;
+            String tvKey = fullscreenView == null ? MediaKeys.expandedPlayerKey(e.getKeyCode())
+                    : MediaKeys.tvPlayerKeyFor(e.getKeyCode(), docStartScripts);
             if (MediaKeys.TV_POINTER.equals(tvKey)) return tvCursor.onKey(e);
             if (tvKey != null) {
                 if (e.getAction() == android.view.KeyEvent.ACTION_DOWN
@@ -921,7 +991,7 @@ public class MainActivity extends Activity {
             }
         }
         if (!isTv && docStartScripts && isPlayerFullscreen() && !locked && handleMediaKey(e)) return true;
-        if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
+        if (isTv && !remote.inVideo() && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
                 && offline != null && offline.isVisible() && !updater.bannerHasFocus()) {
             int k = e.getKeyCode();
             if (k == android.view.KeyEvent.KEYCODE_DPAD_UP
@@ -936,9 +1006,9 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        if (isTv && fullscreenView == null && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
+        if (isTv && !remote.inVideo() && !locked && nav.mode() == NavMode.Mode.HIGHLIGHT
                 && handleBannerKey(e)) return true;
-        boolean pointerKeys = !isTv || (fullscreenView == null && nav.mode() == NavMode.Mode.POINTER);
+        boolean pointerKeys = !isTv || (!remote.inVideo() && nav.mode() == NavMode.Mode.POINTER);
         if (pointerKeys && !locked && !isInPictureInPictureMode() && tvCursor != null && tvCursor.onKey(e)) return true;
         return super.dispatchKeyEvent(e);
     }
@@ -1032,21 +1102,25 @@ public class MainActivity extends Activity {
         return MediaKeys.TV_OK.equals(MediaKeys.tvPlayerKeyFor(k));
     }
 
-    private NavMode currentNav() { return fullscreenView == null ? nav : videoNav; }
+    private void updateTvRemote() {
+        if (!isTv) return;
+        ui.removeCallbacks(holdTick);
+        remote.onViewChanged(fullscreenView != null, tvExpanded);
+    }
 
     private final Runnable holdTick = () -> {
-        NavMode mode = currentNav();
+        NavMode mode = remote.current();
         if (!mode.tick(android.os.SystemClock.uptimeMillis())) return;
         boolean pointer = mode.mode() == NavMode.Mode.POINTER;
         if (fullscreenView == null) applyMode();
         else if (pointer) tvCursor.show();
         else tvCursor.hide();
         toastMode(pointer ? "Pointer on. Arrows move, OK taps. Hold OK to switch back."
-                : fullscreenView == null ? "Pointer off. Use arrows to select." : "Pointer off. OK shows controls.");
+                : !remote.inVideo() ? "Pointer off. Use arrows to select." : "Pointer off. OK shows controls.");
     };
 
     private boolean handleOkKey(android.view.KeyEvent e) {
-        NavMode mode = currentNav();
+        NavMode mode = remote.current();
         if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) {
                 okCode = e.getKeyCode();
@@ -1084,10 +1158,10 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** Make the screen match the chosen mode (not used in a fullscreen video). */
+    /** Apply the current pointer choice when the WebView owns the visible surface. */
     private void applyMode() {
         if (!isTv || tvCursor == null || fullscreenView != null) return;
-        if (nav.mode() == NavMode.Mode.POINTER) {
+        if (remote.current().mode() == NavMode.Mode.POINTER) {
             tvCursor.show();
         } else {
             tvCursor.hide();
@@ -1100,7 +1174,7 @@ public class MainActivity extends Activity {
     }
 
     private void pushNavActive(WebView v) {
-        pushNavActive(v, nav.mode() == NavMode.Mode.HIGHLIGHT);
+        pushNavActive(v, remote.current().mode() == NavMode.Mode.HIGHLIGHT);
     }
 
     private void pushNavActive(WebView v, boolean active) {
@@ -1137,7 +1211,7 @@ public class MainActivity extends Activity {
 
     /** Check the same frame in the page before each delayed action, including an in-place server change. */
     private static String fallbackPlayerScript(int request, String action) {
-        return "(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;"
+        return "(function(){var f=window.__imNav&&window.__imNav.fullscreenFrame();"
                 + "var r=f&&f.__imFallbackAutoplay;"
                 + "if(!r||r.id!==" + request + "||f.getAttribute('src')!==r.src)return false;"
                 + action + "})()";
@@ -1175,7 +1249,7 @@ public class MainActivity extends Activity {
                     : "(Date.now()-(window.__imNavEdge||0))<600";
             ui.postDelayed(() -> {
                 if (!nav.canFocusBanner(request) || isFinishing() || isDestroyed()) return;
-                web.evaluateJavascript(probe, v -> {
+                web.evaluateJavascript(probe + "&&!" + PAGE_BUSY, v -> {
                     if ("true".equals(v) && nav.canFocusBanner(request) && !isFinishing() && !isDestroyed()
                             && fullscreenView == null && updater.bannerVisible()
                             && (offline == null || !offline.isVisible())) updater.focusBanner();
@@ -1203,12 +1277,12 @@ public class MainActivity extends Activity {
         if (web == null) return;
         ui.postDelayed(pollNav, nav.siteTv() ? 5000 : POLL_MS);
         boolean errorUp = offline != null && offline.isVisible();
-        if (fullscreenView != null || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
+        if (remote.inVideo() || errorUp || isInPictureInPictureMode() || !nav.wantsPolls()
                 || web.getProgress() < 100) return;
         // -2: the site's TV mode is on (it drives the highlight); -1: no script; else item count.
         web.evaluateJavascript("(document.documentElement.classList.contains('tv-mode')?"
                 + NavMode.SITE_TV + ":(window.__imNav?window.__imNav.count():-1))", v -> {
-            if (fullscreenView != null || webPaused || isInPictureInPictureMode()
+            if (remote.inVideo() || webPaused || isInPictureInPictureMode()
                     || (offline != null && offline.isVisible())) return;
             int count;
             try { count = Integer.parseInt(v.trim()); } catch (Exception ex) { count = -1; }
@@ -1241,7 +1315,12 @@ public class MainActivity extends Activity {
     }
 
     private boolean canEnterPip() {
-        return isPlayerFullscreen() || (inlinePipReady && !loadFailed);
+        return pipEligible(fullscreenView != null, episodeFullscreen, inlinePipReady, loadFailed);
+    }
+
+    static boolean pipEligible(boolean customView, boolean episode, boolean pagePlaying, boolean failed) {
+        // Landscape can be held while the next season loads with no video on screen.
+        return !failed && ((customView && !episode) || pagePlaying);
     }
 
     private boolean hasPip() {
@@ -1308,8 +1387,7 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(holdTick);
         ui.removeCallbacks(pollNav);
         ui.removeCallbacks(retryVoice);
-        nav.cancelHold();
-        videoNav.cancelHold();
+        remote.current().cancelHold();
         if (tvCursor != null) tvCursor.cancelActive();
         if (touchUi != null) touchUi.onPause();
         if (!isInPictureInPictureMode() && web != null && !webPaused) {

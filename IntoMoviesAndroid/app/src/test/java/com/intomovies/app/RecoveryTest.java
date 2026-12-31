@@ -5,6 +5,24 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class RecoveryTest {
+    @Test public void pipNeedsPlayingMediaDuringTheFullscreenEpisodeHandoff() {
+        assertTrue(MainActivity.pipEligible(true, false, false, false));
+        assertFalse(MainActivity.pipEligible(true, true, false, false));
+        assertFalse(MainActivity.pipEligible(false, true, false, false));
+        assertTrue(MainActivity.pipEligible(false, true, true, false));
+        assertTrue(MainActivity.pipEligible(false, false, true, false));
+        assertFalse(MainActivity.pipEligible(false, false, true, true));
+        assertFalse(MainActivity.pipEligible(false, false, false, false));
+    }
+
+    @Test public void rendererExitReleasesLandscapeInBothPhoneFullscreenModes() {
+        assertTrue(MainActivity.restoreOrientationOnRendererExit(false, true, false));
+        assertTrue(MainActivity.restoreOrientationOnRendererExit(false, false, true));
+        assertTrue(MainActivity.restoreOrientationOnRendererExit(false, true, true));
+        assertFalse(MainActivity.restoreOrientationOnRendererExit(false, false, false));
+        assertFalse(MainActivity.restoreOrientationOnRendererExit(true, true, false));
+    }
+
     @Test public void rendererRecoveryReturnsToThePageUnlessItFailsAgainQuickly() {
         String watch = "https://intomovies.vercel.app/?watch=tv-7";
         assertEquals(watch, MainActivity.recoveryPage(watch, 0, 1000));
@@ -110,6 +128,24 @@ public class RecoveryTest {
         assertFalse(checks.finish(false, 300109));
     }
 
+    @Test public void explicitRetryDuringAFollowUpSurvivesTheAutomaticRetryLimit() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertTrue(checks.start(0));
+        assertFalse(checks.start(1, true));
+        assertTrue(checks.finish(false, 2, false, false));
+        assertTrue(checks.start(3));
+        assertFalse(checks.start(4, true));
+        assertFalse(checks.start(5, true));
+        assertTrue(checks.finish(false, 6, false, true));
+        assertTrue(checks.start(7));
+        assertFalse(checks.finish(false, 8, false, true));
+
+        assertTrue(checks.start(9));
+        assertTrue(checks.finish(false, 10, true, false));
+        assertTrue(checks.start(11));
+        assertFalse(checks.finish(false, 12, true, true));
+    }
+
     @Test public void aStagedDownloadWaitsForFreshReleaseDataAndExpiresAfterAnHour() {
         Updater.CheckSchedule checks = new Updater.CheckSchedule();
         assertFalse(checks.fresh(0));
@@ -127,6 +163,29 @@ public class RecoveryTest {
         assertTrue(Updater.recentRequest(3600000));
         assertFalse(Updater.recentRequest(3600001));
         assertFalse(Updater.recentRequest(-1));
+    }
+
+    @Test public void aPendingInstallerPromptShowsFeedCheckProgressAndCanRetryOfflineFailure() {
+        Updater.CheckSchedule checks = new Updater.CheckSchedule();
+        assertEquals(0, checks.confirmationMessage(true));
+        assertTrue(checks.start(0));
+        checks.finish(true, 1);
+        assertFalse(checks.start(300000));
+        assertEquals(0, checks.confirmationMessage(true));
+        assertTrue(checks.start(360000));
+        assertEquals(R.string.update_checking, checks.confirmationMessage(true));
+        assertEquals(0, checks.confirmationMessage(false));
+        assertFalse(checks.start(360001, true));
+        assertTrue(checks.finish(false, 360002));
+        assertTrue(checks.start(360003));
+        assertEquals(R.string.update_checking, checks.confirmationMessage(true));
+        assertFalse(checks.finish(false, 360004));
+        assertEquals(R.string.update_check_failed, checks.confirmationMessage(true));
+        assertEquals(0, checks.confirmationMessage(false));
+        assertTrue(checks.start(360005, true));
+        assertEquals(R.string.update_checking, checks.confirmationMessage(true));
+        checks.finish(true, 360006);
+        assertEquals(0, checks.confirmationMessage(true));
     }
 
     @Test public void aSuccessfulRefreshCanWithdrawOrReplaceACachedOffer() {

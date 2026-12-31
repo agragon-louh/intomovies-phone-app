@@ -7,6 +7,39 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class NavModeTest {
+    @Test public void expandedTvPlaybackKeepsItsOwnPointerAcrossCustomViewChanges() {
+        NavMode.Remote remote = new NavMode.Remote();
+        remote.onViewChanged(false, true);
+        assertTrue(remote.inVideo());
+        remote.current().okDown(0, null);
+        assertTrue(remote.current().tick(1000));
+        remote.current().okUp(null);
+        remote.onViewChanged(true, true);
+        assertEquals(NavMode.Mode.POINTER, remote.current().mode());
+        remote.current().okDown(1500, null);
+        remote.onViewChanged(false, true);
+        assertEquals(NavMode.OkUp.NONE, remote.current().okUp(null));
+        assertTrue(remote.inVideo());
+        assertEquals(NavMode.Mode.POINTER, remote.current().mode());
+        remote.onViewChanged(false, false);
+        assertFalse(remote.inVideo());
+        assertEquals(NavMode.Mode.HIGHLIGHT, remote.current().mode());
+        remote.onViewChanged(true, false);
+        assertEquals(NavMode.Mode.HIGHLIGHT, remote.current().mode());
+    }
+
+    @Test public void browsingPointerReturnsOnlyAfterTheExpandedPlayerCloses() {
+        NavMode.Remote remote = new NavMode.Remote();
+        remote.current().okDown(0, null);
+        assertTrue(remote.current().tick(1000));
+        remote.current().okUp(null);
+        remote.onViewChanged(true, false);
+        remote.onViewChanged(false, true);
+        assertEquals(NavMode.Mode.HIGHLIGHT, remote.current().mode());
+        remote.onViewChanged(false, false);
+        assertEquals(NavMode.Mode.POINTER, remote.current().mode());
+    }
+
     @Test public void okCannotActivateABannerThatAppearsDuringThePress() {
         NavMode m = new NavMode();
         Object web = new Object(), update = new Object();

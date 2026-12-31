@@ -28,24 +28,28 @@ function watch(tv = false, search = '', fetch, legacy = false) {
     head:{appendChild() {}}
   };
   let sync, frame, timer, panel, notice, elapsed = 0;
-  const clicks = [], landing = [], media = [];
+  const clicks = [], landing = [], media = [], reloads = [];
   const buttons = ['Wave','VidLink','VidFast','VidSrc'].map((textContent, index) => ({
     textContent, isConnected:true, getAttribute:key => String(key === 'aria-checked' && index === 0),
     focus() { document.activeElement = this; },
     click() { clicks.push(textContent); }
   }));
   const page = {isConnected:true,querySelectorAll:() => buttons};
-  const player = {appendChild(el) {
+  const player = {insertBefore(node, next) {
+    assert.equal(node, frame);
+    assert.equal(next, frame.nextSibling);
+    reloads.push(frame.src);
+  }, appendChild(el) {
     if (el.className === 'im-loading') notice = el;
     else panel = el;
   }};
   vm.runInNewContext(source, {
-    document, window, location:{hostname:'intomovies.vercel.app', search}, URL, Event, fetch,
+    document, window, location:{hostname:'intomovies.vercel.app', search}, URL, Event, fetch, AbortController,
     MutationObserver:class { constructor(fn) { sync = fn; } observe() {} },
     setTimeout(fn, delay) {
       if (delay === 40 || delay === 200) { elapsed += delay; queueMicrotask(fn); return fn; }
       if ([100,300,400,500,10000].includes(delay)) { fullscreenTimers.set(fn,delay); return fn; }
-      if (delay === 6000) return fn;
+      if (delay === 6000 || delay === 14000) return fn;
       if (delay === 750 || delay === 1000) { landing.push(fn); return fn; }
       assert.ok(delay === 12000 || delay === 20000);
       assert.equal(timer, undefined);
@@ -61,14 +65,14 @@ function watch(tv = false, search = '', fetch, legacy = false) {
   });
   function load(src) {
     if (frame) frame.isConnected = false;
-    frame = {src, tagName:'IFRAME', isConnected:true, getClientRects:() => [{}],
+    frame = {src, tagName:'IFRAME', parentNode:player, nextSibling:{}, isConnected:true, getClientRects:() => [{}],
       contentWindow:{postMessage:data=>media.push(data.imMedia)},
       closest:selector => selector === '.watch-page' ? page : player};
     sync([{type:'attributes', target:frame}]);
     return frame;
   }
   return {
-    ...window.__imStartup, buttons, clicks, load, document, listeners, status, window, page,
+    ...window.__imStartup, buttons, clicks, reloads, load, document, listeners, status, window, page,
     elapsed:()=>elapsed,
     expandedChanged:()=>sync([{type:'attributes',attributeName:'data-tv-fullscreen',target:player}]),
     expireFullscreen(delay) {
@@ -212,7 +216,7 @@ test('a deliberate replay during a phone fullscreen request wins, and its next e
 });
 
 test('slow season loading survives tapping its status, and cancels on Back, Android pause or an error', async () => {
-  for (const reason of ['tap','back','pause','failed','timeout']) {
+  for (const reason of ['tap','back','android-back','pause','failed','timeout']) {
     const w = wavePage(false);
     const frame = w.wave(2);
     w.started(frame);
@@ -228,6 +232,7 @@ test('slow season loading survives tapping its status, and cancels on Back, Andr
         assert.equal(note.textContent,'Loading next season…');
         if (reason === 'tap') tap({isTrusted:true,target:note});
         if (reason === 'back') assert.equal(w.cancelEpisodeWait(),true);
+        if (reason === 'android-back') w.exitPhoneFullscreen();
         if (reason === 'pause') { w.setPaused(true); w.setPaused(false); }
         episode.value = '1';
       }};
@@ -396,6 +401,91 @@ test('server changes share the latest captions only within the same movie or epi
   }
 });
 
+test('cold VidSrc lookups use only the active movie or exact episode and share a pending request', async () => {
+  for (const key of ['movie/8592','tv/8592/1/1']) {
+    const w=watch(false,'?watch='+key.split('/').slice(0,2).join('-'),async()=>({ok:false}));
+    const track={language:'en',duration:1296,cues:[[0,2,'Line']]};
+    let count=0;
+    w.window.__imSubtitleLookup=async(id,lang,length,signal)=>{
+      count++;
+      assert.deepEqual([id,lang,length,signal.aborted],[key,'en',1296,false]);
+      return track;
+    };
+    const frame=w.load('https://vidsrc.to/embed/'+key);
+    w.started(frame);
+    assert.equal(w.vidCaptionKey(frame),key);
+    const query=()=>w.lookupVidCaptions(frame,{language:'en',duration:1296});
+    assert.deepEqual(await Promise.all([query(),query()]),[track,track]);
+    assert.equal(count,1);
+    assert.equal(await query(),track);
+    assert.equal(count,1);
+    assert.deepEqual(w.clicks,[]);
+    assert.equal(w.episodeCaptions(frame),undefined);
+  }
+});
+
+test('direct subtitle requests cannot switch source or send arbitrary title, URL or language inputs', async () => {
+  const w=watch(false,'?watch=tv-5',async()=>({ok:false}));
+  let count=0;
+  w.window.__imSubtitleLookup=async()=>{count++;return null;};
+  for(const uri of ['https://vidsrc.to/embed/tv/9/1/1','https://vidsrc.to/embed/movie/5',
+    'https://vidsrc.to.example/embed/tv/5/1/1','https://vidlink.pro/tv/5/1/1','https://vidsrc.to/embed/tv/5/1/1/more']){
+    const frame=w.load(uri);
+    w.started(frame);
+    assert.equal(await w.lookupVidCaptions(frame,{language:'en',duration:300}),null);
+  }
+  const frame=w.load('https://vidsrc.to/embed/tv/5/1/1');
+  w.started(frame);
+  for (const language of ['en&url=bad','off','../en','']) {
+    assert.equal(await w.lookupVidCaptions(frame,{language,duration:300}),null);
+  }
+  w.updateCaptions(frame,{language:'off'});
+  assert.equal(await w.lookupVidCaptions(frame,{language:'en',duration:300}),null);
+  assert.equal(count,0);
+});
+
+test('Off or leaving the episode cancels a pending direct subtitle request and discards a late result', async () => {
+  for (const why of ['off','episode','language']) {
+    const w=watch(false,'?watch=tv-5',async()=>({ok:false}));
+    let reply,signal;
+    w.window.__imSubtitleLookup=(key,lang,duration,s)=>{signal=s;return new Promise(resolve=>{reply=resolve;});};
+    const frame=w.load('https://vidsrc.to/embed/tv/5/1/1');
+    w.started(frame);
+    const pending=w.lookupVidCaptions(frame,{language:'en',duration:300});
+    if(why==='episode') w.load('https://vidsrc.to/embed/tv/5/1/2');
+    else w.updateCaptions(frame,{language:why==='off'?'off':'es'});
+    assert.equal(signal.aborted,true);
+    reply({language:'en',duration:300,cues:[[0,1,'Late']]});
+    assert.equal(await pending,null);
+  }
+});
+
+test('temporary captions stay with the exact episode and only the active VidSrc player can use them', () => {
+  const w = watch(false,'?watch=tv-5',async()=>({ok:false}));
+  const file = {language:'en',duration:300,cues:[[0,2,'Hello']]};
+  const source = w.load('https://vidlink.pro/tv/5/2/7');
+  w.storeSessionTrack(source,'https://vidlink.pro','tv/5/2/7',file);
+  assert.equal(w.sessionTrack(source),undefined);
+  const target = w.load('https://vidsrc.to/embed/tv/5/2/7');
+  w.storeSessionTrack(source,'https://vidlink.pro','tv/5/2/7',{});
+  assert.deepEqual(w.sessionTrack(target),file);
+  assert.equal(w.episodeCaptions(target),undefined);
+  assert.equal(w.sessionTrack(w.load('https://vidsrc.to/embed/tv/5/3/7')),undefined);
+  assert.equal(w.sessionTrack(target),undefined);
+  assert.equal(w.sessionTrack(w.load(target.src)),undefined);
+});
+
+test('temporary subtitles reject other frame origins, wrong episodes and a saved Off', () => {
+  for (const why of ['origin','episode','off','page']) {
+    const w = watch(true,why==='page'?'?watch=tv-4':'?watch=tv-5',async()=>({ok:false}));
+    const source = w.load('https://vidlink.pro/tv/5/2/7');
+    w.storeSessionTrack(source,why==='origin'?'https://vidlink.pro.example':'https://vidlink.pro',
+      why==='episode'?'tv/5/2/8':'tv/5/2/7',{language:'en',duration:300,cues:[[0,2,'Hello']]});
+    if (why==='off') w.updateCaptions(source,{language:'off'});
+    assert.equal(w.sessionTrack(w.load('https://vidsrc.to/embed/tv/5/2/7')),undefined,why);
+  }
+});
+
 test('only the active player can load device defaults and an in-page change takes precedence', () => {
   for (const tv of [false,true]) {
     const w = watch(tv);
@@ -507,11 +597,27 @@ test('a healthy Wave start, manual server picker, background or PiP cancels auto
   }
 });
 
+test('AnimePahe and VidNest start at their final iframe origin so fullscreen stays enabled', () => {
+  for (const tv of [false,true]) for (const legacy of [false,true]) {
+    for (const path of ['animepahe/45/1/sub','anime/45/9/dub?theme=blue#start']) {
+      const w = watch(tv,'',undefined,legacy);
+      const src = 'https://vidnest.org/' + path;
+      assert.equal(w.load('https://vidnest.fun/' + path).src,src);
+      assert.equal(w.load(src).src,src);
+      assert.deepEqual(w.clicks,[]);
+    }
+    for (const src of ['https://vidnest.fun.example/animepahe/45/1/sub','https://vidnest.fun/animepahe/45/1/sub/more',
+      'https://vidnest.fun/anime/45/1','https://vidnest.fun/other/45/1/dub']) {
+      assert.equal(watch(tv,'',undefined,legacy).load(src).src,src);
+    }
+  }
+});
+
 test('VidFast opens the direct player once and leaves the next episode to IntoMovies', () => {
   for (const tv of [false,true]) {
     for (const path of ['movie/123','tv/8592/1/6']) {
       const w = watch(tv);
-      const frame = w.load('https://vidfast.pro/embed/' + path + '?theme=2997ff&sub=fr');
+      const frame = w.load('https://vidfast.pro/' + path + '?theme=2997ff&sub=fr');
       const url = new URL(frame.src);
       assert.equal(url.origin,'https://player.vidfast.vc');
       assert.equal(url.pathname,'/' + path);
@@ -530,11 +636,27 @@ test('VidFast opens the direct player once and leaves the next episode to IntoMo
   }
 });
 
+test('VidFast defaults to English once, leaving an explicit language or saved Off alone', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['movie/123','tv/8592/1/6']) {
+      const src = 'https://vidfast.pro/embed/'+path;
+      const w = watch(tv);
+      const first = w.load(src).src;
+      assert.deepEqual(new URL(first).searchParams.getAll('sub'),['en']);
+      assert.equal(w.load(first).src,first);
+      w.window.__imVidFastSub = () => '';
+      assert.equal(new URL(w.load(src).src).searchParams.has('sub'),false);
+      assert.equal(new URL(w.load(src+'?sub=fr').src).searchParams.get('sub'),'fr');
+    }
+  }
+});
+
 test('old WebViews still use the direct VidFast link without waiting for unavailable playback reports', () => {
   for (const tv of [true,false]) {
     const w = watch(tv,'',undefined,true);
     const url = new URL(w.load('https://vidfast.pro/embed/tv/123/1/2?theme=2997ff').src);
     assert.equal(url.origin,'https://player.vidfast.vc');
+    assert.equal(url.searchParams.get('sub'),'en');
     assert.equal(url.searchParams.get('autoPlay'),'true');
     assert.equal(w.deadline(),undefined);
     assert.equal(w.loading(),'');
@@ -545,7 +667,8 @@ test('old WebViews still use the direct VidFast link without waiting for unavail
 
 test('the IntoMovies loading screen covers every server until playback or explicit controls', () => {
   for (const tv of [false,true]) {
-    for (const path of ['embedwave.cc/embed/movie/1','vidlink.pro/movie/1','vidfast.pro/embed/movie/1',
+    for (const path of ['embedwave.cc/embed/movie/1','cinesrc.st/embed/tv/1?s=1&e=2',
+                        'vidlink.pro/movie/1','vidfast.pro/embed/movie/1','vidfast.pro/movie/1',
                         'vidsrc.to/embed/movie/1','megaplay.buzz/stream/mal/1/1/sub',
                         'vidnest.fun/anime/1/1/sub','vidnest.fun/animepahe/1/1/sub']) {
       const w = watch(tv);
@@ -574,7 +697,7 @@ test('direct VidSrc launches on phones and TVs resume the Play check after a pau
       w.document.fullscreenElement = {contains:el=>el===frame};
       assert.ok(w.chooseServer());
     } else w.setPaused(true);
-    w.tickLanding();
+    for (let i=0;i<13;i++) w.tickLanding();
     assert.deepEqual(w.media,[]);
     if (tv) {
       w.key('back');
@@ -589,7 +712,8 @@ test('direct VidSrc launches on phones and TVs resume the Play check after a pau
 
 test('startup sound follows the first visible frame of all seven selected servers only', () => {
   for (const tv of [false,true]) {
-    for (const path of ['embedwave.cc/embed/movie/1','vidlink.pro/movie/1','vidfast.pro/embed/movie/1',
+    for (const path of ['embedwave.cc/embed/movie/1','cinesrc.st/embed/tv/1?s=1&e=2',
+                        'vidlink.pro/movie/1','vidfast.pro/embed/movie/1','vidfast.pro/movie/1',
                         'vidsrc.to/embed/movie/1','megaplay.buzz/stream/mal/1/1/sub',
                         'vidnest.fun/anime/1/1/sub','vidnest.fun/animepahe/1/1/sub']) {
       const w = watch(tv);
@@ -736,6 +860,74 @@ test('fullscreen TV server picker skips disabled choices, preserves focus on sta
   assert.equal(w.visible().length,0);
 });
 
+test('a late buffering notice leaves the highlighted TV server under OK', () => {
+  const w = wavePage();
+  const frame = w.wave(6);
+  w.started(frame);
+  w.document.fullscreenElement = {contains:el => el === frame};
+  assert.ok(w.chooseServer());
+  w.key('right');
+  w.key('right');
+  assert.equal(w.document.activeElement.textContent,'VidFast');
+  assert.equal(w.buffering(frame,'0:35',{close(){}}),false);
+  assert.equal(w.document.activeElement.textContent,'VidFast');
+  w.key('ok');
+  assert.deepEqual(w.clicks,['VidFast']);
+  assert.equal(w.visible().length,0);
+});
+
+test('TV picker sits above a fullscreen iframe and remains usable after cancellation', async () => {
+  const w = watch(true);
+  const frame = w.load('episode');
+  w.started(frame);
+  w.document.fullscreenElement = frame;
+  const player = frame.closest('.player');
+  player.matches = () => false;
+  player.hasAttribute = () => false;
+  player.querySelector = () => null;
+  player.requestFullscreen = () => { w.document.fullscreenElement = player; };
+  let dialog, cancel;
+  w.document.body = {appendChild(el) { dialog = el; }};
+  const create = w.document.createElement;
+  w.document.createElement = tag => ({
+    ...create(tag),
+    showModal() { this.open = true; },
+    addEventListener(name,fn) { if (name === 'cancel') cancel = fn; }
+  });
+  assert.ok(w.chooseServer());
+  assert.equal(dialog.tag,'dialog');
+  assert.equal(dialog.open,true);
+  assert.equal(w.document.activeElement.textContent,'✓ Wave');
+  w.key('right');
+  cancel();
+  assert.equal(dialog.isConnected,false);
+  assert.deepEqual(w.clicks,[]);
+  assert.ok(w.chooseServer());
+  w.key('right');
+  w.key('back');
+  assert.equal(dialog.isConnected,false);
+  assert.deepEqual(w.clicks,[]);
+  assert.ok(w.chooseServer());
+  w.key('right');
+  w.key('ok');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(w.clicks,['VidLink']);
+  assert.equal(dialog.isConnected,false);
+  assert.equal(w.document.fullscreenElement,player);
+
+  // The provider can also take fullscreen over the existing shell. Returning
+  // to the shell must precede a switch from the buffering prompt.
+  w.document.fullscreenElement = frame;
+  player.matches = selector => selector === ':fullscreen';
+  w.document.exitFullscreen = () => { w.document.fullscreenElement = player; };
+  assert.ok(w.buffering(frame,'0:24',{close(){}}));
+  w.key('right');
+  w.key('ok');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(w.clicks,['VidLink','VidLink']);
+  assert.equal(w.document.fullscreenElement,player);
+});
+
 test('a stalled phone offers the next enabled server once, only on demand', () => {
   const w = watch();
   w.buttons[1].disabled = true;
@@ -768,6 +960,160 @@ test('playing before or after the deadline clears only that episode', () => {
   previous.click();
   assert.equal(w.visible().length, 0);
   assert.deepEqual(w.clicks, []);
+});
+
+test('CineSrc HTTP failure removes the cover immediately for the current movie or episode only', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['movie/1003596','tv/8592?s=1&e=6&color=%232997ff&prioritize=true']) {
+      const w = watch(tv);
+      w.buttons[0].textContent = 'CineSrc';
+      const frame = w.load('https://cinesrc.st/embed/' + path);
+      w.failed('https://cinesrc.st/embed/tv/8592?s=1&e=5&color=%232997ff&prioritize=true');
+      assert.match(w.loading(),/CineSrc/);
+      assert.equal(w.deadline(),20000);
+      w.failed(frame.src);
+      assert.equal(w.loading(),'');
+      assert.equal(w.deadline(),undefined);
+      assert.match(w.visible()[0].textContent,/CineSrc is unavailable/);
+      assert.equal(w.visible()[2].textContent,'Retry CineSrc');
+      if (tv) w.key('ok');
+      else w.visible()[2].click();
+      assert.deepEqual(w.clicks,[]);
+      assert.equal(w.deadline(),20000);
+      assert.equal(frame.src,'https://cinesrc.st/embed/' + path);
+    }
+  }
+});
+
+test('failed anime embeds recover immediately after redirects without following another episode or dub', () => {
+  for (const tv of [false,true]) {
+    for (const path of ['megaplay.buzz/stream/mal/97/1/sub','vidnest.fun/anime/45/1/sub',
+                        'vidnest.fun/animepahe/45/1/sub']) {
+      const w = watch(tv);
+      w.buttons[0].textContent = 'Anime';
+      const frame = w.load('https://' + path);
+      const destination = ('https://' + path).replace('vidnest.fun','vidnest.org');
+      assert.equal(frame.src,destination);
+      w.failed(destination.replace('/1/sub','/2/sub'));
+      w.failed(destination.replace('/sub','/dub'));
+      w.failed(destination.replace('https://','https://cdn.'));
+      if (path.startsWith('vidnest.fun/')) {
+        const other = path.includes('/anime/') ? '/animepahe/' : '/anime/';
+        w.failed(destination.replace(/\/anime(?:pahe)?\//,other));
+      }
+      assert.match(w.loading(),/Starting/);
+      w.failed(destination);
+      assert.equal(w.loading(),'');
+      assert.match(w.visible()[0].textContent,/unavailable/);
+      w.visible()[2].click();
+      assert.deepEqual(w.clicks,[]);
+      assert.deepEqual(w.status.at(-1),[destination,false]);
+      assert.equal(w.deadline(),20000);
+    }
+  }
+});
+
+test('a failed KeepFast embed belongs only to the matching active VidSrc movie or episode', () => {
+  for (const tv of [false,true]) for (const path of ['movie/1003596','tv/8592/1/1']) {
+    const w = watch(tv);
+    w.buttons[0].textContent='VidSrc';
+    const outer = 'https://vidsrc.to/embed/' + path;
+    const inner = 'https://keepfast.st/embed/' + path;
+    w.load(outer);
+    for (const failure of [inner + '2',inner + '/subtitles',inner.replace('https:','http:'),
+      inner.replace('keepfast.st','data.keepfast.st'),'https://data.keepfast.st/embed/src?l=1']) {
+      w.failed(failure);
+      assert.equal(w.deadline(),20000);
+    }
+    w.failed(inner);
+    assert.equal(w.loading(),'');
+    assert.equal(w.deadline(),undefined);
+    assert.match(w.visible()[0].textContent,/VidSrc is unavailable/);
+    assert.equal(w.visible()[2].textContent,'Retry VidSrc');
+    if (tv) assert.deepEqual(w.status.at(-1),[outer,false]);
+    if (tv) w.key('ok');
+    else w.visible()[2].click();
+    assert.deepEqual(w.clicks,[]);
+    assert.deepEqual(w.status.at(-1),[outer,false]);
+    assert.equal(w.deadline(),20000);
+    w.tickLanding();
+    assert.deepEqual(w.media,['startLanding']);
+    w.load('https://vidlink.pro/' + path);
+    w.failed(inner);
+    assert.equal(w.deadline(),20000);
+    w.started(w.load(outer));
+    w.failed(inner);
+    assert.equal(w.visible().length,0);
+  }
+});
+
+test('Retry reloads the exact chosen player once on demand, even with no alternative', () => {
+  for (const tv of [false,true]) for (const path of ['movie/1003596','tv/8592/1/1']) {
+    for (const [name,site] of [['VidFast','vidfast.pro/embed'],['VidSrc','vidsrc.to/embed'],['VidLink','vidlink.pro']]) {
+      const w = watch(tv);
+      w.buttons.length = 1;
+      w.buttons[0].textContent = name;
+      const frame = w.load('https://' + site + '/' + path + '?color=%232997ff');
+      const src = frame.src;
+      w.failed(src);
+      const retry = w.visible()[2];
+      assert.equal(retry.textContent,'Retry ' + name);
+      assert.deepEqual(w.reloads,[]);
+      w.setPaused(true);
+      retry.click();
+      w.setPaused(false);
+      assert.deepEqual(w.reloads,[]);
+      if (tv) w.key('ok');
+      else retry.click();
+      retry.click();
+      assert.deepEqual(w.reloads,[src]);
+      assert.equal(w.deadline(),20000);
+      assert.match(w.loading(),/Starting/);
+      w.started(frame);
+      w.expire();
+      assert.equal(w.visible().length,0);
+      assert.deepEqual(w.clicks,[]);
+    }
+  }
+});
+
+test('Retry keeps a fullscreen provider iframe attached and uses its existing address', () => {
+  const w = watch(true);
+  w.buttons[0].textContent = 'VidSrc';
+  const src = 'https://vidsrc.to/embed/movie/1003596';
+  const frame = w.load(src);
+  const loads = [];
+  Object.defineProperty(frame,'src',{get:()=>src,set:url=>loads.push(url)});
+  w.document.fullscreenElement = frame;
+  w.failed(src);
+  w.key('ok');
+  assert.deepEqual(loads,[src]);
+  assert.deepEqual(w.reloads,[]);
+  assert.equal(w.document.fullscreenElement,frame);
+  assert.deepEqual(w.clicks,[]);
+});
+
+test('a slow or refused VidFast player never retries automatically or after switching episodes', () => {
+  for (const tv of [false,true]) {
+    const w = watch(tv);
+    w.buttons[0].textContent = 'VidFast';
+    const frame = w.load('https://vidfast.pro/tv/8592/1/1');
+    w.expire();
+    assert.equal(w.visible()[2].textContent,'Retry VidFast');
+    if (tv) assert.equal(w.document.activeElement,w.visible()[1]);
+    w.visible()[2].click();
+    w.failed(frame.src);
+    const stale = w.visible()[2];
+    assert.equal(w.deadline(),undefined);
+    const next = w.load('https://vidfast.pro/tv/8592/1/2');
+    const count = w.status.length;
+    stale.click();
+    w.failed(frame.src);
+    assert.equal(w.status.length,count);
+    assert.deepEqual(w.status.at(-1),[next.src,false]);
+    assert.equal(w.deadline(),20000);
+    assert.deepEqual(w.clicks,[]);
+  }
 });
 
 test('a denied player load offers the next server immediately and ignores unrelated failures', () => {

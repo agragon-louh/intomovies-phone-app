@@ -305,16 +305,20 @@
       return;
     }
     if (e.key === 'Enter' && a && a.hasAttribute('data-im-player')) {
-      // OK on the player: the whole frame goes fullscreen from here (its own button is out of reach).
+      // Keep the watch page's stable player box fullscreen. Switching servers
+      // replaces the iframe and would otherwise close the native view.
       e.preventDefault();
       var f = playerFrame(a);
       if (!f) { unmarkPlayer(a); return; }
-      var req = f.requestFullscreen || f.webkitRequestFullscreen;
+      var target = a.matches && a.matches('.player') ? a : f;
+      var req = target.requestFullscreen || target.webkitRequestFullscreen;
       if (req) {
+        // OK also reveals the provider's controls for the native start tap.
+        if (target === a) a.querySelector('.im-loading')?.click();
         var request = { at: Date.now(), frame: f, src: f.getAttribute('src') };
         window.__imTvFs = request;    // the app reads this to start playback once fullscreen is up
         var clearRequest = function () { if (window.__imTvFs === request) window.__imTvFs = null; };
-        try { var p = req.call(f); if (p && p.catch) p.catch(clearRequest); }
+        try { var p = req.call(target); if (p && p.catch) p.catch(clearRequest); }
         catch (x) { clearRequest(); }
       }
       return;
@@ -351,6 +355,11 @@
 
   window.__imNav = {
     SITE_TV: -2,
+    fullscreenFrame: function () {
+      var el = doc.fullscreenElement || doc.webkitFullscreenElement;
+      if (!el || el.tagName === 'IFRAME') return el || null;
+      return el.hasAttribute('data-im-player') ? playerFrame(el) : null;
+    },
     isActive: function () { return active; },
     count: function () { return siteTv() ? -2 : candidates().length; },
     setActive: function (on) {

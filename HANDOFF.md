@@ -1,18 +1,155 @@
 # Handoff
 
 Where the work stands, so any session (or person) can pick it up. Newest state only; history is
-in Git. **Updated 29 Dec 2026.**
+in Git. **Updated 1 Jan 2027.**
 
 ## The app in one line
 An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in a locked-down
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- Published [IntoMovies v1.2.17](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.17)
-  (versionCode 20, tag at `77d8067`) as the latest stable release. The shared update
-  feed on `main` offers the same signed APK to phones, tablets and TVs.
-- The catalogue still links to the old VidFast embed.
-  In the app, the selected movie or TV episode now uses the [direct player](https://docs.vidfast.vc/embedding)
+- IntoMovies v1.2.18 (21) is built and signed. Publish the tagged
+  `IntoMovies.apk` and verify the public download before updating the
+  shared phone and TV feed in `IntoMoviesAndroid/updates-repo/update.json`.
+- All seven live players produced video and audio in the manual Windows
+  viewer using the current player-check APK's assets. The owner confirmed
+  the series and anime checks. VidNest needed a manual retry. The viewer
+  recorded no unexpected switches, popup windows, outside navigation or
+  dialogs. The owner reported no visible ads or caption problems.
+  The release includes subtitles.js, LegacyVidSrc.java, the new tests and
+  both blocklists.
+- HiAnime implements Skip Intro and Skip Outro using inert links and a
+  delegated click handler. The redirect rule now leaves the handler intact
+  only for those two identified controls and still prevents navigation.
+  A visible Skip Intro or Skip Opening control on later episodes gets a
+  five-second progress bar. Activity cancels the skip. Season 1 episode 1
+  stays manual. Anime players expose the episode number alone, so their
+  first episode stays manual. Recaps, outros, credits and unknown episodes
+  are never skipped automatically.
+- VidFast requests English at startup with its own `sub=en` option when
+  the URL, current episode and app preferences have no language choice.
+  An explicit Off skips that default. If the URL sets the language, the
+  app leaves rendering to VidFast. The owner saw English start automatically.
+- VidSrc sometimes displayed a blank document with an X or an ad over the
+  picture. The KeepFast filter now checks for the full-size frame and
+  randomly named DIV covering the video, even before playback begins. An
+  immediate startup pause can be recovered once. A gesture, remote command
+  or background transition cancels recovery.
+- The latest local Android fixes cover History results, different films with
+  the same title, phone search dismissal, TV detail accessibility and the
+  correct Remove action when a card changes lists. Phone and TV Back cancel
+  a pending poster selection even after the menu closes. Back now reaches the
+  expanded TV player even when the iframe has pointer focus. A buffering
+  prompt leaves an open server picker alone. The TV pointer keeps separate
+  browsing and playback settings through autoplay. Renderer recovery releases
+  landscape mode on phones. A phone video that starts out of view now asks
+  for the saved time before its first visible progress update. Deliberate
+  seeks take priority. Update checks honor an explicit retry during a
+  failed follow-up.
+- VidSrc now respects native Off and saves the language when the viewer
+  turns a disabled track back on. It retains the language of a matching
+  same-episode file when no preference was saved. A stale provider dropdown
+  cannot veto an explicitly requested working file. The TV controls show the
+  active app captions and can restore them on pause. A disabled native track
+  keeps its own menu entry alongside Retry and alternate app languages.
+  Regional choices survive track changes and differences in how servers
+  name their languages. A temporary loss of the active video allows one
+  new request. VidSrc skips partial, songs-only and signs-only replacements.
+  Fullscreen video gets its own caption layer, with a temporary text track
+  for older WebViews. PiP hides the app selector and provider captions.
+  During fullscreen episode changes,
+  PiP waits for a playing replacement before it becomes available again.
+  These changes were checked offline.
+- VidSrc can now request standalone captions if its player has no usable file.
+  The catalogue checks the selected movie or exact TV episode before calling
+  The Subtitle DB with its TMDB ID and language. Only the catalogue loads
+  `subtitles.js`. The lookup uses no key, cookies or referrer. The catalogue
+  credit links to the service and copies its address on tap, leaving navigation
+  inside the app. Keep this attribution with the integration. The lookup does
+  not play another stream. Phone and TV have app subtitle choices for players
+  without a usable track menu. The owner opened VidSrc first with an empty
+  cache, confirmed one set of synchronized English captions and then verified
+  all seven servers played with captions and no ads, redirects or unwanted
+  switches in the manual Windows viewer. Nothing was installed.
+- CineSrc rejected the first subtitle file for Parks and Recreation S1 E1.
+  The owner reproduced this in the Windows test viewer and confirmed another
+  English file worked on the same server, but the text sat near the middle.
+  The local player now repairs recognizable nonstandard subtitle times and
+  can try one other full file in the same language on startup. Manual choices,
+  including Off, take priority. CineSrc now anchors inline dialogue near the
+  bottom and keeps explicit position changes separate from text styling.
+  The owner confirmed automatic English captions near the bottom on CineSrc
+  and no ads in the manual check. All seven providers played in the Windows
+  viewer. Two follow-up problems affected VidSrc and AnimePahe.
+  Keep live testing manual and local. The owner declined installation.
+- AnimePahe and VidNest now start at the final vidnest.org player address.
+  The original redirect lost the iframe's fullscreen permission. AnimePahe
+  suppresses native subtitle rendering while Artplayer shows the same cues.
+  The owner confirmed AnimePahe is working. The log records fullscreen entry
+  and exit. The controls hid on their own when idle.
+- VidSrc playback worked but its search reported the subtitle service was
+  not responding. A checked TV language can now retry after an empty search.
+  The owner asked for reuse of captions already loaded on the same episode.
+  On the same watch page, the latest selected series track can be kept in
+  memory for VidSrc. The app checks the exact title, season, episode,
+  language and runtime. The file is never added to saved preferences. A
+  previous manual run confirmed the fallback displayed English once, in sync,
+  with no ad. A fresh start now uses a direct lookup if needed.
+- The owner manually played VidSrc and VidFast on Parks and Recreation S1 E1
+  in ordinary Chrome Guest. Both played. An ad opened in another tab or window
+  while the player stayed open. The website does not run the app's ad filter.
+  The automated 403s are specific to the earlier test conditions. Their exact
+  cause is unknown. The catalogue uses vidfast.pro and this local app build uses
+  player.vidfast.vc. Both use the same VidSrc URL.
+- A local Windows test viewer uses the existing WebView2 runtime, signed APK
+  scripts, compiled Java filter and popup handling. It is operated manually
+  without installing anything. The viewer and log are in
+  `IntoMoviesAndroid/build/direct-playback/` as `ManualPlayback.exe` and
+  `manual-session.log`. All seven returned HTTP 200 and produced audio, including
+  VidSrc's nested KeepFast and VidFast's direct player. The owner confirmed all
+  seven played directly without ads, redirects or unwanted server changes.
+  VidNest and AnimePahe had slow starts. CineSrc had a subtitle warning.
+  These results apply to Windows. No Android device was used.
+- An earlier Windows viewer used the assets from
+  `IntoMoviesAndroid/build/direct-captions/IntoMovies-captions.apk`.
+  The manual viewer, session log and results are `DirectCaptions.exe`,
+  `manual-session.log` and `Results.md` in that directory.
+- In earlier automated Chrome tests, five providers played on both layouts. VidSrc's nested
+  KeepFast page and VidFast's direct player returned HTTP 403 before video.
+  The unchanged catalogue reproduced both failures without any app filter or
+  scripts. KeepFast showed a LiteSpeed access denial. VidFast showed a Cloudflare
+  block page. Neither named a rule. No client fix was established for these 403s.
+  The latest investigation changed local test tools only. UTC timestamps and
+  request IDs are in `Provider-requests.md` beside the APK. Nothing was sent.
+  Startup failures and timeouts now offer a retry on the selected server.
+  An explicit tap or OK reloads the same movie or episode. None of the seven
+  current servers switches automatically. The viewer can still use the picker.
+  TV fullscreen preserves focus on the prompt and VidFast's TV Play action
+  recognizes both saved player layouts. VidSrc errors must match the selected
+  movie or the exact season and episode. The player retains Play retries through
+  short pauses and TV picker interruptions.
+- TV Back and update focus respect recovery prompts. Switching servers keeps the
+  player fullscreen. TV seek works in expanded view after autoplay. Phone Back
+  cancels pending season changes and dismisses Clear history. A delayed update
+  confirmation shows progress or retry feedback if a feed check fails.
+- History suggests watched items only. TV offers Remove per card. Only confirmed
+  Clear all can wipe unrelated progress and timing. Tab changes and Back avoid
+  reopening a dismissed watch page. Search merges duplicate Discover shelf IDs.
+  A cleared last subtitle adjustment stays at zero. Brief player fades preserve
+  saved time and captions.
+- VidSrc uses KeepFast. The app removes its extra ad frame and blocks separate ad
+  requests. Older WebViews without early script injection clear the ad field from
+  matching playback replies, keeping the video and fallback data. Unrecognized or
+  unreachable replies fall back to normal WebView handling.
+- CineSrc's popup scripts and backup loader are blocked. Across players the app
+  closes hidden ad dialogs, preserves settings and restores ad filtering when
+  player components are added or redrawn. Direct player HTTP and connection
+  failures clear the cover immediately, including after VidNest redirects.
+- The live catalogue now offers CineSrc in place of Wave. The app recognizes CineSrc's
+  season and episode query and sends both VidFast link formats to its direct player.
+- The previous release was [IntoMovies v1.2.17](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.17)
+  (versionCode 20, tag at `77d8067`).
+- In the app, the selected movie or TV episode uses the [direct player](https://docs.vidfast.vc/embedding)
   with autoplay, no title or poster and episode navigation left to IntoMovies.
   Older WebViews without document-start scripts get the direct URL only. They cannot
   run the nested player checks and retain their original controls.
@@ -76,6 +213,108 @@ WebView. The website is the owner's brother's; this repo never changes it.
   fallback and a second denied fullscreen request.
 
 ## Verification
+- The signed release file is `IntoMoviesAndroid/build/release-v1.2.18/IntoMovies.apk`.
+  Version 1.2.18 (21) is 522,069 bytes. SHA-256 is
+  `08e8df61e45d9bf8b21fcad71d7b6287f573b53ae64394901502272f910ad577`.
+  All 372 JavaScript and 97 JVM tests passed, including the new intro and
+  subtitle tests. Release lint reported no issues. The package retains the
+  application ID, phone and TV launchers and signing certificate of the
+  public v1.2.17 APK. All nine assets match the manual seven-player check.
+  No device installation was performed.
+- The manual playback build is `IntoMoviesAndroid/build/player-check/IntoMovies-player.apk`.
+  It is 522,065 bytes, version 1.2.17 (20), SHA-256
+  `5d750be8dce8067f62fcafd88221b48bce6ec180f24ae4c011ce325ccd0e9f60`.
+  Both launchers and the published signing certificate were verified.
+  Release assembly, release lint and JavaScript syntax checks passed. All
+  nine assets matched the source. Only player.js and startup.js differ
+  from the offline review package. Nothing was installed or published.
+  See `IntoMoviesAndroid/build/seven-live/Results.md` and `observations.log`
+  for the latest full manual pass. All eight provider changes followed
+  manual choices. CineSrc, VidSrc, HiAnime and VidNest passed 20 seconds.
+  VidFast, VidLink and AnimePahe had shorter visits. VidNest had no playback
+  for 39 seconds on the first visit and started in five seconds on the retry.
+  HiAnime episode 1 stayed manual. Episode 4 jumped to 1:51 after five
+  seconds. No opening control was observed for the other providers.
+  In this run VidSrc had a same-episode caption file. The earlier player-check
+  session on this APK covered direct caption lookup and both ad layouts.
+  An earlier 1,207-second stream had no verified file and was not repeated.
+  See `IntoMoviesAndroid/build/review-rounds/Manual-live.md` for those checks.
+- Nine rounds of review covered the phone and TV app. The report records
+  25 corrected cases. The last blind pass found no further reproducible
+  issues within the offline scope.
+- The offline review APK is `IntoMoviesAndroid/build/review-rounds/IntoMovies-reviewed.apk`.
+  The same directory contains `Results.md`, `gradle.log`, `tests.log` and `serial.log`.
+  All 368 JavaScript and 97 JVM tests passed. Release assembly and lint
+  passed. All nine packaged assets match source, and the built-in blocklist
+  covers the 28 update domains. The 517,941-byte APK still has version
+  1.2.17 (20), both launchers and the published signing certificate. SHA-256
+  `4e95ed7dea69f56d59ead8c317d0c96562f810ae4cd05c06545c05708611b7db`.
+  The owner tested all seven players in the manual Windows viewer using
+  that package. VidSrc and VidFast prompted the two follow-up fixes above.
+- The earlier manual run used Parks and Recreation S1 E1 and anime-45.
+  VidSrc and KeepFast returned HTTP 200. At 13:45:25 UTC there were no
+  cached captions or native tracks. Audio began at 13:45:27 and the app's
+  direct search fetched WebVTT at 13:45:29. Captions appeared at 13:45:30.
+  VidFast, VidLink, CineSrc, HiAnime, VidNest and AnimePahe followed. All
+  returned HTTP 200 with audio. No popup or external navigation was logged.
+  Details are in `IntoMoviesAndroid/build/direct-captions/Results.md`.
+- In the earlier session reuse check, CineSrc supplied 434 cues for Parks and Recreation
+  S1 E1. VidSrc kept its own video and drew the first fallback line six seconds
+  after playback started. The videos lasted 1,294 and 1,296 seconds. The owner
+  confirmed the timing visually. The seven-server run and focused follow-ups
+  are separate sessions. See `IntoMoviesAndroid/build/caption-session/Results.md`.
+- The direct caption build passed 92 JVM tests, 340 JavaScript tests, release assembly
+  and lint. Its 514,533-byte APK matches the published signing certificate and
+  includes the phone and TV launchers. All nine packaged assets match source
+  and the Windows viewer's files. SHA-256
+  `3b922367343effda572f3be82d57cb7f600be720261777134864abbe12840ad9`.
+- The manual viewer used the same six phone scripts and blocklist as the APK,
+  verified by hash. Additional local Android 14 simulations passed in phone
+  and TV modes. All eight native new-window attempts were declined, with and
+  without a user gesture. Optional WebView features were disabled in that test.
+- Latest live checks in isolated Chrome used the packaged scripts and compiled
+  rules. All 14 sessions kept the selected server. Ten passed with the same
+  visible video advancing, pausing and resuming. Four stopped before playback
+  with 403. The new test counts each HTTP denial once even if the browser also
+  refuses to display its error page. There were 55 filtered requests and no
+  pop-ups, dialogs, downloads or external navigations. No ad markers or blocked
+  center controls were seen in 115 samples. See `strict-summary.json` in
+  `build/direct-playback/`. Android playback and late ads remain unverified.
+- Earlier live check in isolated Chrome with the app's compiled rules and scripts.
+  CineSrc, VidLink, HiAnime, VidNest and AnimePahe decoded video on phone and TV
+  layouts. The selected server stayed unchanged in all 18 sessions. All ten
+  direct plays paused and resumed. CineSrc showed a subtitle response warning.
+  VidSrc and VidFast returned HTTP 403 on series and movies before video. All four
+  manual movie retries reached the same players and repeated the refusal. A separate
+  check of the original catalogue VidFast link also returned HTTP 403.
+  The rules blocked 67 requests. No pop-ups or script dialogs appeared and 152
+  samples showed no matching ad overlays. These short muted Chrome checks cannot
+  rule out later ads or establish native playback. Nothing was installed.
+- An offline outage test caught lost TV focus on fullscreen entry and rapid reloads
+  that left the old error document in place. Both fixes passed all 28 direct and
+  nested retry cases using the packaged scripts, a saved catalogue and local video.
+  All 16 legacy VidSrc cases passed on repeat after one unfiltered baseline timeout.
+  Details are in `build/direct-playback/Results.md` under the app.
+- Additional reviews covered TV focus, switching and cancellation in five fullscreen
+  modes, brief fades, History search, removal, missing title IDs and tab exits.
+  Offline Chrome and Android 14 simulations exercised Back, delayed update retries
+  and player failure callbacks. The final review found no other reproducible blocker
+  in the tested flows. See `build/verified-playback/Playback-review.md` in the app.
+- The live catalogue (`index-CKo09lSV.js`) and seven player entry pages responded.
+  Offline Chrome passed 28 direct and nested phone and TV checks with the catalogue,
+  local video and late overlays on CineSrc, VidLink, VidFast, VidSrc, HiAnime, VidNest
+  and AnimePahe. Four cached Wave cases passed. Live Wave timed out.
+- Replayed the saved VidSrc and KeepFast pages with simulated replies. All four modern
+  player checks passed. On the older WebView path the original replies triggered ads
+  in six of eight cases. The filtered replies triggered none and the backup picker worked.
+  The earlier KeepFast metadata request returned 403. See the live results above.
+- Four offline Android 14 Robolectric checks covered requests, dialogs, simulated
+  KeepFast replies and player failures across all seven servers. The isolated copy
+  disables optional WebView features and uses a simulated network connection.
+  Chrome passed 288 input checks and 36 focused dialog cases, including late ad
+  markers, redrawn components and delayed settings. One TV pointer test focused
+  Dismiss unexpectedly. It did not recur in 70 repeated switches. Test files are
+  in `IntoMoviesAndroid/build/ads-check/`.
 - v1.2.17 passed 82 JVM tests, 265 JavaScript tests, signed release assembly and
   release lint. The APK is 497,584 bytes with SHA-256
   `897093274c7239e0542d10da84cc02e46634e4c65a4bb03dcf90bf4be8dbdfb4`.
@@ -164,18 +403,28 @@ WebView. The website is the owner's brother's; this repo never changes it.
   Off, pause, timing, color, size and return trips. The cached CineSrc movie menu was
   also tested with simulated incoming preferences and locally supplied captions.
 - The tracked `IntoMovies-test.apk` at the repo root is an earlier build.
-- No Android device was connected. Live streams, download time and actual audio sync are unverified.
+- No Android device was connected. Actual Android playback, download time and
+  audio sync on hardware remain unverified.
 
 ## Next
-1. Check VidFast in v1.2.17 on a phone and the TCL.
+1. Keep testing local. The owner declined installation. Use manual checks for
+   live playback. The automated 403s did not reproduce with manual operation.
+   The earlier provider reports are local and unsent. Keep each choice on the
+   selected server. The app's standalone caption fallback depends on The
+   Subtitle DB having a suitable match. Never start another player automatically
+   to populate captions.
+2. Hardware checks remain pending separate authorization. On a phone and the TCL,
+   start with VidSrc, especially the first tap and Retry. Check CineSrc, VidFast and
+   the other choices.
+   Confirm that settings and captions open and ads do not take the first tap.
    Verify sound on first playback, manual mute and resume, TV controls, startup on a
-   slow connection, server switching and the next episode. Check the other six choices too.
-2. Check the in-app update from v1.2.16 on the TCL TV and phone outside fullscreen.
-   In v1.2.17, try Wave and VidSrc. Adjust timing
+   slow connection, server switching and the next episode.
+3. Check the in-app update from v1.2.17 on the TCL TV and phone outside fullscreen.
+   In v1.2.18, try CineSrc and VidSrc. Adjust timing
    and style, choose another language or Off, close the app and reopen on each server.
    Check the delay on the same series and then another title. Check appearance and timing
    against speech after switching and autoplay.
-3. On a phone, let a series and anime advance twice in fullscreen. Check landscape, hidden
+4. On a phone, let a series and anime advance twice in fullscreen. Check landscape, hidden
    system bars, lock, swipes, PiP and Back. Check TV autoplay and Back on the TCL as well.
 
 ## Files not committed (on purpose)

@@ -11,11 +11,9 @@
 
   const TV_OSD_BUTTONS = ['back15', 'play', 'fwd15', 'cc', 'speed', 'exit_fs'];
 
-  function shouldFixCinesrcLift(hostname, isTv, vw, vh, hasCustomized) {
-    if (hostname !== 'cinesrc.st' && !hostname.endsWith('.cinesrc.st')) return false;
-    if (isTv) return true;
-    if (hasCustomized) return false;
-    return vw > 640 && vh > 640;
+  // CineSrc saves a device default even when only the text color changed.
+  function hasCinePosition(lift, explicit) {
+    return Number.isFinite(lift) && (![100,-25].includes(lift) || explicit === String(lift));
   }
 
   function hasInteractiveMatch(node) {
@@ -264,7 +262,8 @@
     const year = name => /\b(?:19|20)\d{2}\b/.exec(stem(name))?.[0];
     const edition = name => /\b(director(?: ?s)? cut|theatrical|extended|uncut|unrated|final cut)\b/
       .exec(stem(name))?.[1]?.replace(/^director.*$/, 'director');
-    const partial = item => item.forced || /\b(forced|foreign (?:(?:parts|dialogue) )?only|signs only|signs (?:and )?songs|songs (?:and )?signs|commentary)\b/.test(stem(item.name));
+    const partial = item => item.forced ||
+      /\b(?:forced|foreign (?:parts?|dialogue|only)|signs? ?(?:only|(?:and ?)?songs?)|songs? ?(?:only|(?:and ?)?signs?)|commentary|partial|trailer$)\b/.test(stem(item.name));
     // Releases from another title or a multi-episode file can have both
     // the same source label and a deceptively close duration.
     const title = name => stem(String(name || '').replace(/^\s*\[[^\]]+\]/,''))
@@ -308,9 +307,31 @@
     return best;
   }
 
+  // CineSrc rejects headerless minute timestamps, short fractions and SRT
+  // files with a single hour digit. Repair only complete, recognizable cues.
+  function repairCineCaptions(text) {
+    if (!text || text.length > 2000000 || text.trimStart().startsWith('WEBVTT') ||
+        /\d\d:\d\d:\d\d[,.]\d{3}\s+-->\s+\d\d:\d\d:\d\d[,.]\d{3}/.test(text)) return null;
+    const cues = [];
+    function time(value) {
+      const m = /^(?:(\d{1,2}):)?([0-5]\d):([0-5]\d)[,.](\d{1,3})$/.exec(value);
+      if (m) return (m[1] || '0').padStart(2,'0') + ':' + m[2] + ':' + m[3] + '.' + m[4].padEnd(3,'0');
+    }
+    for (const block of text.trim().replace(/\r\n?/g,'\n').split(/\n(?:[ \t]*\n)+/)) {
+      const lines = block.split('\n');
+      if (/^\d+$/.test(lines[0].trim())) lines.shift();
+      const range = lines.shift()?.split('-->');
+      if (range?.length !== 2 || !lines.length || lines.some(line => line.includes('-->'))) return null;
+      const start = time(range[0].trim()), end = time(range[1].trim());
+      if (!start || !end || end <= start) return null;
+      cues.push(start + ' --> ' + end + '\n' + lines.join('\n'));
+    }
+    return 'WEBVTT\n\n' + cues.join('\n\n') + '\n';
+  }
+
   if (typeof module === 'object' && module.exports) {
     module.exports = {
-      shouldFixCinesrcLift,
+      hasCinePosition,
       isInteractiveTarget,
       shouldRelayOuter,
       isPlayerMedia,
@@ -326,6 +347,7 @@
       reconcileTrackFocus,
       originalTrack,
       matchingRelease,
+      repairCineCaptions,
       containsDeep
     };
   }
@@ -335,7 +357,7 @@
   window.__imGestures = true;
 
   // No popups from any frame.
-  try { Object.defineProperty(window, 'open', { value: () => null, writable: false }); }
+  try { Object.defineProperty(window, 'open', { value: () => null, writable: false, configurable: false }); }
   catch (e) { window.open = () => null; }
 
   const SEEK = 15, DOUBLE_MS = 300, HOLD_MS = 450;
@@ -352,11 +374,14 @@
   hideCss.textContent += 'dialog.im-player-overlay::backdrop{background:transparent}';
   const host = location.hostname;
   const vidFast = host === 'player.vidfast.vc' && window !== window.top;
+  const vidFastRoot = ':is([data-vf-player],.vf-player)';
   if (vidFast) {
     // Avoid a second Play screen during autoplay. Keep the loader and
     // errors visible, and return manual controls if autoplay doesn't start.
-    hideCss.textContent += 'html:not(.im-started):not(.im-vf-manual) [data-vf-player] ' +
+    hideCss.textContent += 'html:not(.im-started):not(.im-vf-manual) ' + vidFastRoot + ' ' +
       ':is(.vf-controls,.vf-center-play){display:none!important}';
+    if (TV) hideCss.textContent += 'html.im-fs.im-started ' + vidFastRoot +
+      ' :is(.vf-controls,.vf-center-play){display:none!important}';
     const manual = () => document.documentElement?.classList.add('im-vf-manual');
     window.addEventListener('pointerdown', manual, {capture:true,once:true});
     setTimeout(manual, 2000);
@@ -365,27 +390,290 @@
     hideCss.textContent += '.im-restore-cc aside[aria-label="Subtitles"],.im-restore-cc aside[aria-label="Subtitle Appearance"]' +
       '{opacity:0!important;pointer-events:none!important}';
   }
+  // HiAnime delegates these two local seeks to a document click handler.
+  // Their inert link must not navigate, but the click must reach that handler.
+  function megaSeek(link) {
+    return host === 'megaplay.buzz' && link.getAttribute('href') === 'javascript:;' &&
+      !link.hasAttribute('target') && !link.hasAttribute('download') &&
+      link.matches('#megaplay-player #overlay-control-megaplay a:is(#skip-intro-megaplay,#skip-outro-megaplay)');
+  }
+  let protectShadow, formPolicy;
   if (window !== window.top && host !== 'intomovies.vercel.app') {
-    // Player ads often use a transparent link covering the controls. Remove its hit
-    // area too, so the viewer's first tap reaches the video. Leave local controls,
-    // blob downloads, media, and the site's own navigation alone.
-    hideCss.textContent +=
-      'a[href][target="_blank" i]:not([download]),a[href][target="_top" i],' +
-      'a[rel~="sponsored"],ins.adsbygoogle,[data-ad-slot],[data-ad-client],' +
-      '.ad-overlay,.ads-overlay,.ad-banner,.ad-container,.popunder,' +
-      'iframe[title="Advertisement" i],iframe[id^="google_ads_iframe"]' +
-      '{display:none!important;pointer-events:none!important}';
+    // An outbound link over the controls can eat the first tap even when the
+    // navigation fails. Keep local controls and blob/data downloads usable.
+    const adBoxes = '[data-ad-slot],[data-ad-client],[data-ad-zone],' +
+      '.ad-overlay,.ads-overlay,.ad-banner,.ad-container,.popunder,.popunder-overlay';
+    const hiddenAds = adBoxes + ',' +
+      'a[href][target="_blank" i]:not([download]),a[href][target="_top" i],a[href][target="_parent" i],' +
+      'a[href^="https://" i]:not([href^="' + location.origin + '/" i]),' +
+      'a[href^="//"]:not([href^="//' + location.host + '/" i]),a[href^="http://" i],' +
+      'a[rel~="sponsored" i],ins.adsbygoogle,' +
+      'iframe[title="Advertisement" i],iframe[title="Player layer" i],iframe[id^="google_ads_iframe"]';
+    const adCss = hiddenAds + '{display:none!important;pointer-events:none!important}';
+    hideCss.textContent += adCss;
+
+    // A hidden modal still blocks input. Watch open dialogs for late ad
+    // markers inside them and on ancestors, including slots and shadow hosts.
+    const roots = new WeakMap();
+    function parentOf(el) {
+      if (el.assignedSlot) return el.assignedSlot;
+      // A closed shadow root conceals assignedSlot from its light DOM children.
+      const root = roots.get(el.parentNode);
+      if (root?.mode === 'closed') {
+        for (const slot of root.querySelectorAll('slot')) {
+          if (slot.assignedNodes().includes(el)) return slot;
+        }
+      }
+      return el.parentNode || el.host;
+    }
+    const watched = new Map();
+    const attrs = ['class','data-ad-slot','data-ad-client','data-ad-zone','slot','name','title','id','rel','href','target','download'];
+    // Follow simple wrappers only. A modal with other controls or text is not
+    // an ad-only modal, even if the provider also places an ad inside it.
+    function adOnly(el, watcher) {
+      if (!el.children.length || Array.from(el.childNodes || []).some(n => n.nodeType === 3 && n.textContent.trim())) return false;
+      return Array.from(el.children).every(child => {
+        watcher.observe(child, {childList:true, attributeFilter:attrs});
+        if (child.matches?.(hiddenAds)) return true;
+        return ['DIV','SECTION','SPAN'].includes(child.tagName) && adOnly(child, watcher);
+      });
+    }
+    const watchDialog = dialog => {
+      if (dialog.tagName !== 'DIALOG' || !dialog.open || watched.has(dialog)) return;
+      const watcher = new MutationObserver(check);
+      let pending;
+      function check() {
+        watcher.disconnect();
+        watched.delete(dialog);
+        if (!dialog.open || !dialog.isConnected) {
+          clearTimeout(pending);
+          return;
+        }
+        for (let el = dialog; el && el !== document; el = parentOf(el)) {
+          if (el.matches?.(hiddenAds)) {
+            clearTimeout(pending);
+            watcher.disconnect();
+            dialog.close();
+            return;
+          }
+          // Rebuild after a move, or disconnect when the dialog is removed.
+          watcher.observe(el, {childList:true, attributeFilter:['open', ...attrs]});
+        }
+        // Settings can mount their controls just after an ad placeholder.
+        // Give the player a moment to finish rendering, then check again.
+        if (!adOnly(dialog, watcher)) {
+          clearTimeout(pending);
+          pending = null;
+        } else if (!pending) {
+          pending = setTimeout(() => {
+            pending = null;
+            if (dialog.open && dialog.isConnected && adOnly(dialog, watcher)) dialog.close();
+          }, 150);
+        }
+        watched.set(dialog, check);
+      }
+      check();
+    };
+    const dialogs = new MutationObserver(changes => {
+      for (const change of changes) watchDialog(change.target);
+    });
+    const watchDialogs = root => {
+      dialogs.observe(root, {subtree:true, attributes:true, attributeFilter:['open']});
+      for (const dialog of root.querySelectorAll('dialog[open]')) watchDialog(dialog);
+    };
+    watchDialogs(document);
+
+    // innerHTML redraws remove injected styles. Watch only the root's direct
+    // children, without scanning the whole player on each control update.
+    const guarded = new WeakSet();
+    protectShadow = root => {
+      if (guarded.has(root)) return;
+      guarded.add(root);
+      roots.set(root.host, root);
+      root.addEventListener('slotchange', () => {
+        for (const check of Array.from(watched.values())) check();
+      });
+      watchDialogs(root);
+      const style = document.createElement('style');
+      style.textContent = adCss;
+      root.appendChild(style);
+      new MutationObserver(() => {
+        if (style.parentNode !== root) root.appendChild(style);
+      }).observe(root, {childList:true});
+    };
+    // Attaching a root to an existing host triggers no DOM mutation. Let the
+    // component finish its initial render before adding our style.
+    const attach = window.Element?.prototype.attachShadow;
+    if (attach) window.Element.prototype.attachShadow = function(init) {
+      const root = attach.call(this, init);
+      // An already queued mutation may report a slotted modal before our
+      // style task runs. Its closed root must be discoverable immediately.
+      roots.set(this, root);
+      Promise.resolve().then(() => protectShadow(root));
+      return root;
+    };
+
+    // VidSrc's KeepFast fallback inserts an ad next to the real #pf iframe.
+    // Disconnect it before it can run scripts, request focus or report media.
+    if (host === 'keepfast.st') {
+      new MutationObserver(changes => {
+        for (const change of changes) for (const node of change.addedNodes) {
+          if (node.tagName === 'IFRAME' && (node.id === 'ly' || node.title === 'Player layer')) node.remove();
+        }
+      }).observe(document, {childList:true, subtree:true});
+    }
+
+    // The inner KeepFast player can acquire a full-size ad iframe before
+    // the first playing event. It sits above a randomly named DIV, directly
+    // over the real video. Check that exact stack without querying the ad.
+    if (location.ancestorOrigins?.[0] === 'https://keepfast.st') {
+      let stream;
+      const removed = new WeakMap();
+      const keepFastVideo = 'media-player media-provider video,#vl-player video,.vl-player video';
+      // The VL ad loads while its wrapper is still offscreen. Block the
+      // known wrapper before paint, then disconnect it without waiting for
+      // its animation or a pause. Leave containers with player controls alone.
+      const vlAd = 'div:is(.D1BnW,#D1BnW) div.notranslate';
+      hideCss.textContent += vlAd + ':has(>iframe:only-child){display:none!important;pointer-events:none!important}';
+      function discardAdSlot(slot) {
+        let cover = slot;
+        for (let i=0;i<2;i++) {
+          const parent = cover.parentElement;
+          if (parent?.tagName !== 'DIV' || parent.childElementCount !== 1 || parent.textContent.trim()) break;
+          cover = parent;
+        }
+        cover.remove();
+      }
+      function inspectCover() {
+        const v = document.querySelector(keepFastVideo);
+        for (const ad of document.querySelectorAll(vlAd + '>iframe:only-child')) {
+          discardAdSlot(ad.parentElement);
+          if (v) removed.set(v,{at:performance.now()});
+        }
+        if (!v || v.ended || document.hidden) return;
+        const r = v.getBoundingClientRect();
+        if (r.width < 120 || r.height < 75) return;
+        // A replacement ad can reuse the original DIV. Include that DIV
+        // in the hit test, then restore touch access to the video.
+        const previous = removed.get(v)?.slot;
+        previous?.setAttribute('data-im-inspect','');
+        const stack = document.elementsFromPoint(r.left+r.width/2,r.top+r.height/2);
+        previous?.removeAttribute('data-im-inspect');
+        const [frame,slot] = stack;
+        if (frame?.tagName !== 'IFRAME' || slot?.tagName !== 'DIV' || slot.hasAttribute('role') ||
+            slot.querySelector('video,audio,media-player,button,input,form,[role],[contenteditable]')) return;
+        const sibling = stack[2] === v && frame.parentElement === document.body &&
+          slot.parentElement === document.body && [slot.id,...slot.classList].some(name=>/^[a-z0-9]{7}$/.test(name));
+        // Some episodes use the VL player. Its ad is the sole child of
+        // a notranslate container, inside two wrappers above the video.
+        const nested = v.closest('#vl-player,.vl-player') && frame.parentElement === slot &&
+          slot.classList.contains('notranslate') && slot.childElementCount === 1 &&
+          stack.indexOf(v) >= 2 && stack.indexOf(v) <= 4;
+        if (!sibling && !nested) return;
+        const box = frame.getBoundingClientRect();
+        if (Math.min(box.right,r.right)-Math.max(box.left,r.left) < r.width*.8 ||
+            Math.min(box.bottom,r.bottom)-Math.max(box.top,r.top) < r.height*.8) return;
+        if (nested) {
+          discardAdSlot(slot);
+        } else {
+          frame.remove();
+          slot.setAttribute('data-im-filtered','');
+        }
+        removed.set(v,{at:performance.now(),slot:sibling ? slot : null});
+      }
+      hideCss.textContent += 'body>div[data-im-filtered]:not([data-im-inspect]){pointer-events:none!important}';
+      let queued = false;
+      new MutationObserver(records=>{
+        if (!records.some(rec=>rec.target.tagName === 'IFRAME' || rec.target === document.body ||
+            rec.target.matches?.('div.notranslate,div.D1BnW,div#D1BnW') ||
+            Array.from(rec.addedNodes).some(n=>n.tagName === 'IFRAME' || n.tagName === 'VIDEO' ||
+              n.tagName === 'DIV' && n.querySelector('div.notranslate>iframe')))) return;
+        inspectCover();
+        if (!queued) {
+          queued = true;
+          requestAnimationFrame(()=>{queued = false; inspectCover();});
+        }
+      }).observe(document,{childList:true,subtree:true,attributeFilter:['hidden','class','style','id']});
+      window.addEventListener('playing',e=>{
+        const v = e.target;
+        if (v.tagName !== 'VIDEO' || !v.matches(keepFastVideo)) return;
+        if (stream?.video !== v || stream.src !== v.currentSrc || stream.object !== v.srcObject) {
+          stream = {video:v,src:v.currentSrc,object:v.srcObject,start:performance.now()};
+        }
+        inspectCover();
+      },true);
+
+      // Recover once only when the overlay interrupted startup. A gesture,
+      // remote command or background transition cancels recovery.
+      const cancel = () => { if (stream) stream.cancelled = true; };
+      for (const type of ['pointerdown','touchstart','keydown','visibilitychange','pagehide']) {
+        window.addEventListener(type,cancel,true);
+      }
+      window.addEventListener('message',e=>{
+        if (e.source === window.parent && (e.data?.imMedia || e.data?.imTvKey || e.data?.imBackRequest)) cancel();
+      });
+      window.addEventListener('pause',e=>{
+        const s = stream, v = e.target;
+        if (v !== s?.video) return;
+        const pause = performance.now();
+        inspectCover();
+        requestAnimationFrame(()=>{
+          if (s !== stream || !v.paused) return;
+          inspectCover();
+          const cover = removed.get(v)?.at;
+          if (cover == null || s.cancelled || pause-s.start > 12000 || performance.now()-pause > 600 ||
+              (Math.abs(cover-pause) > 300 && !(cover <= s.start && s.start-cover < 4000 && pause-s.start < 500)) ||
+              !v.isConnected || v.ended || v.error || v.seeking || document.hidden || pipMode !== 'off' ||
+              v.currentSrc !== s.src || v.srcObject !== s.object || playbackTarget() !== v) return;
+          s.cancelled = true;
+          v.play().catch(()=>{});
+        });
+      },true);
+    }
+
+    // Hidden forms can call submit() directly without dispatching a submit event.
+    formPolicy = document.createElement('meta');
+    formPolicy.httpEquiv = 'Content-Security-Policy';
+    formPolicy.content = "form-action 'self'";
     const blockRedirect = event => {
-      const link = event.target && event.target.closest && event.target.closest('a[href],area[href]');
+      const selector = 'a[href],area[href]';
+      const link = event.composedPath?.()[0]?.closest?.(selector) || event.target?.closest?.(selector);
       if (!link || link.protocol === 'blob:' || link.protocol === 'data:') return;
+      if (megaSeek(link)) {
+        if (event.type === 'click' || event.type === 'auxclick') event.preventDefault();
+        return;
+      }
       if (link.origin === location.origin && !/^_(blank|top|parent)$/i.test(link.target)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
-    window.addEventListener('click', blockRedirect, true);
-    window.addEventListener('auxclick', blockRedirect, true);
+    for (const type of ['pointerdown','mousedown','click','auxclick']) {
+      window.addEventListener(type, blockRedirect, true);
+    }
   }
   const cineSrc = host === 'cinesrc.st' || host.endsWith('.cinesrc.st');
+  if ((host === 'vidnest.org' || host === 'vidnest.fun') &&
+      /^\/animepahe\/\d+\/\d+\/(?:sub|dub)\/?$/.test(location.pathname)) {
+    // Artplayer reads the showing TextTrack to render its own subtitles.
+    // Suppress the browser copy only while Artplayer has a line on screen.
+    const layer = '.art-video-player.art-subtitle-show:has(.art-subtitle .art-subtitle-line) video';
+    hideCss.textContent += layer + '::-webkit-media-text-track-container{display:none!important}' +
+      layer + '::cue{color:transparent!important;background:transparent!important;text-shadow:none!important}';
+  }
+  if (cineSrc && window !== window.top && window.Response?.prototype.text) {
+    // CineSrc reads the chosen file as text before it creates a track.
+    // Keep fetch, cancellation and the player's own subtitle selection intact.
+    const read = window.Response.prototype.text;
+    window.Response.prototype.text = async function() {
+      const text = await read.call(this);
+      if (!this.ok || !this.url) return text;
+      const type = (this.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (type === 'text/html' || type === 'application/json') return text;
+      if (type !== 'text/vtt' && type !== 'application/x-subrip' &&
+          !/\.(srt|vtt)$/i.test(this.url.split(/[?#]/,1)[0])) return text;
+      return repairCineCaptions(text) ?? text;
+    };
+  }
   if (host === 'intomovies.vercel.app') {
     hideCss.textContent +=
       '@media (orientation:portrait){.player{aspect-ratio:1/1!important}}' +
@@ -423,6 +711,13 @@
       'html.im-fs.im-osd-open{--im-cc-edge:25vh}' +
       '#player.jw.im-cc-background .jw-subs span{background-color:var(--im-cc-background)}' +
       '#player.jw.im-cc-shadow .jw-subs{text-shadow:var(--im-cc-shadow)}' +
+      '.im-session-captions{position:absolute;inset:auto 4% max(2.5vh,6px);text-align:center;' +
+      'pointer-events:none;white-space:pre-line;color:white;font:600 clamp(16px,4.3vh,42px)/1.25 sans-serif;' +
+      'text-shadow:0 1px 3px black,0 0 5px black;z-index:15;overflow-wrap:anywhere}' +
+      '#player.jw.show-ui .im-session-captions{bottom:min(82px,18vh)}' +
+      'html.im-fs .im-session-captions{bottom:var(--im-cc-edge)!important}' +
+      '.im-vid-language{position:absolute;z-index:25;left:12px;top:12px;max-width:50%;padding:8px;' +
+      'font:600 14px sans-serif;background:#121922ed;color:white;border:1px solid #ffffff50;border-radius:7px}' +
       'html.im-fs #player.jw .jw-subs{bottom:max(var(--im-cc-edge),var(--im-cc-lift,0px))!important;top:auto!important;' +
       'margin-bottom:0!important;transform:none!important;left:0!important;right:0!important;text-align:center!important}';
     if (!TV) hideCss.textContent +=
@@ -446,10 +741,7 @@
       if (raw) {
         const settings = JSON.parse(raw);
         hasCustomized = settings.hasCustomizedSubtitles === true;
-        // CineSrc saves a default lift even if only the color was changed.
-        const lift = settings.textLift;
-        savedPosition = TV && hasCustomized && Number.isFinite(lift) &&
-          ((lift !== 100 && lift !== -25) || localStorage.getItem('im-cine-position') === String(lift));
+        savedPosition = hasCustomized && hasCinePosition(settings.textLift,localStorage.getItem('im-cine-position'));
       }
     } catch (e) {}
     // Keep the default TV sizing until the viewer makes a style choice.
@@ -463,12 +755,12 @@
       else document.addEventListener('DOMContentLoaded', customStyle);
     }
     hideCss.textContent +=
-      'html.im-fs.' + (TV ? 'im-cine-position' : 'im-cine-style') + ' [style*="--subtitle-overlay-bottom"]>div{' +
+      ':root:not(.im-cine-position){--subtitle-lift:0px!important}' +
+      'html.im-fs.im-cine-position [style*="--subtitle-overlay-bottom"]>div{' +
       'bottom:max(var(--im-cc-edge),var(--subtitle-lift,0px))!important}';
     if (TV) {
       hideCss.textContent +=
         '.im-cine-cc .notflix-settings-menu{opacity:0!important;pointer-events:none!important}' +
-        ':root:not(.im-cine-position){--subtitle-lift:0px!important}' +
         '[style*="--subtitle-overlay-bottom"]>div{bottom:2.5vh!important;top:auto!important;margin-bottom:0!important;transform:none!important}' +
         ':root.im-osd-open [style*="--subtitle-overlay-bottom"]>div{bottom:25vh!important}';
       if (!hasCustomized) {
@@ -476,24 +768,21 @@
           ':root:not(.im-cine-style){--subtitle-glass-font-size:clamp(1.4rem,4.5vh,3.2rem)!important;' +
           '--subtitle-font-size-preferred:2.5vw!important;--subtitle-font-size-max:3.2rem!important}';
       }
-    } else if (!hasCustomized) {
+    } else {
+      // The first child contains dialogue. Leave explicitly positioned
+      // signs alone. The inline player has no fullscreen visibility relay.
       hideCss.textContent +=
-        ':root.im-cinesrc-lift:not(.im-fs):not(.im-cine-style){--subtitle-lift:20px!important}' +
+        'html:not(.im-fs) media-controller:not([userinactive]):not([user-inactive]){--im-cine-clearance:min(80px,16vh)}' +
+        'html:not(.im-fs) [style*="--subtitle-overlay-bottom"]>div:first-child{' +
+        'bottom:max(4px,2.5vh,var(--im-cine-clearance,0px),var(--subtitle-lift,0px))!important}' +
+        'html.im-fs.im-controls-open .notflix-controller{--im-cc-edge:max(min(108px,18vh),env(safe-area-inset-bottom,0px))}' +
         '@media (max-width:500px){:root:not(.im-cine-style){--subtitle-glass-font-size:clamp(0.95rem,3.8vw,1.25rem)!important}}';
-      const syncCinesrcLift = () => {
-        if (!document.documentElement) return;
-        document.documentElement.classList.toggle(
-          'im-cinesrc-lift',
-          shouldFixCinesrcLift(host, false, window.innerWidth, window.innerHeight, hasCustomized)
-        );
-      };
-      syncCinesrcLift();
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncCinesrcLift);
-      window.addEventListener('resize', syncCinesrcLift);
+      document.addEventListener('input', e => {
+        if (e.target.closest?.('.notflix-settings-body [data-slot="slider"]')) {
+          document.documentElement.classList.add('im-cine-style');
+        }
+      }, true);
     }
-    if (!TV) document.addEventListener('input', e => {
-      if (e.target.closest?.('.notflix-settings-body [data-slot="slider"]')) customStyle();
-    }, true);
   }
   // In TV fullscreen, replace built-in mouse/touch bars with our Netflix OSD, pin Video.js/native
   // subtitles to the very bottom-center, and highlight Skip Intro so OK clicks it directly.
@@ -512,10 +801,8 @@
       'html.im-fs .notflix-controlbar,html.im-fs media-control-bar,html.im-fs .vjs-control-bar,' +
       'html.im-fs .notflix-center-btn,html.im-fs .art-video-player .art-bottom,' +
       'html.im-fs .plyr .plyr__controls,' +
-      'html.im-fs.im-started [data-vf-player] :is(.vf-controls,.vf-center-play),' +
       'html.im-fs.im-started .art-video-player .art-state,' +
       'html.im-fs.im-started .plyr .plyr__control--overlaid{display:none!important}' +
-      'html.im-fs [data-vf-player] .vf-controls:not(:has(.vf-center-play)){display:none!important}' +
       (host === 'web.nxsha.app' ? '' : 'video::-webkit-media-text-track-container{transform:none!important}') +
       ':root.im-osd-open video::-webkit-media-text-track-container{transform:translateY(-25vh)!important}' +
       ':root.im-osd-open .jw-captions,:root.im-osd-open [data-media-captions]{bottom:25vh!important}' +
@@ -526,6 +813,13 @@
       'transform:scale(1.08)!important;z-index:2147483645!important}';
   }
 
+  hideCss.textContent +=
+    '@keyframes im-intro-fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}' +
+    '.im-intro-relative{position:relative!important}' +
+    '.im-intro-countdown::after{content:"";position:absolute;pointer-events:none;left:0;right:0;bottom:0;' +
+    'height:4px;border-radius:2px;background:#71caff;box-shadow:0 0 3px #072145;' +
+    'transform-origin:left;animation:im-intro-fill 5s linear both}';
+
   // Next.js hydrates <html> as its React root, which can drop styles injected into <html> before
   // <head> existed. Keep hideCss inside <head> and re-attach if hydration removes it.
   let headObserver = null;
@@ -533,6 +827,7 @@
     const head = document.head;
     if (!head) return;
     if (hideCss.parentNode !== head) head.appendChild(hideCss);
+    if (formPolicy && formPolicy.parentNode !== head) head.appendChild(formPolicy);
     if (!headObserver) {
       headObserver = new MutationObserver(() => {
         if (document.head && hideCss.parentNode !== document.head) {
@@ -557,6 +852,7 @@
   function hookShadowRoot(sr) {
     if (!sr || (hookedShadowRoots && hookedShadowRoots.has(sr))) return;
     if (hookedShadowRoots) hookedShadowRoots.add(sr);
+    protectShadow?.(sr);
     if (!TV && pipMode !== 'off') stylePipRoot(sr);
     if (TV && host !== 'intomovies.vercel.app' && !sr.querySelector('style[data-im-shadow]')) {
       const sh = document.createElement('style');
@@ -1079,7 +1375,7 @@
   }
 
   function playVideo(v) {
-    if (TV && vidFast && v.readyState < 2 && !startedStreams.has(v) && pressLandingPlay()) return;
+    if (TV && vidFast && v.paused && v.readyState < 2 && !startedStreams.has(v) && pressLandingPlay()) return;
     const jw = jwFor(v);
     if (jw && typeof jw.play === 'function') {
       try { jw.play(true); return; } catch (e) {}
@@ -1335,17 +1631,19 @@
     // That late completion can override a quick second choice. Keep the
     // loading state until it settles, with a deadline if the file fails.
     const versions = loading ? [] : files;
-    const rows = [{label:'Off', button:null, selected:!selected}];
+    const rows = [{label:'Off', button:null, selected:!selected && !tracks.appCaption}];
     if (picker.languages) {
-      tracks.forEach(t => rows.push({label:t.label, button:t.option, selected:t.mode === 'showing'}));
+      tracks.forEach(t => rows.push({label:t.label, button:t.option, selected:tracks.appCaption ?
+        captionLanguageMatches(t.language,tracks.appCaption) : t.mode === 'showing'}));
       picker.heading = 'Subtitle language';
     } else {
       versions.forEach((button, i) => rows.push({button, label:releaseName(button,i),
-        selected:selected && button.classList.contains('active')}));
+        selected:!tracks.appCaption && selected && button.classList.contains('active')}));
       const label = language ? language.label.split(' — ')[0] : 'Subtitles';
       picker.heading = label + (versions.length ? '  ·  ' + versions.length +
         (versions.length === 1 ? ' version' : ' versions') :
         performance.now() < picker.deadline ? '  ·  Loading…' : '  ·  No versions found');
+      if (tracks.appCaption) picker.heading = languageName(tracks.appCaption) + '  ·  App subtitles';
       rows.push({label:'Change language  →', languages:true});
       if (timing) rows.push({label:'←  Subtitle timing', timing:true});
     }
@@ -1401,6 +1699,12 @@
       if (picker.languages && row.button) {
         if (!row.button.selected || !tracks.cc.classList.contains('active')) {
           tracks.select(osdState.ccIndex);
+        } else if (performance.now() >= picker.deadline &&
+            !tracks.panel.querySelectorAll('.jw-results .jw-result').length &&
+            !(window.__JW?.video === picker.v && window.__JW.state?.currentCues?.length)) {
+          // A checked language can outlive a failed search. Let OK retry
+          // only after the search settled and left no selectable files.
+          tracks.select(osdState.ccIndex,true);
         }
         // The provider loads its default file even if the viewer backs out
         // without choosing a particular release. Carry that language too.
@@ -1430,6 +1734,7 @@
     const out = [];
     for (let i = 0; i < v.textTracks.length; i++) {
       const t = v.textTracks[i];
+      if (appCaptionTracks.has(t)) continue;
       if (!t.kind || t.kind === 'subtitles' || t.kind === 'captions') out.push(t);
     }
     return out;
@@ -1525,7 +1830,9 @@
     if (window === window.top) return;
     let state = languageDefaults.get(v);
     if (!state) {
-      state = {src:v.currentSrc, object:v.srcObject, cc:cineSrc};
+      // VidFast receives the caption choice in its URL. Keep original
+      // audio selection separate from the viewer's subtitle language.
+      state = {src:v.currentSrc, object:v.srcObject, cc:cineSrc || vidFast};
       languageDefaults.set(v, state);
     }
     if (state.finished || state.src !== v.currentSrc || state.object !== v.srcObject) return;
@@ -1599,10 +1906,41 @@
   // Use their actual menu buttons so they load and remember each choice.
   const waveCaptions = new WeakMap();
   if (cineSrc) {
+    // A rejected startup file never reaches the video's track list. CineSrc
+    // reports the error in its notification area after clearing the selection.
+    const seen = new WeakSet();
+    const toastSelector = '[data-sonner-toast][data-type="error"]';
+    new MutationObserver(changes => {
+      for (const change of changes) for (const node of change.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        const toast = node.matches?.(toastSelector) ? node :
+          node.closest?.(toastSelector) || node.querySelector?.(toastSelector);
+        if (!toast || seen.has(toast)) continue;
+        const title = toast.querySelector('[data-title]');
+        if (title?.textContent.trim() !== 'Unsupported or malformed subtitle response') continue;
+        seen.add(toast);
+        const v = playbackTarget();
+        if (v?.tagName === 'VIDEO') retryCineCaptions(v, title);
+      }
+    }).observe(document, {childList:true, subtree:true});
+
     // Wave movies have a separate language list, release list and Customize
     // panel. The player commits color, scale and sync after the input event.
     function movieChoice(event) {
       const target = event.target?.closest?.('button,input');
+      if (!cinePicker && event.type === 'click' && target?.getAttribute?.('aria-label') === 'Subtitle settings') {
+        const v = target.closest('media-controller')?.querySelector('video') || playbackTarget();
+        const session = captionSessions.get(v);
+        if (session?.applying) return;
+        ++cineRequest;
+        if (session?.retry && stopCineRetry(session,true)) {
+          // The hidden dropdown is already open. Give it to the viewer
+          // instead of letting another toggle close it.
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
       const menu = target?.closest?.('.notflix-settings-menu');
       if (!menu) return;
       const repeat = /^(Earlier|Later)/.test(target.title);
@@ -1634,6 +1972,7 @@
           document.documentElement.classList.remove('im-cine-position');
           try { localStorage.removeItem('im-cine-position'); } catch (e) {}
         } else if (target.type === 'range' && Number(target.max) === 200) {
+          document.documentElement.classList.add('im-cine-position');
           try { localStorage.setItem('im-cine-position',target.value); } catch (e) {}
         }
       } else return;
@@ -1746,7 +2085,9 @@
   }
 
   function openCinePicker(v, trigger) {
-    closeWaveRestore(captionSessions.get(v));
+    const session = captionSessions.get(v);
+    if (session?.retry) stopCineRetry(session);
+    closeWaveRestore(session);
     const request = ++cineRequest;
     // The video can be fullscreen by itself while its menu remains in the controller.
     const wave = host === 'web.nxsha.app';
@@ -2189,16 +2530,25 @@
   }
 
   // VidSrc creates the video only after its landing button is activated.
-  // VidFast uses autoplay, with a manual TV fallback for the center button.
+  // VidFast uses autoplay, with a manual TV fallback before the first frame.
   let landingPressed = false, lastLandingPress = -Infinity;
   function pressLandingPlay(automatic = false) {
     if ((!TV && !automatic) || window === window.top || !document.querySelector ||
         (automatic && (landingPressed || document.hidden))) return false;
-    if (vidFast && !automatic) document.documentElement?.classList.add('im-vf-manual');
-    const button = vidFast && !automatic
-      ? document.querySelector('[data-vf-player] button.vf-center-play[aria-label="Play" i]')
-      : document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
-    if (!isPromptVisible(button)) return false;
+    let button;
+    if (vidFast) {
+      if (automatic || document.documentElement?.classList.contains('im-started')) return false;
+      document.documentElement?.classList.add('im-vf-manual');
+      // The newer layout keeps a hidden center button beside a Play/Pause
+      // toggle. Only press a visible, explicitly labeled Play control.
+      const controls = document.querySelectorAll(vidFastRoot + ' button:is(.vf-center-play,.vf-play-button)');
+      button = Array.from(controls).find(b => /^play$/i.test(b.getAttribute('aria-label')) &&
+        b.getAttribute('aria-disabled') !== 'true' && isPromptVisible(b));
+      if (!button) return false;
+    } else {
+      button = document.querySelector('#player.jw.landing button#bigPlay.jw-bigplay[aria-label="Play"]');
+      if (!isPromptVisible(button)) return false;
+    }
     // A loading landing page may still accept OK while it creates a new
     // player frame. Allow a deliberate retry if it never appears.
     if (performance.now() - lastLandingPress < 1500) return true;
@@ -2206,6 +2556,121 @@
     lastLandingPress = performance.now();
     button.click();
     return true;
+  }
+
+  // Resolve series numbers at the catalogue, including when the video sits
+  // inside another provider frame. Anime embeds only carry episode numbers.
+  function canSkipOpening(frame) {
+    if (host !== 'intomovies.vercel.app' || !inWatchPlayer(frame)) return false;
+    const key = playbackKey(frame.src);
+    const tv = /^tv\/(\d+)\/(\d+)\/(\d+)$/.exec(key);
+    const anime = /^anime\/(\d+)\/(\d+)$/.exec(key);
+    const watch = new URLSearchParams(location.search).get('watch');
+    if (tv) return watch === 'tv-'+tv[1] && +tv[2] > 0 && +tv[3] > 0 && (+tv[2] > 1 || +tv[3] > 1);
+    return !!anime && watch === 'anime-'+anime[1] && +anime[2] > 1;
+  }
+
+  function openingControl(b) {
+    if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || b.closest('form,[inert]')) return false;
+    if (b.tagName === 'A') return b.id === 'skip-intro-megaplay' && megaSeek(b);
+    if (b.closest('a,[href]') || b.form) return false;
+    const label = cleanPromptLabel(b.getAttribute('aria-label') || b.textContent);
+    return /^skip\s*(intro|opening|op)(?:\s*(?:\(?\d+s?\)?|now))?$/i.test(label);
+  }
+
+  let intro, introChild;
+  function stopIntro() {
+    if (!intro) return;
+    clearTimeout(intro.timer);
+    intro.port?.close();
+    intro.button.classList.remove('im-intro-relative','im-intro-countdown');
+    intro = null;
+  }
+  function introInput() {
+    if (introChild) {
+      const child = introChild;
+      introChild = null;
+      if (child.frame.contentWindow === child.source && child.frame.src === child.src &&
+          performance.now()-child.start < 7000) child.source.postMessage({imIntroCancel:true},'*');
+    }
+    if (intro) intro.session.introSeen = true;
+    stopIntro();
+  }
+  for (const type of ['pointerdown','pointermove','touchstart','touchmove','click','wheel','keydown']) {
+    window.addEventListener(type,e=>{
+      if (!e.isTrusted || (type === 'pointermove' && !e.movementX && !e.movementY && e.pointerType === 'mouse')) return;
+      introInput();
+    },{capture:true,passive:true});
+  }
+  window.addEventListener('pagehide',stopIntro);
+  document.addEventListener('visibilitychange',stopIntro);
+  for (const type of ['pause','seeking','waiting','ended','emptied','error']) {
+    window.addEventListener(type,e=>{ if (intro?.video === e.target) stopIntro(); },true);
+  }
+
+  function introCurrent(s) {
+    const v = s.video;
+    return intro === s && !document.hidden && pipMode === 'off' && !osdState.visible && !childOsdOpen &&
+      v.isConnected && !v.paused && !v.ended && !v.seeking && !v.error && v.readyState >= 2 &&
+      s.src === v.currentSrc && s.object === v.srcObject && s.button.isConnected &&
+      openingControl(s.button) && isPromptVisible(s.button) && playbackTarget() === v;
+  }
+  function skipOpening(s) {
+    const v = s.video;
+    // Use the same intro boundary as HiAnime's manual button when exposed.
+    // Do not enable the provider setting that also jumps over the outro.
+    if (host === 'megaplay.buzz' && s.button.id === 'skip-intro-megaplay') {
+      const start = Number(window.intro?.start), end = Number(window.intro?.end);
+      if (start >= 0 && start <= v.currentTime && end > v.currentTime && end < v.duration) {
+        const player = jwFor(v);
+        if (typeof player?.seek === 'function') {
+          try { player.seek(end); return; } catch (e) {}
+        }
+        v.currentTime = end;
+        return;
+      }
+    }
+    s.button.click();
+  }
+  function checkIntro(s, finish) {
+    if (!introCurrent(s)) return stopIntro();
+    // Recheck the selected episode and each parent frame just before acting.
+    const channel = new MessageChannel();
+    s.port = channel.port1;
+    s.timer = setTimeout(stopIntro,900);
+    s.port.onmessage = event => {
+      if (s !== intro) return;
+      clearTimeout(s.timer);
+      s.port.close();
+      if (event.data !== true) s.session.introSeen = true;
+      if (event.data !== true || !introCurrent(s)) return stopIntro();
+      if (finish) {
+        stopIntro();
+        if (s.video.currentTime > s.at && performance.now()-s.since < 6100) skipOpening(s);
+        return;
+      }
+      s.at = s.video.currentTime;
+      s.session.introSeen = true;
+      s.since = performance.now();
+      if (getComputedStyle(s.button).position === 'static') s.button.classList.add('im-intro-relative');
+      s.button.classList.add('im-intro-countdown');
+      s.timer = setTimeout(()=>{ if (intro === s) checkIntro(s,true); },5000);
+    };
+    window.parent.postMessage({imIntroCheck:true,finish},'*',[channel.port2]);
+  }
+  function watchIntro(v, session) {
+    if (intro && !introCurrent(intro)) stopIntro();
+    if (intro || !session || session.introSeen || window === window.top || v.paused || v.ended ||
+        v.seeking || v.readyState < 2 || osdState.visible || childOsdOpen || document.hidden || pipMode !== 'off') return;
+    const root = v.getRootNode?.() || document;
+    const selector = host === 'megaplay.buzz' ? '#skip-intro-megaplay' : 'button,[role="button"]';
+    for (const b of root.querySelectorAll(selector)) {
+      if (!openingControl(b) || !isPromptVisible(b)) continue;
+      // Input cancels for this opening, even if the player rebuilds the button.
+      intro = {video:v,button:b,src:v.currentSrc,object:v.srcObject,session};
+      checkIntro(intro,false);
+      break;
+    }
   }
 
   let highlightedPrompt = null;
@@ -2272,14 +2737,25 @@
 
   function onPromptTimeUpdate(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
+    const session = captionSessions.get(e.target);
+    if (session?.direct) syncNativeCaptions(e.target,session);
+    if (session?.sessionTrack) drawSessionTrack(e.target,session);
     const now = performance.now();
     if (now - lastSkipCheck < 400) return;
     lastSkipCheck = now;
+    watchIntro(e.target,session);
+    if (session?.direct) findVidCaptions(e.target,session);
     reportPosition(e.target);
+    if (session && shareEpisodeTrack) shareEpisodeTrack(e.target,session);
     schedulePromptScan();
   }
   function onPromptSeeked(e) {
     if (!e.target || e.target.tagName !== 'VIDEO') return;
+    offscreenStarts.delete(e.target);
+    const position = positions.get(e.target);
+    if (position?.pending && position.deferred) position.cancelled = true;
+    const session = captionSessions.get(e.target);
+    if (session?.sessionTrack) drawSessionTrack(e.target,session);
     reportPosition(e.target);
     schedulePromptScan();
   }
@@ -2291,7 +2767,13 @@
   const progressKey = 'im-playback-v1';
   const titleId = key => key.split('/').slice(0,2).join('-');
   function playbackKey(src) {
-    const path = new URL(src).pathname;
+    const url = new URL(src), path = url.pathname;
+    // The current CineSrc series embed carries the episode in its query.
+    const cineSeries = url.hostname === 'cinesrc.st' && /^\/embed\/(tv\/\d+)$/.exec(path);
+    if (cineSeries) {
+      const season = url.searchParams.get('s'), episode = url.searchParams.get('e');
+      if (/^\d+$/.test(season) && /^\d+$/.test(episode)) return cineSeries[1] + '/' + season + '/' + episode;
+    }
     const regular = /\/(movie\/\d+|tv\/\d+\/\d+\/\d+)\/?$/.exec(path);
     if (regular) return regular[1];
     // HiAnime may use a MAL id while VidNest and AnimePahe use AniList.
@@ -2330,6 +2812,12 @@
       return item && item.key === key && item.at >= 10 ? fmtTime(item.at) : '';
     };
     window.__imPlaybackKey = playbackKey;
+    window.__imVidFastSub = (src,language) => {
+      const choice = language || captionPreferences(src)?.language;
+      if (!choice) return 'en';
+      const code = captionCode(choice);
+      return code && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(code) ? code : '';
+    };
     window.__imServerStatus = (src, started) => {
       const key = playbackKey(src);
       if (!key) return;
@@ -2398,8 +2886,35 @@
         e.stopImmediatePropagation();
       }
     }, true);
+    let exitTab;
     window.addEventListener('click', e => {
       if (confirming && !confirming.panel.contains(e.target)) cancelClear(false);
+      const tab = e.target.closest?.('.nav-pills button,.site-header .brand');
+      if ((!TV && e.target.closest?.('.watch-page .back-button')) ||
+          (tab && document.querySelector('.watch-page'))) {
+        // A tab change or phone Back would push a second home entry above
+        // the dismissed title. Let the catalogue process popstate first.
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('watch')) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (tab) {
+          const pending = {tab};
+          const leaving = !!exitTab;
+          exitTab = pending;
+          setTimeout(() => { if (exitTab === pending) exitTab = null; }, 2000);
+          if (leaving) return;
+        }
+        if (window.history.state?.intomoviesWatch && window.history.length > 1) {
+          window.history.back();
+        } else {
+          // A direct watch link has no previous catalogue entry to return to.
+          url.searchParams.delete('watch');
+          window.history.replaceState(null, '', url);
+          window.dispatchEvent(new window.PopStateEvent('popstate'));
+        }
+        return;
+      }
       const button = e.target.closest?.('.clear-history-button,.continue-card .remove-button');
       if (!button) return;
       if (button.matches('.clear-history-button') && approved !== button) {
@@ -2410,6 +2925,9 @@
       }
       const poster = button.closest('.continue-card')?.querySelector('.poster-button');
       const id = poster?.getAttribute('data-focus-key')?.replace(/^(continue|hist)-/,'');
+      // A partially rendered card may lack its title ID. Only the confirmed
+      // Clear all action can remove other titles' positions and delays.
+      if (!id && button !== approved) return;
       setTimeout(() => {
         if (button.isConnected) return;
         if (id) progress.delete(id);
@@ -2424,7 +2942,43 @@
       ['One more episode.', 'TV shows'], ['Your next anime obsession.', 'Anime'],
       ['Make it a movie night.', 'Movies'], ['Explore all titles.', 'Browse all']
     ]);
+    function captionCredit() {
+      const main = document.querySelector('main');
+      if (!main?.querySelector?.('.catalog') || main.querySelector('.im-subtitle-credit')) return;
+      const credit = document.createElement('p');
+      credit.className = 'im-subtitle-credit';
+      credit.style.cssText = 'margin:32px 5%;text-align:center;color:#b7c6d8;font-size:14px;line-height:1.6';
+      credit.textContent = 'This product uses the TSDB API but is not endorsed by or affiliated with TSDB. ';
+      const link = document.createElement('a');
+      link.href = 'https://thesubtitledb.org/';
+      link.style.cssText = 'color:#acd6ff;text-decoration:underline;padding:8px 0';
+      link.textContent = 'thesubtitledb.org';
+      // The catalogue cannot navigate away. Keep the address available
+      // without opening an external browser from the WebView.
+      link.title = 'Copy subtitle source address';
+      link.addEventListener('click', async event => {
+        event.preventDefault();
+        try {
+          await navigator.clipboard.writeText(link.href);
+          link.textContent = 'Address copied';
+          setTimeout(()=>{link.textContent='thesubtitledb.org';},2000);
+        } catch (e) { link.textContent = link.href; }
+      });
+      credit.appendChild(link);
+      main.appendChild(credit);
+    }
     window.__imHistoryCards = () => {
+      captionCredit();
+      // The site can unmount the watch page after an exit transition.
+      // Select the requested tab once it can no longer push a watch exit.
+      if (exitTab && !document.querySelector('.watch-page')) {
+        const {tab} = exitTab;
+        exitTab = null;
+        if (tab.isConnected) {
+          tab.focus({preventScroll:true});
+          tab.click();
+        }
+      }
       const section = document.querySelector('.catalog .section-heading h2');
       const title = section && sectionTitles.get(section.textContent);
       if (title) section.textContent = title;
@@ -2469,18 +3023,392 @@
     const session = captionSession(v);
     session.edited = session.languageEdited = true;
     session.editDuringLoad = session.watching && !session.applied;
-    chosenCaptions.set(v, track ? languageCode(track.language) || track.label : 'off');
+    chosenCaptions.set(v, track ? captionCode(track.language) || track.label : 'off');
+    if (session.direct) session.vidLanguage = track ? track.language || track.label : 'off';
     queueCaptionUpdate(v,{language:true});
+    if (session.sessionTrack) drawSessionTrack(v,session);
     reportPosition(v, true);
   }
 
   // Both switching servers and autoplay can replace a nested iframe. The
   // caption handoff is independent of runtime, playback position and pause.
   const captionSessions = new WeakMap();
+  // Keep the selected, already-loaded cues in the watch page's episode
+  // record. Never put dialogue, provider URLs or file names in preferences.
+  let privateCaptions = false;
+  if (cineSrc) document.addEventListener('change', event => {
+    // A local upload can have a plain filename and the usual language code.
+    if (event.target?.type === 'file' && event.target.files?.length) privateCaptions = true;
+  }, true);
+  const shareEpisodeTrack = window !== window.top && window.parent === window.top &&
+    ['cinesrc.st','vidlink.pro','player.vidfast.vc'].includes(host) && function(v,session) {
+      if (privateCaptions || !location.href || v.ended || v.currentSrc !== session.src ||
+          !Number.isFinite(v.duration) || v.duration < 120 || session.waveLanguage === 'off') return;
+      const tracks = Array.from(v.textTracks || []).filter(t => t.kind === 'captions' || t.kind === 'subtitles');
+      const track = tracks.find(t=>t.mode === 'showing') || tracks.find(t=>t.mode === 'hidden' && t.activeCues?.length);
+      if (!track?.cues?.length || track.cues.length > 6000 || /upload|local file/i.test(track.label) ||
+          (session.shared === track && session.cueCount === track.cues.length) || playbackTarget() !== v) return;
+      const key = playbackKey(location.href);
+      if (!key.startsWith('tv/')) return;
+      const language = track.language || session.waveLanguage || track.label;
+      if (!language || language.length > 60) return;
+      const cues = [];
+      let size = 0;
+      for (const cue of Array.from(track.cues)) {
+        if (typeof cue.text !== 'string' || cue.endTime <= cue.startTime) continue;
+        const text = cue.text.replace(/<[^>]*>/g,'').trim();
+        if (!text || text.length > 1000) continue;
+        if ((size += text.length) > 500000) return;
+        cues.push([cue.startTime,cue.endTime,text]);
+      }
+      if (!cues.length) return;
+      session.shared = track;
+      session.cueCount = track.cues.length;
+      window.parent.postMessage({imSessionTrack:{language,duration:v.duration,cues},key},'https://intomovies.vercel.app');
+    };
+
+  function validSessionTrack(file) {
+    if (!file || typeof file.language !== 'string' || !file.language || file.language.length > 60 ||
+        !Number.isFinite(file.duration) || file.duration < 120 || !Array.isArray(file.cues) ||
+        !file.cues.length || file.cues.length > 6000) return false;
+    let size = 0;
+    return file.cues.every(c => Array.isArray(c) && c.length === 3 &&
+      Number.isFinite(c[0]) && c[0] >= 0 && Number.isFinite(c[1]) && c[1] > c[0] &&
+      typeof c[2] === 'string' && c[2].length <= 1000 && (size += c[2].length) <= 500000);
+  }
+
+  const subtitleLanguages = 'en es fr de pt it nl pl tr ru uk ar fa hi bn ta te ur id ms fil th vi ko ja zh sv da no fi el ro hu cs he'.split(' ');
+  let captionNames;
+  // Keep a provider's regional choice across both labelled menus
+  // (Portuguese (BR)) and native or standalone tracks (pt-BR).
+  function captionCode(value) {
+    const text = String(value || '').trim();
+    if (!text || text.toLowerCase() === 'off') return;
+    const region = /(?:[-_]([a-z]{2})|\s+\(([a-z]{2})\))$/i.exec(text);
+    const name = region ? text.slice(0,region.index) : text;
+    let code = languageCode(name);
+    if (!code) {
+      if (!captionNames) captionNames = new Map(subtitleLanguages.map(c=>[languageName(c).toLowerCase(),c]));
+      code = captionNames.get(name.toLowerCase());
+    }
+    if (code) return region ? code + '-' + (region[1] || region[2]).toUpperCase() : code;
+  }
+
+  function captionLanguageMatches(a,b) {
+    const left = captionCode(a), right = captionCode(b);
+    if (!left || !right) return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    return left === right || left.split('-')[0] === right || right.split('-')[0] === left;
+  }
+
+  function vidLanguage(v, session) {
+    const value = session.vidLanguage || chosenCaptions.get(v) || session.saved?.language ||
+      (fitsSession(v,session.sessionTrack) && session.sessionTrack.language) ||
+      vidSrcTracks(v)?.find(t=>t.option.selected)?.language || 'en';
+    if (value === 'off') return value;
+    const code = captionCode(value);
+    if (code && /^(?:[a-z]{2}(?:-[A-Z]{2})?|fil)$/.test(code)) return code;
+  }
+
+  const appCaptionTracks = new WeakSet();
+  function nativeCaptions(v) {
+    return Array.from(v.textTracks || []).filter(t=>!appCaptionTracks.has(t) &&
+      /^(subtitles|captions)$/.test(t.kind));
+  }
+  function activeNativeCaptions(v,tracks=nativeCaptions(v)) {
+    const loaded = tracks.filter(t=>t.cues?.length);
+    return loaded.find(t=>t.mode === 'showing') ||
+      (usesCustomCaptions(v,loaded) && loaded.find(t=>t.mode === 'hidden'));
+  }
+
+  function syncNativeCaptions(v,session) {
+    if (v.currentSrc !== session.src || v.srcObject !== session.object || session.applying || v.ended) return;
+    const direct = session.direct, previous = direct.native;
+    if (!v.textTracks?.length && !previous) return;
+    const tracks = nativeCaptions(v);
+    direct.native = activeNativeCaptions(v,tracks);
+    // Follow the native controls through a language switch, including
+    // Off then On. Ignore initial defaults and tracks removed on a reload.
+    const left = previous?.mode === 'disabled' && tracks.includes(previous);
+    if (!direct.native && (left || direct.disabled || previous?.mode === 'showing')) {
+      // A newly selected native track can still be fetching its cues.
+      direct.native = tracks.find(t=>t.mode === 'showing');
+    }
+    if (direct.native && (left || direct.disabled?.includes(direct.native))) {
+      rememberCaptions(v,direct.native);
+      if (direct.menu) direct.menu.value = vidLanguage(v,session) || 'unavailable';
+    } else if (left) {
+      rememberCaptions(v,null);
+      if (direct.menu) direct.menu.value = 'off';
+    }
+    direct.disabled = !direct.native && (session.vidLanguage || session.saved?.language) === 'off'
+      ? tracks.filter(t=>t.mode === 'disabled') : null;
+  }
+
+  function providerHasCaptions(v) {
+    if (activeNativeCaptions(v)) return true;
+    const cues = window.__JW?.video === v && window.__JW.state?.currentCues;
+    if (cues?.length) return true;
+    const root = v.closest('#player.jw');
+    if (!root) return false;
+    if (root.querySelector('.jw-subs')?.textContent?.trim()) return true;
+    if (!root.querySelector('.jw-results .jw-result')) return false;
+    // A list of releases may remain after the selected file failed.
+    const direct = captionSessions.get(v)?.direct;
+    return !direct || performance.now() < direct.waitForFile ||
+      (!Array.isArray(cues) && !!root.querySelector('.jw-results .jw-result.active'));
+  }
+
+  // Some KeepFast layouts expose no track list to the browser. Keep the
+  // app's language selector separate from the player's actual TextTracks.
+  function directOptions(v, session) {
+    const direct = session.direct, current = vidLanguage(v,session);
+    if (!direct.options) {
+      const languages = new Set(subtitleLanguages);
+      if (current && current !== 'off') languages.add(current);
+      direct.options = Array.from(languages,language=>({language,name:languageName(language)}));
+      direct.options.select = index => {
+        const track = direct.options[index-1];
+        session.vidLanguage = track?.language || 'off';
+      };
+    }
+    for (const track of direct.options) {
+      const failed = track.language === direct.failed;
+      track.mode = !failed && track.language === current ? 'showing' : 'disabled';
+      track.label = (failed ? 'Retry ' : '') + track.name;
+    }
+    return direct.options;
+  }
+
+  function osdTracks(v) {
+    const native = getTracks(v), session = captionSessions.get(v);
+    if (!session?.direct || providerHasCaptions(v)) return native;
+    if (native.panel) {
+      if (session.rendering) native.appCaption = vidLanguage(v,session);
+      return native;
+    }
+    if (!native.length) return directOptions(v,session);
+    // Keep the current app language (or its retry) next to Off, then
+    // provider tracks and all other languages. A disabled placeholder
+    // must not strand the viewer after an unsuccessful search.
+    const options = directOptions(v,session);
+    const first = options.find(t=>t.mode === 'showing' || t.language === session.direct.failed) ||
+      session.direct.lastOption || options[0];
+    session.direct.lastOption = first;
+    const tracks = [first,...native,...options.filter(t=>t !== first)];
+    tracks.provider = native;
+    tracks.select = index => {
+      const providerIndex = native.indexOf(tracks[index-1]) + 1;
+      const custom = usesCustomCaptions(v,native);
+      if (providerIndex || activeTrackIndex(native,custom)) applyTrackChoice(v,native,providerIndex,custom);
+    };
+    return tracks;
+  }
+
+  function installVidLanguages(v,session) {
+    if (TV || !v.parentElement || vidSrcTracks(v)) return;
+    const menu = document.createElement('select');
+    menu.className = 'im-vid-language';
+    menu.setAttribute('aria-label','VidSrc subtitles');
+    menu.hidden = true;
+    const tracks = directOptions(v,session);
+    const unavailable = document.createElement('option');
+    unavailable.disabled = true;
+    unavailable.hidden = true;
+    unavailable.value = 'unavailable';
+    unavailable.textContent = 'CC · Unavailable';
+    menu.appendChild(unavailable);
+    session.direct.menu = menu;
+    for (const track of [{language:'off',label:'Off'},...tracks]) {
+      const option = document.createElement('option');
+      option.value = track.language;
+      option.textContent = 'CC · ' + track.label;
+      menu.appendChild(option);
+    }
+    menu.value = vidLanguage(v,session) || 'off';
+    menu.addEventListener('change', () => {
+      const index = tracks.findIndex(t=>t.language === menu.value);
+      tracks.select(index+1);
+      rememberCaptions(v,tracks[index]);
+    });
+    menu.addEventListener('click',event=>event.stopPropagation());
+    let timer;
+    const root = v.parentElement;
+    const reveal = () => {
+      clearTimeout(timer);
+      menu.hidden = v.ended || providerHasCaptions(v) || pipMode !== 'off';
+      if (!v.paused) timer = setTimeout(()=>{menu.hidden=true;},3200);
+    };
+    root.appendChild(menu);
+    placeVidCaptions(v,session);
+    root.addEventListener('pointerdown',reveal,true);
+    v.addEventListener('pause',reveal);
+    v.addEventListener('playing',reveal);
+    session.direct.cleanup = () => {
+      clearTimeout(timer);
+      root.removeEventListener('pointerdown',reveal,true);
+      v.removeEventListener('pause',reveal);
+      v.removeEventListener('playing',reveal);
+      menu.remove?.();
+    };
+    reveal();
+  }
+
+  function fitsSession(v,file) {
+    return file && Number.isFinite(v.duration) && Math.abs(file.duration - v.duration) <= Math.max(3,file.duration*.02);
+  }
+
+  function findVidCaptions(v, session) {
+    const direct = session.direct;
+    if (!direct || performance.now() < direct.after || v.ended || document.hidden ||
+        v.currentSrc !== session.src || v.srcObject !== session.object || !Number.isFinite(v.duration) ||
+        v.duration < 120 || pipMode !== 'off') return;
+    const language = vidLanguage(v,session);
+    if (!language || language === 'off' || direct.requested === language ||
+        (fitsSession(v,session.sessionTrack) && captionLanguageMatches(session.sessionTrack.language,language)) ||
+        providerHasCaptions(v) || playbackTarget() !== v) return;
+    direct.requested = language;
+    direct.failed = null;
+    direct.port?.close();
+    const channel = new MessageChannel(), port = direct.port = channel.port1;
+    const failed = () => {
+      port.close();
+      if (port !== direct.port || language !== vidLanguage(v,session)) return;
+      direct.failed = language;
+      if (direct.menu) direct.menu.value = 'unavailable';
+    };
+    const expiry = setTimeout(failed,16000);
+    port.onmessage = ({data:file}) => {
+      clearTimeout(expiry);
+      port.close();
+      if (port !== direct.port || captionSessions.get(v) !== session || v.currentSrc !== session.src ||
+          v.srcObject !== session.object || v.ended || language !== vidLanguage(v,session)) return;
+      // Do not attach a reply to a hidden player. A short player transition
+      // can make the same video active again on the next timeupdate.
+      if (playbackTarget() !== v) {
+        if (direct.interrupted) return failed();
+        direct.interrupted = true;
+        direct.requested = null;
+        return;
+      }
+      if (providerHasCaptions(v)) return;
+      if (!validSessionTrack(file) || file.language !== language) return failed();
+      session.sessionTrack = file;
+      direct.file = file;
+      session.trackWait = 0;
+      drawSessionTrack(v,session);
+    };
+    window.parent.postMessage({imFindCaptions:{language,duration:Math.round(v.duration)}},'*',[channel.port2]);
+  }
+
+  // In element fullscreen a VIDEO covers its siblings. A manual popover
+  // keeps CC above it without making the underlying controls inert.
+  function placeVidCaptions(v,session) {
+    const layer = session.layer, menu = session.direct?.menu;
+    const full = fullscreenTarget() === v;
+    if (full && !layer && (menu || session.overlay)) {
+      const box = document.createElement('div');
+      if (typeof box.showPopover === 'function') {
+        box.style.cssText = 'position:fixed;inset:0;margin:0;padding:0;border:0;background:transparent;' +
+          'width:100%;height:100%;pointer-events:none;overflow:visible';
+        (v.parentElement || document.body).appendChild(box);
+        promoteTopLayer(box,true);
+        if (box.matches(':popover-open')) session.layer = box;
+        else box.remove();
+      }
+    }
+    if (!full && layer) {
+      layer.remove();
+      session.layer = null;
+    }
+    const root = session.layer || session.captionRoot;
+    if (root && session.overlay && session.overlay.parentNode !== root) root.appendChild(session.overlay);
+    const parent = session.layer || v.parentElement;
+    if (menu && parent && menu.parentNode !== parent) {
+      menu.style.pointerEvents = 'auto';
+      parent.appendChild(menu);
+    }
+    // Older WebViews can draw a cue directly on the video. Keep this
+    // temporary track out of provider detection and remove it on exit.
+    const text = session.overlay?.textContent;
+    if (!full || session.layer || !text || !window.VTTCue) {
+      session.fullTrack?.remove();
+      session.fullTrack = null;
+    } else if (session.fullTrack?.line !== text) {
+      try {
+        if (!session.fullTrack) {
+          const node = document.createElement('track');
+          node.kind = 'subtitles';
+          node.label = 'App subtitles';
+          appCaptionTracks.add(node.track);
+          session.fullTrack = v.appendChild(node);
+          node.track.mode = 'showing';
+        }
+        const node = session.fullTrack;
+        if (node.cue) node.track.removeCue(node.cue);
+        node.cue = new window.VTTCue(0,v.duration,text.replace(/&/g,'&amp;').replace(/</g,'&lt;'));
+        node.track.addCue(node.cue);
+        node.line = text;
+      } catch (e) {
+        session.fullTrack?.remove();
+        session.fullTrack = null;
+      }
+    }
+  }
+
+  function refreshCaptionLayers() {
+    for (const v of queryAllDeep('video')) {
+      const session = captionSessions.get(v);
+      if (session?.direct || session?.overlay) placeVidCaptions(v,session);
+    }
+  }
+
+  function drawSessionTrack(v,session) {
+    const file = session.sessionTrack;
+    // The current KeepFast player and the older VidSrc player have
+    // different menus. The active watch page verifies the VidSrc route.
+    const legacy = v.closest('#player.jw');
+    const root = legacy || v.closest('.jwplayer,.plyr,.video-js,[data-media-player]') || v.parentElement;
+    const jw = window.__JW?.video === v ? window.__JW : null;
+    const language = session.vidLanguage || chosenCaptions.get(v) || session.saved?.language;
+    let text = '';
+    session.rendering = false;
+    if (root && !v.ended && v.currentSrc === session.src && v.srcObject === session.object &&
+        fitsSession(v,file) &&
+        performance.now() >= session.trackWait && performance.now() >= (vidSearches.get(v)?.deadline || 0) &&
+        language !== 'off' && (language ? captionLanguageMatches(file.language,language) :
+          session.direct || !root.querySelector('.jw-row[data-key="off"].active')) &&
+        !providerHasCaptions(v) &&
+        !root.querySelector('.jw-subs')?.textContent?.trim() && pipMode === 'off') {
+      const selected = vidSrcTracks(v)?.find(t=>t.option.selected);
+      if (language || session.direct || !selected || captionLanguageMatches(file.language,selected.language)) {
+        session.rendering = true;
+        const time = v.currentTime - (session.timingEdited ? jw?.state?.subOffset || 0 :
+          session.direct?.file === file ? session.saved?.timing || 0 : 0);
+        text = file.cues.filter(c=>c[0] <= time && time < c[1]).slice(0,3).map(c=>c[2]).join('\n');
+      }
+    }
+    if (!session.overlay && text) {
+      session.overlay = document.createElement('div');
+      session.overlay.className = 'im-session-captions';
+      session.captionRoot = root;
+    }
+    if (session.overlay && session.overlay.textContent !== text) {
+      session.overlay.textContent = text;
+      placeVidCaptions(v,session);
+    }
+  }
+
   function captionSession(v) {
     let session = captionSessions.get(v);
     if (!session || (session.src && session.src !== v.currentSrc) || session.object !== v.srcObject) {
       session?.styleObserver?.disconnect();
+      session?.recovery?.disconnect();
+      session?.direct?.port?.close();
+      session?.direct?.unwatch?.();
+      session?.direct?.cleanup?.();
+      session?.overlay?.remove?.();
+      session?.layer?.remove();
+      session?.fullTrack?.remove();
       session = {src:v.currentSrc, object:v.srcObject};
       captionSessions.set(v, session);
     }
@@ -2535,6 +3463,22 @@
     const session = captionSession(v);
     if (session.applying) return;
     if (edit && (edit.language || edit.timing || edit.appearance)) {
+      if (edit.language && session.overlay) {
+        session.overlay.textContent = '';
+        session.rendering = false;
+        placeVidCaptions(v,session);
+      }
+      if (edit.language && session.direct) {
+        session.direct.disabled = null;
+        session.direct.port?.close();
+        session.direct.port = null;
+        session.direct.requested = null;
+        session.direct.interrupted = false;
+        session.direct.failed = null;
+        session.direct.waitForFile = performance.now() + 6500;
+        session.direct.after = performance.now() + 350;
+        setTimeout(()=>{if(captionSessions.get(v) === session) findVidCaptions(v,session);},400);
+      }
       const pending = session.edits || (session.edits = {});
       for (const field of ['language','timing','appearance']) {
         if (edit[field]) pending[field] = session[field + 'Edited'] = true;
@@ -2617,6 +3561,7 @@
   const captionKey = 'im-subtitles-v1';
   let captionDefaults;
   const captionTiming = new Map();
+  let timingManaged = false;
   function loadCaptionDefaults() {
     if (captionDefaults) return;
     captionDefaults = {};
@@ -2630,11 +3575,12 @@
               Number.isFinite(row[1]) && Math.abs(row[1]) <= 60) captionTiming.set(row[0],row[1]);
         }
       }
+      timingManaged = captionTiming.size > 0 || data?.timingManaged === true;
     } catch (e) {}
   }
   function saveCaptionDefaults() {
     try {
-      localStorage.setItem(captionKey, JSON.stringify({defaults:captionDefaults,timing:[...captionTiming]}));
+      localStorage.setItem(captionKey, JSON.stringify({defaults:captionDefaults,timing:[...captionTiming],timingManaged}));
     } catch (e) {}
   }
   function forgetCaptionTiming(id) {
@@ -2646,14 +3592,15 @@
   }
   function captionPreferences(src, edits, prefs) {
     if (window !== window.top || host !== 'intomovies.vercel.app' ||
-        !/^https:\/\/(embedwave\.cc|vidsrc\.to|web\.nxsha\.app|(?:[\w-]+\.)*cinesrc\.st)\//.test(src)) return;
+        !/^https:\/\/(embedwave\.cc|vidsrc\.to|player\.vidfast\.vc|web\.nxsha\.app|(?:[\w-]+\.)*cinesrc\.st)\//.test(src)) return;
     const key = playbackKey(src);
     if (!key) return;
     const id = titleId(key);
     loadCaptionDefaults();
     if (!edits) {
-      // Some players remember their last delay across unrelated titles.
-      const timing = captionTiming.size ? captionTiming.get(id) ?? 0 : undefined;
+      // After the last removal keep sending zero, otherwise the player's
+      // global delay can reappear on a different title after restart.
+      const timing = timingManaged ? captionTiming.get(id) ?? 0 : undefined;
       return cleanEpisodeCaptions({...captionDefaults,timing});
     }
     if (edits.language && prefs.language) {
@@ -2668,6 +3615,7 @@
       }
     }
     if (edits.timing && prefs.timing != null) {
+      timingManaged = true;
       captionTiming.delete(id);
       captionTiming.set(id,prefs.timing);
       if (captionTiming.size > 40) captionTiming.delete(captionTiming.keys().next().value);
@@ -2710,7 +3658,7 @@
         updateSharedStyle(prefs,vid);
       }
     } else {
-      const selected = session.waveLanguage || chosenCaptions.get(v);
+      const selected = session.waveLanguage || session.vidLanguage || chosenCaptions.get(v);
       if (selected) {
         prefs.language = selected === 'Off' ? 'off' : selected;
         delete prefs.label;
@@ -2737,7 +3685,7 @@
             prefs.opacity = style.bgOpacity;
             prefs.weight = style.fontWeight;
             prefs.windowStyle = localStorage.getItem('cinesrc-subtitle-style');
-            prefs.liftPx = ![100,-25].includes(style.textLift) || localStorage.getItem('im-cine-position') === String(style.textLift) ?
+            prefs.liftPx = hasCinePosition(style.textLift,localStorage.getItem('im-cine-position')) ?
               style.textLift : undefined;
             updateSharedStyle(prefs,{...prefs.vid,'--sub-color':style.subtitleColor,'--sub-scale':String(style.fontSize),
               '--sub-family':style.subtitleFont === 'default' ? 'inherit' : style.subtitleFont});
@@ -2755,6 +3703,11 @@
     const label = t => String(t.label || '').split(' — ')[0].trim().toLowerCase();
     const exact = tracks.findIndex(t => t.language === prefs.language);
     if (exact >= 0) return exact + 1;
+    const tag = captionCode(prefs.language);
+    if (tag?.includes('-')) {
+      const regional = tracks.findIndex(t => captionCode(t.language) === tag || captionCode(label(t)) === tag);
+      if (regional >= 0) return regional + 1;
+    }
     const name = (prefs.label || prefs.language).toLowerCase();
     const named = tracks.findIndex(t => label(t) === name);
     if (named >= 0) return named + 1;
@@ -2806,6 +3759,38 @@
       if (captionSessions.get(v) !== session || v.currentSrc !== session.src ||
           v.srcObject !== session.object || playbackTarget() !== v || v.ended) return;
       if (session.edited && !session.languageEdited && !session.timingEdited && !session.appearanceEdited) return;
+      if (event.data?.directCaptions === true) {
+        session.direct = {after:performance.now()+2500,waitForFile:performance.now()+6500};
+        const list = v.textTracks;
+        const changed = () => {
+          if (captionSessions.get(v) !== session) return;
+          syncNativeCaptions(v,session);
+          if (session.sessionTrack) drawSessionTrack(v,session);
+        };
+        list?.addEventListener?.('change',changed);
+        session.direct.unwatch = () => list?.removeEventListener?.('change',changed);
+        setTimeout(() => {
+          if (captionSessions.get(v) === session && v.currentSrc === session.src) {
+            syncNativeCaptions(v,session);
+            installVidLanguages(v,session);
+          }
+        },0);
+      }
+      if (prefs?.language !== 'off' && validSessionTrack(event.data?.sessionTrack)) {
+        session.sessionTrack = event.data.sessionTrack;
+        session.trackWait = performance.now() + 6000;
+        if (root) {
+          const recovery = new MutationObserver(() => {
+            if (session.overlay?.textContent && providerHasCaptions(v)) {
+              session.overlay.textContent = '';
+              session.rendering = false;
+              placeVidCaptions(v,session);
+            }
+          });
+          recovery.observe(root,{childList:true,subtree:true});
+          session.recovery = recovery;
+        }
+      }
       if (!prefs) {
         session.fresh = true;
         // A provider may have already loaded a saved choice without a click
@@ -2813,6 +3798,7 @@
         if (root || cineSrc || host === 'web.nxsha.app') {
           const sample = () => {
             if (session.sent || session.edited || captionSessions.get(v) !== session || v.ended) return;
+            if (session.direct && !providerHasCaptions(v)) return;
             if (root && !root.querySelector('#ccBtn')?.classList.contains('active') &&
                 !root.querySelector('.jw-row[data-key="off"].active')) return;
             queueCaptionUpdate(v);
@@ -2822,6 +3808,7 @@
         }
         return;
       }
+      if (session.retry?.menu) stopCineRetry(session);
       session.saved = prefs;
       if (session.edited || session.appearanceEdited) {
         session.editDuringLoad = true;
@@ -2831,7 +3818,7 @@
       session.deadline = performance.now() + 10000;
       restoreEpisodeCaptions(v, session);
     };
-    window.parent.postMessage({imEpisodeCaptions:true}, '*', [channel.port2]);
+    window.parent.postMessage({imEpisodeCaptions:true,needSessionTrack:true}, '*', [channel.port2]);
   }
 
   function restoreEpisodeCaptions(v, session) {
@@ -2853,6 +3840,9 @@
       } else if (v.closest('#player.jw')) {
         again = restoreVidCaptions(v, session);
       } else if (prefs.language) {
+        // VidFast draws the language supplied in its URL. Selecting a
+        // native track again can duplicate it or override that choice.
+        if (vidFast && new URL(location.href).searchParams.has('sub')) return;
         const tracks = getTracks(v);
         if (tracks.length) {
           const index = episodeTrack(tracks, prefs);
@@ -2877,12 +3867,92 @@
     picker.root.classList.remove('im-restore-cc');
   }
 
+  function stopCineRetry(session, handOff = false) {
+    const state = session.retry;
+    session.retry = null;
+    const picker = state.menu;
+    if (!picker) return false;
+    if (handOff) {
+      picker.root.classList.remove('im-restore-cc');
+      if (picker.group) session.group = picker.group;
+      return !!cineMenu(picker);
+    }
+    const pending = !cineMenu(picker) && !picker.rows;
+    closeWaveRestore(state);
+    if (pending) {
+      // A slow initial render may complete after the retry timed out.
+      const deadline = performance.now() + 1000;
+      setTimeout(function dismissLate() {
+        if (picker.request !== cineRequest || session.menu || cinePicker) return;
+        const menu = cineMenu(picker);
+        if (menu) dismissCaptionMenu(picker,menu);
+        else if (performance.now() < deadline) setTimeout(dismissLate,80);
+      },80);
+    }
+    return false;
+  }
+
+  // Retry once through the same player's language menu. Never change a
+  // manual choice, force captions on, or retry once the source has changed.
+  function retryCineCaptions(v, title) {
+    const session = captionSession(v);
+    const root = v.closest('media-controller');
+    if (!root || session.retriedFile || session.edited || chosenCaptions.has(v)) return;
+    session.retriedFile = true;
+    const deadline = performance.now() + captionMenuWait;
+    const state = session.retry = {retryTitle:title};
+    setTimeout(function retry() {
+      if (session.retry !== state) return;
+      let again = false;
+      try {
+        if (captionSessions.get(v) !== session || v.currentSrc !== session.src ||
+            v.srcObject !== session.object || v.ended || session.edited || chosenCaptions.has(v) ||
+            document.hidden || osdState.ccOpen || performance.now() >= deadline ||
+            playbackTarget() !== v || session.saved?.language === 'off' ||
+            (!state.selected && getTracks(v).some(t => t.mode !== 'disabled'))) return;
+        if (session.menu || (session.asked && !session.fresh && !session.saved) || !cineTrigger(v)) {
+          again = true;
+          return;
+        }
+        if (!state.saved) {
+          if (cineMenu({root})) return;
+          try {
+            const params = location.href && new URL(location.href).searchParams;
+            if (params?.get('subtitles')?.toLowerCase() === 'off') return;
+            const explicit = params?.get('subtitlelang') || params?.get('subtitlelanguage');
+            const settings = JSON.parse(localStorage?.getItem('cinesrc_player_settings') || '{}');
+            const preferred = JSON.parse(localStorage?.getItem('cinesrc-subtitle-preference') || '{}');
+            if (settings.subtitlesEnabled === false || preferred.forced) return;
+            // A remembered file takes priority over the first release. Its
+            // identity isn't exposed by the picker, so leave that case to CC.
+            if (location.href) {
+              const [,id,season,episode] = playbackKey(location.href).split('/');
+              if (id && localStorage?.getItem(`cinesrc-subtitle-selection:${id}:${season || 'movie'}:${episode || ''}`)) return;
+            }
+            // The provider's fresh-profile default is English.
+            const language = session.saved?.language || explicit || preferred.language || settings.preferredSubtitleLanguage || 'English';
+            if (typeof language !== 'string' || /^off$/i.test(language)) return;
+            state.saved = {language, timing:session.saved?.timing};
+            state.sdh = preferred.sdh === true;
+          } catch (e) { return; }
+        }
+        session.applying = true;
+        again = restoreMovieCaptions(v, state);
+      } finally {
+        session.applying = false;
+        if (again) setTimeout(retry,80);
+        else if (session.retry === state) stopCineRetry(session);
+      }
+    },250);
+  }
+
   function restoreMovieCaptions(v, session) {
     const prefs = session.saved;
     const picker = session.menu || {root:v.closest('media-controller'),restoring:true};
     const menu = cineMenu(picker);
     if (!session.menu) {
       if (menu) return false;
+      picker.request = ++cineRequest;
       session.menu = picker;
       picker.root.classList.add('im-restore-cc');
       cineTrigger(v).click();
@@ -2900,16 +3970,31 @@
           if (index < 0 || choices.length === 1) {
             if (!picker.waitUntil) picker.waitUntil = performance.now() + captionMenuWait;
             if (performance.now() < picker.waitUntil) return true;
-          } else if (choices[0].selected && !picker.ready && !picker.attempts) {
+          } else if (session.retryTitle && (!choices[index].multiple || choices[index].selected ||
+              !choices[0].selected)) return false;
+          else if (session.retryTitle && picker.attempts) return true;
+          else if (choices[0].selected && !picker.ready && !picker.attempts) {
             picker.ready = true;
             return true;
           } else if (!choices[index].selected && (picker.attempts || 0) < 2) {
             picker.attempts = (picker.attempts || 0) + 1;
+            picker.group = choices[index].label;
             choices[index].button.click();
             return true;
           }
         } else if (picker.attempts && !choices.some(row => row.selected)) {
-          choices[0].button.click();
+          let choice = choices[0];
+          if (session.retryTitle) {
+            // The automatic choice uses the first matching release. Skip
+            // duplicate rows and partial tracks, including signs and songs.
+            const full = choices.filter(row => !row.button.disabled &&
+              !/\b(forced|commentary|signs\s*(?:and|&)\s*songs|signs only|foreign parts)\b/i.test(row.label) &&
+              /\b(sdh|hearing.impaired)\b/i.test(row.label) === session.sdh);
+            choice = full.find(row => row.label && row.label !== full[0].label);
+            if (!choice) return false;
+            session.retryTitle.textContent = 'Trying another subtitle file…';
+          }
+          choice.button.click();
         }
         session.selected = true;
       }
@@ -3130,42 +4215,56 @@
     if (v.currentSrc !== src || chosenCaptions.has(v) || captionSessions.get(v)?.saved ||
         osdState.ccOpen || playbackTarget() !== v) return;
     const tracks = getTracks(v);
-    const idx = caption === 'off' ? 0 : tracks.findIndex(t =>
-      languageCode(t.language) === caption || t.label === caption) + 1;
-    if (tracks.length && (idx || caption === 'off')) {
+    const idx = episodeTrack(tracks,{language:caption});
+    if (tracks.length && idx >= 0) {
       chosenCaptions.set(v, caption);
       applyTrackChoice(v, tracks, idx, usesCustomCaptions(v, tracks));
     } else if (performance.now() < deadline) {
       setTimeout(() => restoreCaptions(v, src, caption, deadline), 250);
     }
   }
+  const offscreenStarts = new WeakMap();
   function reportPosition(v, force = false) {
     if (window === window.top || v.seeking || v.readyState < 2 ||
         !Number.isFinite(v.duration) || v.duration < 120 || !Number.isFinite(v.currentTime)) return;
     const at = Math.floor(v.currentTime);
     const prev = positions.get(v);
+    const sameSource = prev && prev.src === v.currentSrc && prev.object === v.srcObject;
     const paused = TV && !!v.paused;
-    if (!force && prev && prev.src === v.currentSrc && prev.paused === paused && Math.abs(prev.at - at) < 2) return;
+    // A frame can become visible just before its queued resume lookup runs.
+    // Don't overwrite the saved time with its first couple of seconds.
+    if (sameSource && prev.pending && !prev.cancelled &&
+        (at <= 4 || (prev.deferred && Math.abs(prev.at - at) <= 4))) return;
+    if (!force && sameSource && prev.paused === paused && Math.abs(prev.at - at) < 2) return;
     if (playbackTarget() !== v) return;
-    const item = {src:v.currentSrc, at, paused};
+    // If playback started at the beginning while clipped, the first
+    // visible update may be past the normal four-second resume window.
+    const start = offscreenStarts.get(v);
+    offscreenStarts.delete(v);
+    const deferred = at > 4 && start && start.src === v.currentSrc && start.object === v.srcObject;
+    const item = {src:v.currentSrc, object:v.srcObject, at, paused, deferred};
     positions.set(v, item);
     const data = {imPosition:at, lengthSeconds:Math.round(v.duration)};
     if (paused) data.paused = true;
     if (chosenCaptions.has(v)) data.caption = chosenCaptions.get(v);
-    if (at > 4 || (prev && prev.src === item.src)) {
+    if ((at > 4 && !deferred) || sameSource) {
       window.parent.postMessage(data, '*');
       return;
     }
     const channel = new MessageChannel();
-    const close = () => channel.port1.close();
-    const expiry = setTimeout(close, 2000);
+    item.pending = true;
+    const wasPaused = v.paused;
+    const close = () => { item.pending = false; channel.port1.close(); };
+    const expiry = setTimeout(close, 3000);
     channel.port1.onmessage = event => {
       clearTimeout(expiry);
       close();
       const state = event.data;
       const resume = Number.isInteger(state) ? state : state && state.at;
       if (!Number.isInteger(resume) || resume >= v.duration - 10 || v.currentSrc !== item.src ||
-          v.currentTime > 4 || v.seeking || playbackTarget() !== v) return;
+          item.cancelled || v.srcObject !== item.object || positions.get(v) !== item || document.hidden ||
+          v.ended || (!wasPaused && v.paused) || v.seeking || playbackTarget() !== v ||
+          (deferred ? Math.abs(v.currentTime - at) > 4 || resume <= v.currentTime : v.currentTime > 4)) return;
       if (state.caption) restoreCaptions(v, item.src, state.caption, performance.now() + 6000);
       if (resume >= 10) try { v.currentTime = resume; } catch (e) {}
       if (state.paused === true) v.pause();
@@ -3173,10 +4272,9 @@
     window.parent.postMessage(data, '*', [channel.port2]);
   }
 
-  function receivePosition(event) {
+  function receivePosition(event, frame) {
     const at = event.data.imPosition, duration = event.data.lengthSeconds;
     const port = event.ports && event.ports[0];
-    const frame = playbackTarget();
     if (!frame || frame.tagName !== 'IFRAME' || frame.contentWindow !== event.source ||
         !Number.isInteger(duration) || duration < 120 || at < 0 || at > duration) return;
     const caption = typeof event.data.caption === 'string' ? event.data.caption.slice(0,64) : '';
@@ -3252,7 +4350,8 @@
     if (osdCcHeading.textContent !== heading) osdCcHeading.textContent = heading;
     if (osdCcHint.textContent !== hint) osdCcHint.textContent = hint;
     const opts = picker ? picker.rows.map(row => row.label) :
-      ['Off'].concat(tracks.map((t, idx) => t.label || t.language || ('Track ' + (idx + 1))));
+      ['Off'].concat(tracks.map((t, idx) => (t.label || t.language || ('Track ' + (idx + 1))) +
+        (tracks.provider?.includes(t) ? ' · Player' : '')));
     if (picker) activeCc = picker.active;
     if (!opts.length) opts.push('Loading subtitles…');
     const key = activeCc + '|' + opts.join('\0');
@@ -3340,7 +4439,7 @@
     osdBarWrap.style.boxShadow = onScrub ? '0 0 0 0.45vh rgba(255,255,255,0.85)' : 'none';
     osdThumb.style.display = onScrub ? 'block' : 'none';
 
-    const tracks = cachedTracks || getTracks(v);
+    const tracks = cachedTracks || osdTracks(v);
     const custom = usesCustomCaptions(v, tracks);
     if (vidPicker && !tracks.panel) { vidPicker = null; osdState.ccOpen = false; }
     if (vidPicker) {
@@ -3349,7 +4448,7 @@
     else if (!cinePicker) refreshTrackFocus(tracks, custom);
     const activeCc = activeTrackIndex(tracks, custom);
     const canChooseCc = tracks.length > 0 || !!cineTrigger(v);
-    const ccLabel = activeCc > 0
+    const ccLabel = tracks.appCaption ? 'CC: ' + languageName(tracks.appCaption) : activeCc > 0
       ? ('CC: ' + (tracks[activeCc - 1].label || tracks[activeCc - 1].language || 'On'))
       : canChooseCc ? 'CC: ' + (waveCaptions.get(v) || 'Off') : osdServer ? 'CC: No tracks' : 'CC unavailable';
     const rate = v.playbackRate || 1;
@@ -3448,6 +4547,7 @@
   }
 
   function handleTvKey(key, outer, media, active) {
+    introInput();
     // Players mount hundreds of visible and hidden menu nodes. While scrolling
     // its light-DOM list, check the video stack without walking every node for
     // shadow roots. Selection and transport still recheck the whole tree.
@@ -3514,7 +4614,7 @@
           return;
         }
       }
-      const tracks = getTracks(v);
+      const tracks = osdTracks(v);
       const custom = usesCustomCaptions(v, tracks);
       // Keep CC at the same remote position even while a server is
       // missing tracks. OK should never accidentally change speed.
@@ -3658,10 +4758,15 @@
       document.documentElement.classList.toggle('im-fs', inFullscreen);
     }
     syncEmbedWaveUi();
+    refreshCaptionLayers();
     syncPromptObserver();
     syncPromptHighlight();
-    if (inFullscreen && document.activeElement && typeof document.activeElement.blur === 'function') {
-      document.activeElement.blur();
+    // A fast failure can put focus on Retry before Android confirms fullscreen.
+    // Keep the remote on the selected prompt or server picker button.
+    const focused = document.activeElement;
+    if (inFullscreen && typeof focused?.blur === 'function' &&
+        !(TV && window === window.top && focused.closest?.('.im-startup'))) {
+      focused.blur();
     }
     if (!inFullscreen) {
       hide();
@@ -3692,29 +4797,36 @@
     }
   }
   window.__imFs = setFullscreen;
+  document.addEventListener('fullscreenchange',refreshCaptionLayers,true);
+  document.addEventListener('webkitfullscreenchange',refreshCaptionLayers,true);
 
   // A scripted Play after a series transition can only enter the site's
   // expanded view on some WebViews. Android sends ordinary keys in that view.
   if (TV && window === window.top && host === 'intomovies.vercel.app') {
-    window.addEventListener('keydown', event => {
-      if (!inFullscreen || fullscreenTarget() || event.defaultPrevented ||
-          !document.querySelector('[data-tv-fullscreen]') || document.querySelector('[data-tv-dialog]')) return;
-      const key = {ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',
-        Enter:'ok',Escape:'back',MediaPlayPause:'media_toggle',MediaPlay:'media_play',MediaPause:'media_pause'}[event.key];
-      if (!key) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      // The old player may have left focus on the page body. In that
-      // case the site's watch-page handler never receives a Back key.
+    function expandedKey(key) {
+      if (!inFullscreen || fullscreenTarget() || !document.querySelector('[data-tv-fullscreen]') ||
+          document.querySelector('[data-tv-dialog]')) return false;
       if (key === 'back' && !childOsdOpen && !osdState.visible) {
         if (!window.__imStartup?.key?.(key)) ensureExitSiteFullscreen();
-        return;
-      }
-      handleTvKey(key, true);
+      } else handleTvKey(key, true);
+      return true;
+    }
+    // Pointer taps can leave focus in a child frame. Android can still call
+    // the top window directly, even when Escape would go only to that frame.
+    window.__imExpandedBack = () => expandedKey('back');
+    window.addEventListener('keydown', event => {
+      if (event.defaultPrevented) return;
+      const key = {ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',
+        Enter:'ok',Escape:'back',MediaPlayPause:'media_toggle',MediaPlay:'media_play',MediaPause:'media_pause',
+        MediaFastForward:'media_fwd',MediaRewind:'media_back'}[event.key];
+      if (!key || !expandedKey(key)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }, true);
   }
 
   function mediaCommand(cmd, outer) {
+    introInput();
     const media = queryAllDeep('video, iframe');
     // Leaving the app must silence even hidden or previously active players.
     if (cmd === 'pause') {
@@ -3756,6 +4868,7 @@
   const pipCaptions =
     'video::-webkit-media-text-track-container{display:none!important}' +
     'video::cue{color:transparent!important;background:transparent!important;text-shadow:none!important}' +
+    '.im-session-captions,.im-vid-language,.art-subtitle,.jw-subs,[data-media-captions],' +
     '.jw-captions,.jw-text-track-display,.vjs-text-track-display,.plyr__captions,' +
     '.shaka-text-container,[style*="--subtitle-overlay-bottom"]>div{visibility:hidden!important;opacity:0!important}';
   const pipLayout =
@@ -3944,7 +5057,10 @@
     if (activePlaying(active) && (window !== window.top || inWatchPlayer(active))) pipMedia = active;
     else if (pipMedia && !pipMedia.isConnected) pipMedia = null;
     if (window !== window.top || !window.imInlinePip) return;
-    const ready = !!(!inFullscreen && activePlaying(active) && inWatchPlayer(active));
+    // A fullscreen episode can be held by the page after Android's custom
+    // view closes. Only the playing replacement can opt back into PiP.
+    const pagePlayer = !inFullscreen || document.documentElement.classList.contains('im-phone-fullscreen');
+    const ready = !!(pagePlayer && activePlaying(active) && inWatchPlayer(active));
     if (ready !== inlineReady) {
       inlineReady = ready;
       window.imInlinePip.postMessage(ready ? 'playing' : 'idle');
@@ -4129,15 +5245,15 @@
 
   // During a fade-in, a wrapper can temporarily have no visible child.
   // Wait only for the reporting frame, never for a competing player.
-  function childStarted(frame, active, port) {
+  function whenChildVisible(frame, active, port, deliver) {
     const source = frame.contentWindow, src = frame.src;
     let left = 25;
     function relay(target) {
       if (target === frame) {
-        reportStarted(frame, port && startupSound(frame, port));
+        deliver(frame);
       } else if (!target && left-- > 0 && !document.hidden) {
         setTimeout(() => {
-          if (frame.isConnected === false || frame.contentWindow !== source ||
+          if (document.hidden || frame.isConnected === false || frame.contentWindow !== source ||
               frame.src !== src || !playingChildren.has(source)) return port?.close();
           const current = playbackTarget();
           if (current === frame) syncPlaying(current);
@@ -4146,6 +5262,20 @@
       } else port?.close();
     }
     relay(active);
+  }
+
+  // The first picture, resume lookup and subtitle lookup travel separately.
+  // Give requests the same fade window. Ordinary progress writes never wait.
+  function routeStartupRequest(event, deliver) {
+    const port = event.ports?.[0];
+    const media = queryAllDeep('video, iframe');
+    const active = playbackTarget(media);
+    if (active?.tagName === 'IFRAME' && active.contentWindow === event.source) return deliver(active);
+    if (!active && port && playingChildren.has(event.source)) {
+      const child = childFrame(event.source, media, false);
+      if (child) return whenChildVisible(child, active, port, deliver);
+    }
+    port?.close();
   }
   // 'play' can fire before the provider has fetched any media. Only forward
   // 'playing' along the active frame chain to finish the watch-page timer.
@@ -4176,6 +5306,9 @@
     }
     const media = queryAllDeep('video, iframe');
     const active = playbackTarget(media);
+    if (!TV && e.type === 'playing' && active !== e.target && e.target.currentTime <= 4) {
+      offscreenStarts.set(e.target,{src:e.target.currentSrc,object:e.target.srcObject});
+    }
     syncPlaying(active, media);
     if (active === e.target) confirmStart(active);
   }
@@ -4416,6 +5549,10 @@
   window.addEventListener('message', e => {
     if (!e.data) return;
     if (e.source === window.parent) {
+      if (e.data.imIntroCancel === true) {
+        introInput();
+        return;
+      }
       // VidSrc wrappers forward messages to their own children. Only our relay
       // should route remote presses, once per WebView key and to the active frame.
       if (window !== window.parent && (typeof e.data.imTvKey === 'string' ||
@@ -4442,6 +5579,14 @@
       }
       return;
     }
+    if (e.data.imSessionTrack && window === window.top && host === 'intomovies.vercel.app') {
+      const frame = playbackTarget();
+      if (e.isTrusted && frame?.tagName === 'IFRAME' && frame.contentWindow === e.source &&
+          validSessionTrack(e.data.imSessionTrack)) {
+        window.__imStartup?.storeSessionTrack?.(frame,e.origin,e.data.key,e.data.imSessionTrack);
+      }
+      return;
+    }
     if (e.data.imCaptionUpdate) {
       const frame = playbackTarget();
       if (frame?.tagName !== 'IFRAME' || frame.contentWindow !== e.source) return;
@@ -4455,15 +5600,37 @@
       }
       return;
     }
+    if (e.data.imFindCaptions && e.isTrusted && e.ports?.length === 1) {
+      const port = e.ports[0];
+      routeStartupRequest(e,frame => {
+        const {language,duration} = e.data.imFindCaptions;
+        if (window !== window.top) {
+          window.parent.postMessage({imFindCaptions:{language,duration}},'*',[port]);
+        } else if (e.origin === 'https://vidsrc.to' && window.__imStartup?.lookupVidCaptions) {
+          window.__imStartup.lookupVidCaptions(frame,{language,duration})
+            .then(file=>port.postMessage(file)).finally(()=>port.close());
+        } else port.close();
+      });
+      return;
+    }
     if (e.data.imEpisodeCaptions === true && e.ports?.length === 1) {
-      const port = e.ports[0], frame = playbackTarget();
-      if (frame?.tagName !== 'IFRAME' || frame.contentWindow !== e.source) return port.close();
-      if (window !== window.top) window.parent.postMessage({imEpisodeCaptions:true}, '*', [port]);
-      else {
-        const prefs = window.__imStartup?.episodeCaptions?.(frame, () => captionPreferences(frame.src) || null);
-        if (prefs !== undefined) port.postMessage(prefs);
-        port.close();
-      }
+      const port = e.ports[0];
+      routeStartupRequest(e, frame => {
+        const needSessionTrack = e.data.needSessionTrack === true;
+        if (window !== window.top) window.parent.postMessage({imEpisodeCaptions:true,needSessionTrack}, '*', [port]);
+        else {
+          const prefs = window.__imStartup?.episodeCaptions?.(frame, () => captionPreferences(frame.src) || null);
+          const vidSrc = needSessionTrack && e.isTrusted && e.origin === 'https://vidsrc.to';
+          const file = vidSrc && window.__imStartup?.sessionTrack?.(frame);
+          const directCaptions = !!(vidSrc && window.__imStartup?.vidCaptionKey?.(frame));
+          if (file && (!prefs?.language || captionLanguageMatches(file.language,prefs.language))) {
+            port.postMessage({...prefs,sessionTrack:file,directCaptions});
+          } else if (directCaptions) {
+            port.postMessage({...prefs,directCaptions});
+          } else if (prefs !== undefined) port.postMessage(prefs);
+          port.close();
+        }
+      });
       return;
     }
     if (e.data.imLanguage === true && e.ports && e.ports.length === 1) {
@@ -4482,7 +5649,7 @@
       return;
     }
     if (Number.isInteger(e.data.imPosition)) {
-      receivePosition(e);
+      routeStartupRequest(e, frame => receivePosition(e,frame));
       return;
     }
     if (TV && backRequest && backRequest.result === null && backRequest.child === e.source &&
@@ -4490,6 +5657,24 @@
       const active = largestPlayerMedia(queryAllDeep('video, iframe'), true);
       // Never exit a replacement player on a late reply from the old one.
       answerBack(!active || active.contentWindow !== e.source || e.data.handled);
+      return;
+    }
+    if (e.data.imIntroCheck === true && e.isTrusted && e.ports?.length === 1) {
+      const port = e.ports[0], finish = e.data.finish === true;
+      const active = playbackTarget();
+      const child = introChild;
+      introChild = null;
+      if (!document.hidden && pipMode === 'off' && active?.tagName === 'IFRAME' &&
+          active.contentWindow === e.source && (!finish || (child?.source === e.source &&
+          child.frame === active && child.src === active.src && performance.now()-child.start < 7000))) {
+        if (!finish) introChild = {frame:active,source:e.source,src:active.src,start:performance.now()};
+        if (window !== window.top) {
+          window.parent.postMessage({imIntroCheck:true,finish},'*',[port]);
+          return;
+        }
+        port.postMessage(canSkipOpening(active));
+      } else port.postMessage(false);
+      port.close();
       return;
     }
     if (e.data.imStallCheck === true && e.ports && e.ports.length === 1) {
@@ -4530,7 +5715,9 @@
         if (window === window.top && window.__imStartup) {
           reportStarted(childFrame(e.source, media, false), e.ports?.[0]);
         } else if (window !== window.top) {
-          childStarted(childFrame(e.source, media, false), active, e.ports?.[0]);
+          const port = e.ports?.[0];
+          whenChildVisible(childFrame(e.source, media, false), active, port,
+            frame => reportStarted(frame, port && startupSound(frame, port)));
         }
       }
       // VidSrc can replace the landing document after the last load query.
@@ -4756,8 +5943,7 @@
         });
         row.addEventListener('click', () => {
           if (!input.isConnected) return;
-          commitPhoneSearch(input, it.title);
-          if (window.__imSearch) window.__imSearch.followSelection(it, false);
+          commitPhoneSearch(input, it.title, true, it);
         });
         suggestDrop.appendChild(row);
       });
@@ -4775,13 +5961,33 @@
       return box.querySelector('input');
     }
 
-    function commitPhoneSearch(input, value) {
+    // Once the keyboard is down, Android Back should dismiss search before
+    // leaving the page. Remove the draft before a pending blur can submit it.
+    window.__imCancelPhoneSearch = () => {
+      window.__imSearch?.cancelPoster?.();
+      const draft = document.querySelector('.search-box .im-phone-draft');
+      if (!draft && !suggestDrop?.classList.contains('open')) return false;
+      if (draft) endDraft(draft);
+      hidePhoneSuggest();
+      return true;
+    };
+
+    function commitPhoneSearch(input, value, explicit, choice) {
       const field = input.classList.contains('im-phone-draft') ? endDraft(input) : input;
-      if (field && field.isConnected) {
+      let back;
+      if (field?.isConnected) {
         if (field.value !== value) setReactInputValue(field, value);
+        else if (explicit && value.trim()) back = document.querySelector('.watch-page .back-button');
         field.blur();
       }
       hidePhoneSuggest();
+      // A remake can share the current query. React ignores an unchanged
+      // input, so return to the existing results before following its ID.
+      if (back) {
+        if (choice?.focusKey === new URL(window.location.href).searchParams.get('watch')) return;
+        back.click();
+      }
+      if (choice) window.__imSearch?.followSelection(choice, false);
     }
 
     function bindPhoneInput(input, searchBox) {
@@ -4834,8 +6040,8 @@
           else reopen();
         });
       }
-      const submit = () => {
-        if (draft && input.isConnected) commitPhoneSearch(input, input.value);
+      const submit = (explicit = false) => {
+        if (draft && input.isConnected) commitPhoneSearch(input, input.value, explicit);
         else hidePhoneSuggest();
       };
       input.addEventListener('keydown', (e) => {
@@ -4852,11 +6058,11 @@
           hidePhoneSuggest();
         } else if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Search') {
           if (draft) e.preventDefault();
-          submit();
+          submit(true);
         }
       });
       // Clearing a search field also fires 'search'. Keep an empty draft editable.
-      input.addEventListener('search', () => { if (input.value) submit(); });
+      input.addEventListener('search', () => { if (input.value) submit(true); });
       // The buttons live under body, but focus inside the list is still editing.
       function onBlur() {
         setTimeout(() => {

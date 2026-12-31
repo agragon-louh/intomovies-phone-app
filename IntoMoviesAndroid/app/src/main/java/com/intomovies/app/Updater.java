@@ -332,9 +332,17 @@ final class Updater {
     static final class CheckSchedule {
         private static final long COOLDOWN_MS = 5L * 60 * 1000;
         private long nextCheck;
-        private boolean checking, retryPending;
+        private boolean checking, retryPending, failed;
 
         boolean fresh(long now) { return now < nextCheck; }
+
+        // A delayed Android confirmation needs a fresh offer. Keep its Update
+        // button usable and show why the installer hasn't opened yet.
+        int confirmationMessage(boolean pending) {
+            if (!pending) return 0;
+            if (checking) return R.string.update_checking;
+            return failed ? R.string.update_check_failed : 0;
+        }
 
         boolean start(long now) { return start(now, false); }
 
@@ -349,11 +357,18 @@ final class Updater {
         }
 
         boolean finish(boolean success, long now) {
+            return finish(success, now, false, false);
+        }
+
+        boolean finish(boolean success, long now, boolean staged, boolean followUp) {
             if (success) nextCheck = now + COOLDOWN_MS;
             checking = false;
-            boolean followUp = retryPending && !success;
+            failed = !success;
+            // A staged download gets one automatic retry. A new Try again
+            // during that check still deserves a retry if the check fails.
+            boolean retry = !success && (retryPending || (staged && !followUp));
             retryPending = false;
-            return followUp;
+            return retry;
         }
     }
 
@@ -367,6 +382,7 @@ final class Updater {
     private void checkForUpdate(boolean retry, boolean followUp) {
         if (!resumed || gone()) return;
         if (!checks.start(SystemClock.elapsedRealtime(), retry)) return;
+        if (state == AVAILABLE) refreshOfferText();
         bg.execute(() -> {
             try {
                 Update u = Update.from(new JSONObject(Net.fetchText(RemoteConfig.UPDATE_JSON, 64 * 1024)));
@@ -380,9 +396,9 @@ final class Updater {
     // Publish freshness and the corresponding offer together on the UI thread.
     private void finishCheck(Update u, Exception error, boolean followUp) {
         if (gone()) return;
-        boolean retry = checks.finish(u != null, SystemClock.elapsedRealtime());
         boolean staged = resumed && !videoMode && state == DOWNLOADING && currentDownload != null
                 && currentDownload.isReady();
+        boolean retry = checks.finish(u != null, SystemClock.elapsedRealtime(), staged, followUp);
         if (u != null) {
             SharedPreferences.Editor e = prefs.edit();
             if (u.usable()) e.putString("available", u.toJson()); else e.remove("available");
@@ -390,11 +406,13 @@ final class Updater {
             offer(u);
             launchPendingConfirm();
             allowInstallWhenReady();
-        } else if (!followUp && (retry || staged)) {
+        } else if (resumed && retry) {
             checkForUpdate(false, true);
         } else if (staged && cancelDownload()) {
             restoreOffer();
             toast(act.getString(R.string.update_download_failed, Net.plainReason(error)));
+        } else if (state == AVAILABLE) {
+            refreshOfferText();
         }
     }
 
@@ -479,6 +497,12 @@ final class Updater {
         banner = bar;
     }
 
+    private void refreshOfferText() {
+        int message = checks.confirmationMessage(prefs.contains("confirmAt"));
+        if (message != 0) bannerText.setText(message);
+        else bannerText.setText(act.getString(R.string.update_available, available.name));
+    }
+
     private void setState(int s) {
         int prev = state;
         if (prev == INSTALLING) ui.removeCallbacks(installTimeout);
@@ -489,7 +513,7 @@ final class Updater {
         state = s;
         switch (s) {
             case AVAILABLE:
-                bannerText.setText(act.getString(R.string.update_available, available.name));
+                refreshOfferText();
                 updateButton.setVisibility(View.VISIBLE);
                 closeButton.setVisibility(View.VISIBLE);
                 closeButton.setNextFocusLeftId(updateBtnId);

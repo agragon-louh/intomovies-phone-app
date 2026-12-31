@@ -44,6 +44,19 @@ public class MediaKeysTest {
         assertEquals("window.__imTvKey&&window.__imTvKey('ok')", MediaKeys.tvPlayerKeyScript("ok"));
     }
 
+    @Test public void expandedTvPlayerHandlesMediaAndWakeKeysWithoutTakingNavigation() {
+        for (int key : new int[]{KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_CAPTIONS,
+                KeyEvent.KEYCODE_MENU}) {
+            assertEquals(MediaKeys.tvPlayerKeyFor(key), MediaKeys.expandedPlayerKey(key));
+        }
+        for (int key : new int[]{KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_VOLUME_UP}) {
+            assertNull(MediaKeys.expandedPlayerKey(key));
+        }
+    }
+
     @Test public void scriptCallsTheBridgeSafely() {
         assertEquals("window.__imMedia&&window.__imMedia('toggle')", MediaKeys.script("toggle"));
     }

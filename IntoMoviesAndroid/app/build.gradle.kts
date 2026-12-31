@@ -18,8 +18,8 @@ android {
         applicationId = "com.intomovies.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20
-        versionName = "1.2.17"
+        versionCode = 21
+        versionName = "1.2.18"
     }
 
     if (hasReleaseKey) {

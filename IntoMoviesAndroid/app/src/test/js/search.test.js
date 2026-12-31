@@ -319,7 +319,7 @@ test('same-title posters are resolved by type and catalogue ID, with safe metada
 });
 
 // Run the browser-side focus timers deterministically, without a live site.
-function searchPage() {
+function searchPage(history) {
   const listeners = {};
   const win = {addEventListener(type, fn) { listeners[type] = fn; }};
   win.top = win;
@@ -327,6 +327,7 @@ function searchPage() {
   const page = {
     cards: [], watch: null, now: 0,
     querySelector(selector) {
+      if (history && selector.startsWith('.nav-pills')) return {textContent:'History'};
       if (selector === '.movie-grid .poster-button') return this.cards[0];
       return selector.includes('.watch-page') && this.watch && this.watch.isConnected ? this.watch : null;
     },
@@ -345,12 +346,76 @@ function searchPage() {
   const script = require('node:fs').readFileSync(require.resolve('../../main/assets/search.js'), 'utf8');
   require('node:vm').runInNewContext(script, {
     window:win, document:page, location:{hostname:'intomovies.vercel.app'},
+    localStorage:{getItem:key => key === 'intomovies-history' ? JSON.stringify(history) : null},
     Date:{now:() => page.now},
     setTimeout(fn, delay) { timer = {fn, at:page.now + delay}; return timer; },
     clearTimeout(id) { if (timer === id) timer = null; }
   });
-  return {page, follow:win.__imSearch.followSelection, listeners};
+  return {page, win, follow:win.__imSearch.followSelection, schedule:win.__imSearch.schedule, listeners};
 }
+
+test('History suggestions read only watched titles and forget deleted ones while the grid is filtered', async () => {
+  const history = [null, {}, {media:{id:1,media_type:'movie',title:'Alpha 1'}},
+    {media:{id:2,media_type:'tv',name:'Alpha 2'}}, {media:{id:3,media_type:'anime',title:'Alpha 3'}}];
+  const tab = activeTab({querySelector:() => ({textContent:'History'})});
+  assert.equal(tab,'history');
+  let requests = 0;
+  const search = createSearch(async () => { requests++; return []; }, () => []);
+  await search('Alpha 8', [], tab, null, () => {});
+  assert.equal(requests,0);
+  const {page,schedule} = searchPage(history);
+  const results = query => {
+    let rows;
+    schedule(query, null, items => rows=Array.from(items, item=>item.focusKey));
+    page.advance(200);
+    return rows;
+  };
+  assert.deepEqual(results('Alpha 8'),[]);
+  assert.deepEqual(results('Alpha'),['movie-1','tv-2','anime-3']);
+  history.pop();
+  assert.deepEqual(results('Alpha 3'),[]);
+});
+
+test('choosing a History suggestion opens only the matching prefixed card on phone and TV', () => {
+  for (const tv of [false, true]) for (const prefix of ['hist-', 'continue-']) {
+    const {page, schedule, follow} = searchPage([
+      {media:{id:841,media_type:'movie',title:'Dune',release_date:'1984'}}
+    ]);
+    let choice;
+    schedule('Dun', null, items => choice = items[0]);
+    page.advance(200);
+    const actions = [];
+    const poster = (key, year) => ({
+      ...card(prefix + key, year), getClientRects:() => [{}],
+      focus() { actions.push('focus ' + key); }, click() { actions.push('open ' + key); }
+    });
+    page.cards = [poster('movie-438631', 2021), poster('tv-841', 1984)];
+    follow(choice, tv);
+    page.advance(800);
+    assert.deepEqual(actions, []);
+    page.cards.push(poster('movie-841', 1984));
+    page.advance(7000);
+    assert.deepEqual(actions, ['focus movie-841', 'open movie-841']);
+  }
+});
+
+test('recommendation and popular shelves use the same title IDs as search results', async () => {
+  const {page, schedule, follow} = searchPage();
+  page.cards = ['love-movie-841','pop-movie-841','top10-movie-841','ani-anime-841','love-tv-841']
+    .map(id=>card(id,1984));
+  let choices;
+  schedule('Dun',null,items=>{choices=Array.from(items);});
+  page.advance(200);
+  await Promise.resolve();
+  assert.deepEqual(choices.map(it=>it.focusKey),['movie-841','anime-841','tv-841']);
+  const opened = [];
+  page.cards = [card('movie-438631',2021),card('movie-841',1984)].map(el=>({
+    ...el,getClientRects:()=>[{}],focus(){},click(){opened.push(el.getAttribute('data-focus-key'))}
+  }));
+  follow(choices[0],true);
+  page.advance(7500);
+  assert.deepEqual(opened,['movie-841']);
+});
 
 test('an explicit suggestion opens the correct catalogue item once and ignores a remake', () => {
   const {page, follow} = searchPage();
@@ -407,6 +472,48 @@ test('Done needs current results before focusing an unrelated title', () => {
   page.cards = [replacement];
   page.advance(250);
   assert.equal(page.focused, replacement);
+});
+
+test('Android TV Back cancels pending poster focus and opening even without a DOM keydown', () => {
+  const {page, win, follow} = searchPage();
+  const tab = {
+    textContent:'Movies', getClientRects:() => [{}], closest:s => s === '.site-header',
+    matches:s => s.includes('aria-current'), focus() { page.activeElement = this; }
+  };
+  Object.assign(page, {
+    readyState:'loading', documentElement:{appendChild(){}, classList:{contains:() => true}},
+    createElement:() => ({}), addEventListener(){},
+    querySelector:s => s.startsWith('.nav-pills') ? tab : null
+  });
+  Object.assign(win, {document:page, scrollTo(){}});
+  const boot = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  require('node:vm').runInNewContext(boot, {
+    document:page, window:win, location:{hostname:'intomovies.vercel.app'}, MutationObserver:class {observe(){}}
+  });
+  const poster = id => ({
+    ...card(id, 1984), isConnected:true, getClientRects:() => [{}],
+    closest:s => s === 'main' ? {} : null, focus() { page.activeElement = this; },
+    click() { assert.fail('Back must cancel the pending selection'); }
+  });
+  const old = poster('movie-1');
+  page.cards = [old];
+  follow({title:'Dun'}, true);
+  page.advance(500);
+  assert.equal(page.activeElement, old);
+  assert.equal(win.__imBackToTabs(), true);
+  assert.equal(page.activeElement, tab);
+  old.isConnected = false;
+  page.cards = [poster('movie-841')];
+  page.advance(7000);
+  assert.equal(page.activeElement, tab);
+
+  // Back can also arrive before an explicit selection finds its result.
+  page.cards = [];
+  follow({title:'Dune', focusKey:'movie-841'}, true);
+  assert.equal(win.__imBackToTabs(), false);
+  page.cards = [poster('movie-841')];
+  page.advance(7000);
+  assert.equal(page.activeElement, tab);
 });
 
 test('Done leaves a replacement alone after the viewer moves focus or the retry window expires', () => {

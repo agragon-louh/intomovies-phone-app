@@ -27,6 +27,65 @@ test('runtime recovery accepts only a matching movie and positive whole minutes'
   assert.equal(movieMinutes(null, '940009'), 0);
 });
 
+test('TV preview exposes the facts and only one copy of the synopsis to screen readers', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  function element() {
+    const attrs = {}, classes = new Set(), children = [];
+    return {
+      classList: {
+        contains: name => classes.has(name),
+        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }
+      },
+      setAttribute(name, value) { attrs[name] = value; },
+      getAttribute(name) { return attrs[name]; },
+      appendChild(child) { children.push(child); },
+      get firstChild() { return children[0]; },
+      get lastChild() { return children.at(-1); },
+      querySelector(selector) { return children.find(child => '.' + child.className === selector); }
+    };
+  }
+  const art = element(), play = element(), page = element(), synopsis = {textContent:'Short synopsis.'};
+  play.className = 'big-play';
+  art.appendChild(play);
+  const child = art.querySelector;
+  art.querySelector = selector => selector === '.big-play:not(:disabled)' ? !play.disabled && play : child(selector);
+  const nodes = {
+    '.watch-page .back-button': {}, '.watch-page .im-title': {},
+    '.watch-page h1': {textContent:'Film', closest:() => page},
+    '.watch-page .detail-meta': {childNodes:[{nodeType:3,nodeValue:'120 min'}]},
+    '.detail-art': art, '.watch-page .synopsis': synopsis
+  };
+  const document = {
+    documentElement:element(), readyState:'complete', createElement:element,
+    addEventListener(){}, querySelector:s => nodes[s], querySelectorAll:() => []
+  };
+  const window = {document, addEventListener(){}};
+  window.top = window;
+  require('node:vm').runInNewContext(source, {
+    window, document, location:{hostname:'intomovies.vercel.app', search:'?watch=movie-1'}, URLSearchParams,
+    MutationObserver:class {observe(){}}, requestAnimationFrame:fn => fn()
+  });
+  const about = art.querySelector('.im-about');
+  assert.match(about.firstChild.textContent, /120 min/);
+  assert.notEqual(about.getAttribute('aria-hidden'),'true');
+  assert.equal(page.classList.contains('im-complete'),true);
+  assert.notEqual(about.lastChild.getAttribute('aria-hidden'),'true');
+  assert.equal(about.lastChild.textContent, synopsis.textContent);
+  synopsis.textContent = 'A longer sentence. '.repeat(30);
+  window.__imRefreshHistory();
+  assert.equal(page.classList.contains('im-complete'),false);
+  assert.notEqual(about.getAttribute('aria-hidden'),'true');
+  assert.equal(about.lastChild.getAttribute('aria-hidden'),'true');
+  delete nodes['.watch-page .synopsis'];
+  window.__imRefreshHistory();
+  assert.equal(about.lastChild.textContent, '');
+  assert.match(about.firstChild.textContent, /120 min/);
+  assert.notEqual(about.getAttribute('aria-hidden'),'true');
+  play.disabled = true;
+  window.__imRefreshHistory();
+  assert.equal(about.getAttribute('aria-hidden'),'true');
+});
+
 test('at document start nothing needs a reload', () => {
   assert.strictEqual(needsReload(false, null, '1'), false);
   assert.strictEqual(needsReload(undefined, null, '1'), false);
@@ -89,6 +148,64 @@ test('stripSearchSuffix removes permanent Search: query text while leaving plain
   assert.strictEqual(stripSearchSuffix('Search: batman'), 'Search');
   assert.strictEqual(stripSearchSuffix('Search'), 'Search');
   assert.strictEqual(stripSearchSuffix(''), '');
+});
+
+test('TV History and My List each expose their own remove action even when a card is reused', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../../main/assets/tvboot.js'), 'utf8');
+  for (const first of ['History','My List']) {
+    let tab = first;
+    const clicks = [];
+    const focused = [];
+    const target = name => ({
+      textContent:name, getClientRects:()=>[{}], focus:()=>focused.push(name),
+      closest:s => name !== 'poster' && s === '.site-header', matches:()=>false,
+      getBoundingClientRect:()=>({top:120, bottom:300}), scrollIntoView(){}
+    });
+    const card = {
+      nextElementSibling:{querySelector:() => target('poster')},
+      appendChild(button) {
+        assert.equal(this.remove, undefined);
+        this.remove = button;
+        button.parentElement = this;
+        button.remove = () => { delete this.remove; };
+      },
+      querySelector(selector) {
+        if (selector === '.im-remove') return this.remove;
+        const history = selector === '.remove-button';
+        if (!history && selector !== '.save-button.saved:not(.remove-button)') return null;
+        return {getAttribute:() => history ? 'Remove Alpha' : null, click:()=>clicks.push(history?'History':'My List')};
+      }
+    };
+    const document = {
+      readyState:'complete', documentElement:{appendChild(){},classList:{contains:()=>true}},
+      querySelector(s) {
+        if (s === '.movie-grid') return {querySelectorAll:()=>[card]};
+        if (s === '.nav-pills [aria-current="page"]') return target(tab);
+        return null;
+      },
+      createElement:()=>({setAttribute(name,value){this[name]=value;}, addEventListener(name,fn){this[name]=fn;}}),
+      querySelectorAll:()=>[], addEventListener(){}
+    };
+    const window = {document,innerHeight:720,scrollTo(){},addEventListener(){}};
+    window.top=window;
+    require('node:vm').runInNewContext(source,{
+      window, document, location:{hostname:'intomovies.vercel.app'},
+      MutationObserver:class {observe(){}}, requestAnimationFrame:fn=>fn(), setTimeout(){}, clearTimeout(){}
+    });
+    window.__imRefreshHistory();
+    assert.equal(card.remove.textContent,'Remove from '+tab);
+    card.remove.click();
+    assert.deepEqual(clicks,[tab]);
+    assert.deepEqual(focused,['poster']);
+    card.nextElementSibling = null;
+    tab = first === 'History' ? 'My List' : 'History';
+    window.__imRefreshHistory();
+    assert.equal(card.remove.textContent,'Remove from '+tab);
+    assert.equal(card.remove['aria-label'] || card.remove.textContent, tab === 'History' ? 'Remove Alpha' : 'Remove from My List');
+    card.remove.click();
+    assert.deepEqual(clicks,[first,tab]);
+    assert.deepEqual(focused,['poster',tab]);
+  }
 });
 
 test('only the last unmoved Up at the top can transfer focus to the banner', () => {

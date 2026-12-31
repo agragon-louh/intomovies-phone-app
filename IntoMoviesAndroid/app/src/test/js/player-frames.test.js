@@ -9,7 +9,7 @@ function el(tag, extra = {}) {
   return Object.assign({
     tagName: tag.toUpperCase(), style: {}, children: [],
     classList: {
-      add: k => classes.add(k), contains: k => classes.has(k), remove: k => classes.delete(k),
+      add: k => classes.add(k), contains: k => classes.has(k), remove: (...keys) => keys.forEach(k=>classes.delete(k)),
       toggle(k, on) { if (on) classes.add(k); else classes.delete(k); }
     },
     getAttribute: () => null, setAttribute() {}, checkVisibility: () => true,
@@ -24,7 +24,7 @@ function el(tag, extra = {}) {
   }, extra);
 }
 
-function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports, search = '', localStorage) {
+function make(tv = true, parent, phoneSearch = false, hostname = 'player.example', pipReports, search = '', localStorage, response, pathname = '/') {
   const nodes = [];
   const document = el('doc', {
     body: el('body'), head: el('head'), documentElement: el('html'),
@@ -33,7 +33,12 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
       return nodes.filter(n => s === '*' || s.split(', ').includes(n.tagName.toLowerCase()));
     }
   });
-  const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920});
+  const window = el('window', {__imTv:tv, document, innerHeight:1080, innerWidth:1920, Response:response});
+  window.Element = class {
+    attachShadow() {
+      return el('shadow-root', {host:this, querySelectorAll:()=>[]});
+    }
+  };
   const dispatchDocument = document.emit;
   document.emit = (name, event) => {
     if (name.startsWith('touch')) window.emit(name, event);
@@ -80,13 +85,17 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     }
     t = end;
   }
-  const observers = [], frames = [];
+  const observers = [], addedNodes = [], frames = [];
+  const location = {hostname:phoneSearch ? 'intomovies.vercel.app' : hostname,search,pathname};
   vm.runInNewContext(src, {
-    document, window, localStorage, location:{hostname:phoneSearch ? 'intomovies.vercel.app' : hostname,search},
+    document, window, localStorage, location,
     MutationObserver:class {
       constructor(fn) { this.fn = fn; }
       observe(root, opts) {
         if (opts.attributeFilter?.includes('hidden')) observers.push(this.fn);
+        if (opts.attributeFilter?.includes('open')) root.notifyDialog = this.fn;
+        if (root.tagName === 'SHADOW-ROOT' && opts.childList && !opts.subtree) root.notifyChildren = this.fn;
+        if (root === document && opts.childList && opts.subtree && !opts.attributeFilter) addedNodes.push(this.fn);
         if (opts.attributeFilter?.includes('class')) root.notifyClass = this.fn;
       }
       disconnect() {}
@@ -109,7 +118,7 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     },
     performance:{now:() => t}, setTimeout:schedule, setInterval:(fn,ms)=>schedule(fn,ms,ms),
     clearTimeout:id=>timers.delete(id), clearInterval:id=>timers.delete(id),
-    Event, URL, KeyboardEvent:class extends Event {
+    Event, URL, URLSearchParams, KeyboardEvent:class extends Event {
       constructor(type, init) { super(type, init); this.key = init.key; }
     },
     getComputedStyle:el => ({opacity:'1', display:'block',pointerEvents:el.style?.pointerEvents})
@@ -124,8 +133,156 @@ function make(tv = true, parent, phoneSearch = false, hostname = 'player.example
     paint();
   }
   function paint() { for (const fn of frames.splice(0)) fn(); }
-  return {nodes, document, window, video, advance, changeStyle, paint};
+  function insert(node) {
+    for (const notify of addedNodes) notify([{type:'childList', target:document.body, addedNodes:[node], removedNodes:[]}]);
+  }
+  return {nodes, document, window, location, video, advance, changeStyle, paint, insert};
 }
+
+test('AnimePahe gives Artplayer sole display of active cues without changing tracks or other players', () => {
+  for (const tv of [true,false]) for (const [host,path,expected] of [
+    ['vidnest.org','/animepahe/45/1/sub',true], ['vidnest.fun','/animepahe/45/2/dub',true],
+    ['vidnest.org','/anime/45/1/sub',false], ['vidnest.org.example','/animepahe/45/1/sub',false]
+  ]) {
+    const m=make(tv,{},false,host,null,'',null,null,path);
+    const css=m.document.head.children.map(c=>c.textContent).join('');
+    const layer='.art-video-player.art-subtitle-show:has(.art-subtitle .art-subtitle-line) video';
+    assert.equal(css.includes(layer+'::-webkit-media-text-track-container{display:none!important}'),expected);
+    assert.equal(css.includes(layer+'::cue{color:transparent!important'),expected);
+  }
+});
+
+test('CineSrc only repairs successful caption text in its own embedded player', async () => {
+  const input = '1\n0:00:01,2 --> 0:00:02,345\nHello';
+  for (const tv of [true,false]) for (const hostname of ['cinesrc.st','embed.cinesrc.st','vidsrc.to','cinesrc.st.example']) {
+    class Reply {
+      constructor(url, mime, ok) {
+        this.url = url;
+        this.headers = {get:()=>mime};
+        this.ok = ok;
+      }
+      async text() { return input; }
+    }
+    make(tv, {}, false, hostname, null, '', null, Reply);
+    for (const [url, mime, ok, expected] of [
+      ['https://cdn.example/file.srt?lang=en','text/plain',true,true],
+      ['https://cdn.example/caption','text/vtt; charset=utf-8',true,true],
+      ['https://cdn.example/file.vtt','text/vtt',false,false],
+      ['https://cdn.example/file.vtt','text/html',true,false],
+      ['https://cdn.example/film.m3u8','application/x-mpegurl',true,false],
+      ['https://cinesrc.st/api/subtitles/search','application/json',true,false],
+      ['https://cdn.example/api?f=foo.srt','text/plain',true,false]
+    ]) {
+      const text = await new Reply(url,mime,ok).text();
+      const fix = expected && (hostname === 'cinesrc.st' || hostname === 'embed.cinesrc.st');
+      assert.equal(text,fix ? 'WEBVTT\n\n00:00:01.200 --> 00:00:02.345\nHello\n' : input);
+    }
+  }
+});
+
+test('VidSrc backup playback removes repeated ad frames but keeps the player and server picker', () => {
+  for (const tv of [false,true]) {
+    const m = make(tv, {}, false, 'keepfast.st');
+    const removed = [];
+    for (const [tag,id,title] of [['iframe','pf','Player'], ['button','sv','Select a server'],
+        ['iframe','ly','Player layer'], ['iframe','other','Player layer'], ['iframe','ly','']]) {
+      m.insert(el(tag, {id,title,nodeType:1,remove(){removed.push(id);}}));
+    }
+    assert.deepEqual(removed,['ly','other','ly']);
+  }
+});
+
+test('all player frames block outgoing forms and links even when the player uses shadow DOM', () => {
+  for (const tv of [true,false]) {
+    for (const hostname of ['cinesrc.st','embedwave.cc','vidlink.pro','player.vidfast.vc','vidsrc.to',
+        'keepfast.st','vidsrc.sh','megaplay.buzz','vidnest.fun','vidnest.org','player.example']) {
+      const {document,window} = make(tv, {}, false, hostname);
+      assert.equal(window.open('https://example.org'),null);
+      const css = document.head.children[0].textContent;
+      assert.match(css,/Player layer/);
+      assert.match(css,/_parent/);
+      assert.ok(document.head.children.some(el=>el.httpEquiv==='Content-Security-Policy' &&
+          el.content.includes("form-action 'self'")),hostname);
+      const link = el('a',{origin:'https://outbound.example',protocol:'https:',target:'_self'});
+      let blocked = 0;
+      const nested = el('span',{closest:()=>link});
+      for (const type of ['pointerdown','click','auxclick']) {
+        window.emit(type,{target:el('custom-player'),composedPath:()=>[nested,link],
+          preventDefault(){blocked++;},stopImmediatePropagation(){}});
+        const host = el('custom-logo',{closest:()=>link});
+        window.emit(type,{target:host,composedPath:()=>[el('span'),host,link],
+          preventDefault(){blocked++;},stopImmediatePropagation(){}});
+      }
+      assert.equal(blocked,6,hostname);
+    }
+    const home = make(tv,null,false,'intomovies.vercel.app');
+    assert.ok(!home.document.head.children.some(el=>el.httpEquiv==='Content-Security-Policy'));
+    assert.doesNotMatch(home.document.head.children[0].textContent,/Player layer/);
+  }
+});
+
+function hiAnimeIntro(tv, episode) {
+  const site = make(tv,null,false,'intomovies.vercel.app',null,'?watch=anime-45');
+  const m = make(tv,site.window,false,'megaplay.buzz');
+  const frame = el('iframe',{src:'https://megaplay.buzz/stream/mal/97/'+episode+'/sub',
+    contentWindow:m.window,closest:s=>s === '.watch-page .player' ? site.document.body : null});
+  site.nodes.push(frame);
+  site.window.postMessage = (data,origin,ports)=>{
+    if (data.imIntroCheck) site.window.emit('message',{source:m.window,data,ports,isTrusted:true});
+    if (data.imEpisodeCaptions) ports[0].postMessage(null);
+  };
+  m.window.postMessage = data=>m.window.emit('message',{source:site.window,data,isTrusted:true});
+  const button = el('a',{id:'skip-intro-megaplay',textContent:'Skip Intro',isConnected:true,
+    protocol:'javascript:',origin:'null',closest:s=>s.includes('a[href]') ? button : null,
+    getAttribute:key=>key === 'href' ? 'javascript:;' : null,hasAttribute:()=>false,
+    matches:s=>s.includes('#skip-intro-megaplay')});
+  const query = m.document.querySelectorAll;
+  m.document.querySelectorAll = s=>s === '#skip-intro-megaplay' ? [button] : query(s);
+  m.window.intro = {start:0,end:98};
+  const v = Object.assign(m.video(),{readyState:4,currentTime:1,isConnected:true,paused:false});
+  m.nodes.push(v);
+  m.document.emit('playing',{target:v});
+  m.document.emit('timeupdate',{target:v});
+  return {site,m,frame,button,v,active:()=>button.classList.contains('im-intro-countdown')};
+}
+
+test('HiAnime keeps episode one manual and lets the local click reach its handler without navigating', () => {
+  for (const tv of [false,true]) {
+    const {m,button,v,active} = hiAnimeIntro(tv,1);
+    assert.equal(active(),false);
+    v.currentTime=6;
+    m.advance(5000);
+    assert.equal(v.currentTime,6);
+    for (const external of [false,true]) {
+      button.hasAttribute = key=>external && key==='target';
+      let prevented=false,stopped=false;
+      m.window.emit('click',{type:'click',target:button,preventDefault(){prevented=true;},
+        stopImmediatePropagation(){stopped=true;}});
+      assert.equal(prevented,true);
+      assert.equal(stopped,external);
+    }
+  }
+});
+
+test('HiAnime waits five seconds and only skips an uninterrupted opening on the same episode', () => {
+  for (const tv of [false,true]) for (const action of ['idle','move','parent','switch']) {
+    const {site,m,frame,v,active} = hiAnimeIntro(tv,3);
+    assert.equal(active(),true);
+    v.currentTime=6;
+    m.advance(4999);
+    assert.equal(v.currentTime,6);
+    if (action === 'move' || action === 'parent') {
+      (action === 'move' ? m : site).window.emit('pointermove',{isTrusted:true,pointerType:'mouse',movementX:1});
+      assert.equal(active(),false);
+    }
+    if (action === 'switch') frame.src=frame.src.replace('/3/sub','/4/sub');
+    m.advance(1);
+    assert.equal(v.currentTime,action === 'idle' ? 98 : 6);
+    assert.equal(active(),false);
+    m.document.emit('timeupdate',{target:v});
+    assert.equal(active(),false);
+  }
+});
 
 test('embedded players reject outbound overlay clicks and keep local controls', () => {
   for (const tv of [true, false]) {
@@ -144,6 +301,165 @@ test('embedded players reject outbound overlay clicks and keep local controls', 
       event({target:'_top',protocol:'https:'});
       assert.equal(stopped,4);
     }
+  }
+});
+
+test('phone watch Back returns to the existing catalogue entry and replaces a direct watch link in place', () => {
+  for (const opened of [true,false]) {
+    const {window}=make(false,null,false,'intomovies.vercel.app');
+    const actions=[];
+    window.location={href:'https://intomovies.vercel.app/?watch=movie-12&tv=0#browse'};
+    window.history={length:3,state:opened?{intomoviesWatch:true}:null,
+      back(){actions.push('back');}, replaceState(_state,_title,url){actions.push(String(url));}};
+    window.PopStateEvent=Event;
+    window.dispatchEvent=e=>actions.push(e.type);
+    const target=el('button',{closest:s=>s==='.watch-page .back-button'?target:null});
+    window.emit('click',{target,preventDefault(){actions.push('prevent');},stopImmediatePropagation(){}});
+    assert.deepEqual(actions,opened?['prevent','back']:['prevent','https://intomovies.vercel.app/?tv=0#browse','popstate']);
+  }
+});
+
+test('leaving a watch page for a tab consumes only that title and activates the requested tab once', () => {
+  for (const tv of [false,true]) {
+    const {window,document}=make(tv,null,false,'intomovies.vercel.app');
+    const actions=[];
+    window.location={href:'https://intomovies.vercel.app/?watch=movie-12'};
+    window.history={length:4,state:{intomoviesWatch:true},back(){actions.push('back');}};
+    let watch=true;
+    document.querySelector=s=>s==='.watch-page' && watch?{}:null;
+    const tab=el('button',{isConnected:true,closest:s=>s.includes('.nav-pills button')?tab:null,
+      focus(){},click(){actions.push('History');}});
+    const event={target:tab,preventDefault(){actions.push('prevent');},stopImmediatePropagation(){}};
+    window.emit('click',event);
+    window.__imHistoryCards();
+    assert.deepEqual(actions,['prevent','back']);
+    watch=false;
+    window.location.href='https://intomovies.vercel.app/';
+    window.__imHistoryCards();
+    window.__imHistoryCards();
+    assert.deepEqual(actions,['prevent','back','History']);
+    watch=true;
+    window.emit('click',event);
+    window.emit('click',{...event,target:el('button',{closest:s=>s.includes('.back-button')?{}:null})});
+    assert.deepEqual(actions,['prevent','back','History']);
+  }
+});
+
+test('player ad dialogs release input while normal settings and catalogue dialogs stay open', () => {
+  for (const tv of [true,false]) {
+    const {document} = make(tv, {});
+    const dialog = el('dialog', {isConnected:true, open:true, close(){this.open = false;}, matches:()=>false});
+    document.notifyDialog([{target:dialog,attributeName:'open'}]);
+    assert.equal(dialog.open,true);
+    dialog.matches = selector => selector.includes('[data-ad-zone]');
+    dialog.notifyDialog([{target:dialog,attributeName:'data-ad-zone'}]);
+    assert.equal(dialog.open,false);
+    dialog.open = true;
+    document.notifyDialog([{target:dialog,attributeName:'open'}]);
+    assert.equal(dialog.open,false);
+    assert.equal(make(tv,null,false,'intomovies.vercel.app').document.notifyDialog,undefined);
+  }
+});
+
+test('a late ad marker on a containing element closes an already open modal through a slot', () => {
+  const {document} = make(false,{});
+  const wrapper = el('section',{matches:()=>false});
+  const slot = el('slot',{parentNode:wrapper});
+  const dialog = el('dialog',{isConnected:true,open:true,assignedSlot:slot,close(){this.open=false;}});
+  document.notifyDialog([{target:dialog,attributeName:'open'}]);
+  assert.equal(dialog.open,true);
+  wrapper.matches = selector => selector.includes('.ad-overlay');
+  wrapper.notifyDialog([{target:wrapper,attributeName:'class'}]);
+  assert.equal(dialog.open,false);
+});
+
+test('hidden ad-only modals release input and settings with an ad keep their controls', () => {
+  const {document,advance} = make(false,{});
+  for (const tag of ['iframe','div']) {
+    const ad = el(tag,{matches:s=>s.includes(tag === 'iframe' ? 'Advertisement' : '.ad-container')});
+    const d = el('dialog',{open:true,isConnected:true,close(){this.open=false;}});
+    d.appendChild(el('div')).appendChild(ad);
+    document.notifyDialog([{target:d}]);
+    advance(200);
+    assert.equal(d.open,false);
+    d.notifyDialog();
+    d.open = true;
+    document.notifyDialog([{target:d}]);
+    advance(45);
+    d.appendChild(el('button'));
+    d.notifyDialog();
+    advance(200);
+    assert.equal(d.open,true);
+  }
+  const multi = el('dialog',{open:true,isConnected:true,close(){this.open=false;}});
+  multi.appendChild(el('div',{matches:s=>s.includes('.ad-container')}));
+  multi.appendChild(el('iframe',{matches:s=>s.includes('Advertisement')}));
+  document.notifyDialog([{target:multi}]);
+  advance(200);
+  assert.equal(multi.open,false);
+});
+
+test('a modal releases input when multiple children receive ad markers late', () => {
+  for (const tv of [false,true]) {
+    const {document,advance} = make(tv,{});
+    const d = el('dialog',{open:true,isConnected:true,close(){this.open=false;}});
+    let first = false, last = false;
+    const panel = d.appendChild(el('div',{matches:s=>first && s.includes('.ad-container')}));
+    const frame = d.appendChild(el('div')).appendChild(el('iframe',{matches:s=>last && s.includes('Advertisement')}));
+    document.notifyDialog([{target:d}]);
+    advance(45);
+    first = true;
+    panel.notifyClass();
+    advance(200);
+    assert.equal(d.open,true);
+    last = true;
+    frame.notifyClass();
+    advance(200);
+    assert.equal(d.open,false);
+  }
+});
+
+test('a dialog moved to a closed shadow ad slot no longer captures input', async () => {
+  const {document,window} = make(true,{});
+  const host = new window.Element();
+  const root = host.attachShadow({mode:'closed'});
+  root.mode = 'closed';
+  const d = el('dialog',{parentNode:host,open:true,isConnected:true,close(){this.open=false;}});
+  let ad = true;
+  const slot = el('slot',{assignedNodes:()=>[d],matches:s=>ad && s.includes('.ad-overlay')});
+  root.querySelectorAll = s => s === 'slot' ? [slot] : [];
+  document.notifyDialog([{target:d}]);
+  assert.equal(d.open,false);
+  await Promise.resolve();
+  ad = false;
+  d.open = true;
+  document.notifyDialog([{target:d}]);
+  assert.equal(d.open,true);
+  ad = true;
+  root.emit('slotchange',{target:slot});
+  assert.equal(d.open,false);
+});
+
+test('late shadow players keep ad filtering across redraws and close modal ads', async () => {
+  for (const tv of [true,false]) {
+    const {window} = make(tv,{});
+    const root = new window.Element().attachShadow({mode:'open'});
+    await Promise.resolve();
+    const style = root.children.find(e => e.textContent?.includes('ad-overlay'));
+    assert.ok(style);
+    root.children.length = 0;
+    style.parentNode = null;
+    root.notifyChildren();
+    root.notifyChildren();
+    assert.deepEqual(root.children,[style]);
+    const dialog = el('dialog',{isConnected:true,open:true,close(){this.open=false;},
+      matches:selector=>selector.includes('.ad-overlay')});
+    root.notifyDialog([{target:dialog,attributeName:'open'}]);
+    assert.equal(dialog.open,false);
+    const home = make(tv,null,false,'intomovies.vercel.app');
+    const site = new home.window.Element().attachShadow({mode:'open'});
+    await Promise.resolve();
+    assert.equal(site.children.length,0);
   }
 });
 
@@ -230,6 +546,20 @@ test('unrelated provider messages do not scan the TV page or schedule player wor
   assert.equal(scans, 1);
 });
 
+test('late TV fullscreen entry preserves the active startup or server picker button', () => {
+  const e = make(true, undefined, false, 'intomovies.vercel.app');
+  let blurred = 0;
+  e.document.activeElement = el('button', {
+    closest: selector => selector === '.im-startup' ? {} : null,
+    blur: () => blurred++
+  });
+  e.window.__imFs(true);
+  assert.equal(blurred,0);
+  e.document.activeElement = el('iframe', {blur: () => blurred++});
+  e.window.__imFs(true);
+  assert.equal(blurred,1);
+});
+
 function bufferingTv() {
   const env = make();
   const film = env.video();
@@ -311,13 +641,25 @@ test('user sound controls and changed playback take precedence over a pending un
   }
 });
 
-test('VidFast only activates its fallback Play button on a deliberate TV command', () => {
+// The earlier player used a labeled center button. The newer markup has a
+// hidden, unlabeled center button before a labeled toolbar Play/Pause button.
+function vidFastControls(m, root, buttons) {
+  const query = m.document.querySelectorAll;
+  m.document.querySelectorAll = selector => selector.includes(root)
+    ? buttons.filter(b => selector.includes(b.className)) : query(selector);
+  m.document.querySelector = selector => m.document.querySelectorAll(selector)[0] || null;
+  m.document.elementFromPoint = () => buttons.find(b => b.getClientRects().length);
+}
+
+function vidFastButton(className, label, click, extra) {
+  return el('button', {className, click, getAttribute:key=>key === 'aria-label' ? label : null, ...extra});
+}
+
+test('VidFast only activates its earlier center Play button on a deliberate TV command', () => {
   for (const tv of [false,true]) {
     const m = make(tv,{},false,'player.vidfast.vc');
     let clicks = 0;
-    const button = el('button',{click(){clicks++;}});
-    m.document.querySelector = s => s.includes('.vf-center-play') ? button : null;
-    m.document.elementFromPoint = () => button;
+    vidFastControls(m,'[data-vf-player]',[vidFastButton('vf-center-play','Play',()=>clicks++)]);
     m.window.__imMedia('startLanding');
     assert.equal(clicks,0);
     m.window.__imMedia('play',true);
@@ -325,15 +667,53 @@ test('VidFast only activates its fallback Play button on a deliberate TV command
   }
 });
 
+test('VidFast TV starts through the visible toolbar Play button when the center control is hidden', () => {
+  const m = make(true,{postMessage(){}},false,'player.vidfast.vc');
+  const v = Object.assign(m.video(), {readyState:0,currentTime:0});
+  m.nodes.push(v);
+  let clicks = 0;
+  const hidden = vidFastButton('vf-center-play',null,()=>assert.fail('hidden center'),{getClientRects:()=>[]});
+  const play = vidFastButton('vf-play-button','Play',()=>clicks++);
+  vidFastControls(m,'.vf-player',[hidden,play]);
+  m.window.__imMedia('startLanding');
+  assert.equal(clicks,0);
+  m.window.__imMedia('play',true);
+  m.window.__imMedia('play',true);
+  assert.equal(clicks,1);
+  assert.equal(v.paused,true);
+  m.advance(1600);
+  v.paused = false;
+  m.window.__imMedia('play',true);
+  assert.equal(clicks,1);
+  assert.match(m.document.head.children[0].textContent,/\.vf-player/);
+});
+
+test('VidFast ignores hidden, disabled or non-Play controls and leaves other players alone', () => {
+  for (const state of ['hidden','disabled','aria-disabled','Pause','unlabeled','other host','phone']) {
+    const m = make(state !== 'phone',{},false,state === 'other host' ? 'player.example' : 'player.vidfast.vc');
+    const label = state === 'Pause' ? 'Pause' : state === 'unlabeled' ? null : 'Play';
+    const button = vidFastButton('vf-play-button',label,()=>assert.fail(state));
+    if (state === 'hidden') button.getClientRects = () => [];
+    if (state === 'disabled') button.disabled = true;
+    if (state === 'aria-disabled') button.getAttribute = key => key === 'aria-disabled' ? 'true' : label;
+    vidFastControls(m,'.vf-player',[button]);
+    m.window.__imMedia('play',true);
+    if (state === 'other host') assert.doesNotMatch(m.document.head.children[0].textContent,/\.vf-player/);
+  }
+});
+
 test('a ready VidFast video uses Play even if a stale center button remains', () => {
   const m = make(true, {postMessage(){}}, false, 'player.vidfast.vc');
   const v = Object.assign(m.video(),{readyState:4});
   m.nodes.push(v);
-  const button = el('button',{click(){assert.fail('stale button stole the remote command');}});
-  m.document.querySelector = s => s.includes('.vf-center-play') ? button : null;
-  m.document.elementFromPoint = () => button;
+  const button = vidFastButton('vf-center-play','Play',()=>assert.fail('stale button stole the remote command'));
+  vidFastControls(m,'[data-vf-player]',[button]);
   m.window.__imMedia('play',true);
   assert.equal(v.paused,false);
+  m.document.emit('playing',{target:v});
+  assert.equal(m.document.documentElement.classList.contains('im-started'),true);
+  m.nodes.length = 0;
+  m.window.__imMedia('play',true);
 });
 
 test('startup handles one delayed provider mute but respects input, pause, replay and shadow controls', () => {
@@ -432,6 +812,97 @@ test('a nested first picture survives a fade but only the active branch can rest
   }
 });
 
+test('offscreen phone startup checks saved progress before writing the first visible time', () => {
+  for(const reason of ['resume','seek','replace','further','late seek']) {
+    const site=make(false,null,false,'intomovies.vercel.app',null,'?watch=movie-5',captionStorage());
+    const outer=el('iframe',{src:'https://vidlink.pro/movie/5',contentWindow:{},closest:()=>({})});
+    site.nodes.push(outer);
+    let lookups=0,deliver;
+    const report=(data,origin,ports)=>{
+      const send=()=>site.window.emit('message',{source:outer.contentWindow,data,ports});
+      if(ports?.length && data.imPosition!=null) {lookups++;deliver=send;}
+      else send();
+    };
+    site.window.__imStartup={replyLanguage(_,port){port.close();},episodeCaptions:()=>null,started(){}};
+    report({imPosition:1200,lengthSeconds:3600});
+    const child=make(false,{postMessage:report},false,'vidlink.pro',[]);
+    const v=Object.assign(child.video(),{currentSrc:'film',currentTime:0,duration:3600,paused:false,
+      readyState:4,offscreen:true,isConnected:true});
+    child.nodes.push(v);
+    child.document.emit('playing',{target:v});
+    child.paint();
+    child.advance(12000);
+    v.currentTime=reason==='further'?1300:12;
+    if(reason==='seek') child.document.emit('seeked',{target:v});
+    if(reason==='replace') v.currentSrc='other';
+    v.reportIntersection(1);
+    child.paint();
+    child.document.emit('timeupdate',{target:v});
+    if(reason==='seek'||reason==='replace') {
+      assert.equal(lookups,0,reason);
+      assert.equal(v.currentTime,12);
+      continue;
+    }
+    assert.equal(lookups,1,reason);
+    assert.equal(site.window.__imResumeTime('movie/5'),'20:00');
+    if(reason==='late seek') {
+      v.currentTime=40;
+      child.document.emit('seeked',{target:v});
+    }
+    deliver();
+    assert.equal(v.currentTime,reason==='late seek'?40:reason==='further'?1300:1200,reason);
+  }
+});
+
+test('a nested startup fade preserves resume and captions only for the same visible stream', () => {
+  for (const tv of [false,true]) for (const reason of ['short','long','switched','covered','paused','hidden','seek']) {
+    const site = make(tv,null,false,'intomovies.vercel.app',null,'?watch=tv-5',captionStorage());
+    const outer = el('iframe',{src:'https://embedwave.cc/embed/tv/5/1/1',contentWindow:{},closest:()=>({})});
+    site.nodes.push(outer);
+    const report = (data,origin,ports)=>site.window.emit('message',{source:outer.contentWindow,data,ports});
+    site.window.__imStartup = {replyLanguage(_,port){port.close();},episodeCaptions:()=>({language:'es'}),started(){}};
+    report({imPosition:97,lengthSeconds:300});
+    const wrapper = make(tv,{postMessage:report},false,'embedwave.cc');
+    let visible = false;
+    const inner = el('iframe',{src:'https://player.example/watch',contentWindow:{postMessage(){}},checkVisibility:()=>visible});
+    wrapper.nodes.push(inner);
+    const leaf = make(tv,{postMessage(data,origin,ports) {
+      wrapper.window.emit('message',{source:inner.contentWindow,data,ports});
+    }});
+    const v = Object.assign(leaf.video(),{currentSrc:'episode',currentTime:0,paused:false,readyState:4,
+      textTracks:[{language:'en',mode:'showing'},{language:'es',mode:'disabled'}]});
+    leaf.nodes.push(v);
+    leaf.document.emit('playing',{target:v});
+    const advance = ms=>{ wrapper.advance(ms); leaf.advance(ms); };
+    advance(reason === 'short' ? 300 : reason === 'long' ? 2200 : 900);
+    if (reason === 'switched') inner.src += '?next';
+    if (reason === 'covered') {
+      wrapper.nodes.unshift(wrapper.video());
+      wrapper.document.elementsFromPoint = ()=>wrapper.nodes;
+    }
+    if (reason === 'paused') { v.pause(); leaf.document.emit('pause',{target:v}); }
+    if (reason === 'hidden') wrapper.document.hidden = true;
+    if (reason === 'seek') v.currentTime = 40;
+    visible = true;
+    if (reason === 'long') {
+      // A timeupdate can reach the visible frame before the delayed request.
+      v.currentTime = 2;
+      leaf.document.emit('timeupdate',{target:v});
+      assert.equal(site.window.__imResumeTime('tv/5/1/1'),'1:37');
+    }
+    advance(200);
+    const resumed = reason === 'short' || reason === 'long';
+    assert.equal(v.currentTime,resumed ? 97 : reason === 'seek' ? 40 : 0,reason);
+    assert.equal(v.textTracks[1].mode,resumed || reason === 'seek' ? 'showing' : 'disabled',reason);
+    if (resumed) {
+      v.currentTime += 3;
+      advance(500);
+      leaf.document.emit('timeupdate',{target:v});
+      assert.equal(site.window.__imResumeTime('tv/5/1/1'),'1:40');
+    }
+  }
+});
+
 test('only a started, visible episode ending at its duration reports completion once', () => {
   for (const tv of [false,true]) {
     for (const scenario of ['ok','paused','failed','hidden','short','replaced','early','unstarted']) {
@@ -497,6 +968,54 @@ test('only active nested frames can carry and request the next episode’s subti
   assert.deepEqual({...reply},{language:'off',timing:0});
 });
 
+test('only a loaded episode track is offered to the catalogue, without its URL, inactive files or markup', () => {
+  for (const tv of [false,true]) {
+    const sent=[];
+    const {m,v}=cineTv(false,{postMessage(data,origin,ports) {
+      if(data.imEpisodeCaptions) ports[0].postMessage(null);
+      if(data.imSessionTrack) sent.push({data,origin});
+    }},tv);
+    m.location.href='https://cinesrc.st/embed/tv/8592?s=1&e=1';
+    Object.assign(v,{currentSrc:'video',readyState:4,paused:false});
+    const track={kind:'captions',mode:'disabled',language:'en',src:'private',
+      cues:[{startTime:8,endTime:12,text:'<i>First line</i>'}]};
+    v.textTracks=[{...track,mode:'hidden',language:'es'},track];
+    m.document.emit('playing',{target:v});
+    const tick=()=>{m.advance(500);m.document.emit('timeupdate',{target:v});};
+    tick();
+    assert.equal(sent.length,0);
+    track.mode='showing';
+    tick();
+    tick();
+    m.document.emit('change',{target:{type:'file',files:[{}]}});
+    v.textTracks=[{...track,label:'example.srt'}];
+    tick();
+    assert.deepEqual(JSON.parse(JSON.stringify(sent)),[{data:{key:'tv/8592/1/1',
+      imSessionTrack:{language:'en',duration:300,cues:[[8,12,'First line']]}},origin:'https://intomovies.vercel.app'}]);
+  }
+});
+
+test('the catalogue returns temporary text only on the active VidSrc channel for the requested language', () => {
+  const site=make(false,null,false,'intomovies.vercel.app');
+  const file={language:'en',duration:300,cues:[[0,2,'One']]};
+  const active=el('iframe',{contentWindow:{},src:'https://vidsrc.to/embed/tv/5/1/1'});
+  site.nodes.push(active);
+  let language='eng';
+  site.window.__imStartup={episodeCaptions:()=>({language}),sessionTrack:()=>file};
+  function ask(changes) {
+    let reply;
+    site.window.emit('message',{isTrusted:true,source:active.contentWindow,origin:'https://vidsrc.to',
+      data:{imEpisodeCaptions:true,needSessionTrack:true},
+      ports:[{postMessage:value=>{reply=value;},close(){}}],...changes});
+    return reply?.sessionTrack;
+  }
+  assert.equal(ask({}),file);
+  for(const changes of [{isTrusted:false},{origin:'https://others.example'},{source:{}},{data:{imEpisodeCaptions:true}}]) {
+    assert.equal(ask(changes),undefined);
+  }
+  for(language of ['off','Spanish']) assert.equal(ask({}),undefined);
+});
+
 // Relaunch with a new catalogue and nested player. Only first-party storage
 // survives, as when an Android WebView is destroyed and rebuilt.
 function reopenCaptions(tv, store, path = 'tv/5/1/1', server = 'embedwave.cc', current = true) {
@@ -513,8 +1032,22 @@ function reopenCaptions(tv, store, path = 'tv/5/1/1', server = 'embedwave.cc', c
   const send = (data,ports)=>relay.window.emit('message',{source:inner.contentWindow,data,ports});
   return {
     change:(imCaptionUpdate,imCaptionEdits)=>send({imCaptionUpdate,imCaptionEdits}),
+    clearHistory() {
+      const controls = [el('button',{focus(){}}),el('button')];
+      const heading = el('header',{after(){},style:{removeProperty(){}}});
+      site.document.createElement = tag=>el(tag,{querySelectorAll:()=>controls,remove(){}});
+      const button = el('button',{isConnected:true,
+        matches:s=>s === '.clear-history-button',
+        closest:s=>s === '.section-heading' ? heading : s.includes('.clear-history-button') ? button : null,
+        click(){site.window.emit('click',{type:'click',target:button,preventDefault(){},stopImmediatePropagation(){}});}
+      });
+      button.click();
+      controls[1].onclick();
+      button.isConnected = false;
+      site.advance(250);
+    },
     removeHistory(id) {
-      const poster = {getAttribute:()=>'hist-'+id};
+      const poster = id ? {getAttribute:()=>'hist-'+id} : null;
       const button = {matches:()=>false,closest:()=>({querySelector:()=>poster}),isConnected:true};
       site.window.emit('click',{type:'click',target:{closest:s=>s.includes('.remove-button')?button:null}});
       button.isConnected = false;
@@ -532,6 +1065,22 @@ function captionStorage() {
   const data = new Map();
   return {getItem:key=>data.get(key),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
 }
+
+test('VidFast uses saved captions before English and the current episode before saved captions', () => {
+  for (const tv of [false,true]) {
+    const store = captionStorage();
+    const src = 'https://player.vidfast.vc/tv/5/1/1';
+    const language = value=>make(tv,null,false,'intomovies.vercel.app',null,'?watch=tv-5',store)
+      .window.__imVidFastSub(src,value);
+    assert.equal(language(),'en');
+    reopenCaptions(tv,store).change({language:'French'},{language:true});
+    assert.equal(language(),'fr');
+    assert.equal(language('off'),'');
+    reopenCaptions(tv,store).change({language:'off'},{language:true});
+    assert.equal(language(),'');
+    assert.equal(language('pt-BR'),'pt-BR');
+  }
+});
 
 test('phone and TV relaunch restore Wave and VidSrc choices, with separate movie and series delays', () => {
   for (const tv of [false,true]) {
@@ -561,6 +1110,41 @@ test('removing a title clears its subtitle delay and leaves language and other t
   film.removeHistory('movie-5');
   assert.deepEqual(reopenCaptions(false,store,'movie/5').read(),{language:'off',timing:0});
   assert.deepEqual(reopenCaptions(false,store).read(),{language:'off',timing:0.5});
+});
+
+test('single history removal without a title ID never clears other sessions or adjustments', () => {
+  for (const tv of [false,true]) {
+    const store = captionStorage();
+    const ids = [5,6];
+    store.setItem('intomovies-history',JSON.stringify(ids.map(id=>({media:{id,media_type:'movie'}}))));
+    store.setItem('im-playback-v1',JSON.stringify(ids.map(id=>['movie-'+id,{key:'movie/'+id,at:60,duration:300}])));
+    for (const id of ids) reopenCaptions(tv,store,'movie/'+id).change({timing:id/10},{timing:true});
+    const film = reopenCaptions(tv,store,'movie/5');
+    film.removeHistory(null);
+    assert.equal(JSON.parse(store.getItem('im-playback-v1')).length,2);
+    assert.equal(JSON.parse(store.getItem('im-subtitles-v1')).timing.length,2);
+    film.clearHistory();
+    assert.equal(store.getItem('im-playback-v1'),undefined);
+    assert.deepEqual(JSON.parse(store.getItem('im-subtitles-v1')).timing,[]);
+  }
+});
+
+test('removing the final timing adjustment resets provider delay after restart without forgetting language', () => {
+  for (const tv of [false,true]) for (const clearAll of [false,true]) {
+    const store = captionStorage();
+    const film = reopenCaptions(tv,store,'movie/5','cinesrc.st');
+    film.change({language:'English',timing:1.2},{language:true,timing:true});
+    assert.equal(film.read().timing,1.2);
+    if (clearAll) film.clearHistory();
+    else film.removeHistory('movie-5');
+    assert.deepEqual(JSON.parse(store.getItem('im-subtitles-v1')).timing,[]);
+    for (const server of ['cinesrc.st','vidsrc.to','embedwave.cc']) {
+      assert.deepEqual(reopenCaptions(tv,store,'movie/12',server).read(),{language:'English',timing:0});
+    }
+    const other = reopenCaptions(tv,store,'movie/5','cinesrc.st');
+    other.change({language:'off'},{language:true});
+    assert.deepEqual(reopenCaptions(tv,store,'movie/5','cinesrc.st').read(),{language:'off',timing:0});
+  }
 });
 
 test('provider defaults, unavailable languages and stale players cannot overwrite device choices', () => {
@@ -876,6 +1460,28 @@ test('page PiP follows active watch playback and excludes previews, pause and en
   assert.deepEqual(reports, ['playing','idle','playing','idle']);
 });
 
+test('phone episode fullscreen offers PiP only while the replacement frame plays', () => {
+  const {document,window,mount,reports,nodes}=pipFixture();
+  const frame=()=>mount(el('iframe',{contentWindow:{postMessage(){}}}));
+  const playing=(f,imPlaying)=>window.emit('message',{source:f.contentWindow,data:{imPlaying}});
+  const original=frame();
+  playing(original,true);
+  window.__imFs(true);
+  assert.deepEqual(reports,['playing','idle']);
+  playing(original,false);
+  document.documentElement.classList.add('im-phone-fullscreen');
+  nodes.pop().isConnected=false;
+  window.__imFs(true);
+  assert.deepEqual(reports,['playing','idle']);
+  const next=frame();
+  window.__imFs(true);
+  playing(original,true);
+  assert.deepEqual(reports,['playing','idle']);
+  playing(next,true);
+  playing(next,false);
+  assert.deepEqual(reports,['playing','idle','playing','idle']);
+});
+
 test('page PiP isolates the active frame, restores scroll and clears temporary styles', () => {
   const {window, mount, reports, styles} = pipFixture();
   const received = [];
@@ -1160,6 +1766,9 @@ test('only parent can hide embedded captions and PiP never changes the selected 
     const css = [...styles][0].textContent;
     assert.match(css, /video::cue/);
     assert.match(css, /jw-captions/);
+    for (const layer of ['.im-vid-language','.art-subtitle','.jw-subs','[data-media-captions]']) {
+      assert.ok(css.includes(layer), mode + ' hides ' + layer);
+    }
     assert.equal(css.includes('position:fixed'), mode === 'inline');
     assert.deepEqual(film.textTracks.map(t=>t.mode), ['showing','disabled']);
     send(parent, 'off');
@@ -1284,6 +1893,92 @@ test('phone suggestions survive a cramped viewport but never reopen after dismis
   window.emit('scroll');
   resize(360);
   assert.equal(open(), false);
+});
+
+test('phone Back cancels a pending poster click after the search menu closed', () => {
+  const {window,advance}=make(false,null,true);
+  let cancelled=false;
+  window.__imSearch.cancelPoster=()=>{cancelled=true;};
+  assert.equal(window.__imCancelPhoneSearch(),false);
+  advance(700);
+  assert.equal(cancelled,true);
+});
+
+test('phone Back closes typed suggestions once and retains the current query', () => {
+  const {document,window} = make(false, null, true);
+  const input = document.activeElement;
+  window.visualViewport.height = 360;
+  input.emit('input', {});
+  const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+  assert.equal(list.classList.contains('open'), true);
+  assert.equal(window.__imCancelPhoneSearch(), true);
+  window.visualViewport.emit('resize');
+  assert.equal(list.classList.contains('open'), false);
+  assert.equal(input.value, 'Matrix');
+  assert.equal(window.__imCancelPhoneSearch(), false);
+});
+
+function phoneDraft(height) {
+  const {document,window,advance,location} = make(false, null, true);
+  window.visualViewport.height = height;
+  window.__imSearch.cancelPoster = () => {};
+  const input = document.activeElement;
+  input.blur = () => {};
+  const box = document.querySelector('.header-tools').querySelector('.search-box');
+  let draft = null;
+  box.querySelector = s => s === '.im-phone-draft' ? draft : input;
+  box.insertBefore = node => {
+    node.classList.add('im-phone-draft');
+    draft = Object.assign(node, {dataset:{}, isConnected:true, closest:() => box,
+      remove() { this.isConnected = false; draft = null; }});
+  };
+  document.querySelector = s => s === '.header-tools .search-box' ? box :
+    s === '.search-box .im-phone-draft' ? draft : null;
+  return {document,window,advance,location,input,box};
+}
+
+test('phone Back discards the voice draft even without visible suggestions or after row focus', () => {
+  for (const height of [100, 360]) {
+    const {document,window,advance,input,box} = phoneDraft(height);
+    assert.equal(window.__imVoiceSearch('Arrival', []), true);
+    const list = document.body.children.find(e => e.className === 'im-phone-suggest');
+    if (height === 360) list.children[0].focus();
+    assert.equal(window.__imCancelPhoneSearch(), true);
+    advance(150);
+    assert.equal(box.querySelector('.im-phone-draft'), null);
+    assert.equal(box.classList.contains('im-drafting'), false);
+    assert.equal(input.value, 'Matrix');
+    assert.equal(list.classList.contains('open'), false);
+    assert.equal(window.__imCancelPhoneSearch(), false);
+  }
+});
+
+test('phone same-text search leaves watch for a different Dune or Enter, but not blur or the current film', () => {
+  for (const action of ['remake','Enter','blur','current']) {
+    const {document,window,advance,location,input} = phoneDraft(360);
+    input.value = 'Dune';
+    location.search = '?watch=movie-438631';
+    window.location = {href:'https://intomovies.vercel.app/' + location.search};
+    const actions = [];
+    window.history = {length:2,state:{intomoviesWatch:true},back(){actions.push('back');}};
+    const back = el('button', {
+      closest:s=>s==='.watch-page .back-button'?back:null,
+      click(){window.emit('click',{target:this,preventDefault(){},stopImmediatePropagation(){}});}
+    });
+    const select = document.querySelector;
+    document.querySelector = s => s === '.watch-page' ? {} :
+      s === '.watch-page .back-button' ? back : select(s);
+    const choice = {title:'Dune',focusKey:action==='current'?'movie-438631':'movie-841'};
+    window.__imSearch.schedule = (_text,_guesses,render) => render([choice]);
+    window.__imSearch.followSelection = it => actions.push(it.focusKey);
+    input.focus();
+    if (action === 'blur') document.createElement('div').focus();
+    else if (action === 'Enter') document.activeElement.emit('keydown',{key:'Enter',preventDefault(){}});
+    else document.body.children.find(e => e.className === 'im-phone-suggest').children[0].emit('click');
+    advance(200);
+    assert.equal(input.value, 'Dune');
+    assert.deepEqual(actions, action === 'remake' ? ['back','movie-841'] : action === 'Enter' ? ['back'] : [], action);
+  }
 });
 
 test('phone keyboard focus can move into suggestions and out without a stale blur closing the list', () => {
@@ -1465,8 +2160,8 @@ test('TV starts an idle JW player and uses its sidecar captions without a native
   assert.deepEqual([started,v.paused],[1,false]);
 });
 
-function cineTv(late = false, parent, tv = true) {
-  const m = make(tv, parent, false, 'cinesrc.st');
+function cineTv(late = false, parent, tv = true, storage) {
+  const m = make(tv, parent, false, 'cinesrc.st', null, '', storage);
   const controller = el('media-controller'), v = controller.appendChild(m.video());
   m.nodes.push(v);
   m.document.fullscreenElement = controller;
@@ -1493,14 +2188,177 @@ function cineTv(late = false, parent, tv = true) {
     querySelector:() => ({click(){ group = false; }}),
     dispatchEvent(e) { if (e.key === 'Escape') open = group = false; }
   });
-  controller.querySelector = s => s.includes('Subtitle settings') ?
-    {click(){open = true;}} : open && !late && s.includes('notflix-settings-menu') ? menu : null;
+  const trigger = el('button',{
+    getAttribute:s => s === 'aria-label' ? 'Subtitle settings' : null,
+    closest:s => s === 'button,input' || s === 'button' ? trigger : s === 'media-controller' ? controller : null,
+    click(){ open = true; }
+  });
+  controller.querySelector = s => s === 'video' ? v : s.includes('Subtitle settings') ?
+    trigger : open && !late && s.includes('notflix-settings-menu') ? menu : null;
   m.window.__imFs(true);
   const press = (...keys) => { keys.forEach(k => m.window.__imTvKey(k)); m.advance(10); };
   const cc = () => press('up','right','right','ok');
-  return {m, v, press, cc, selected, languages, choice, open:() => open, group:() => group,
+  return {m, v, press, cc, selected, languages, variants, choice, open:() => open, group:() => group,
     mount(){ late = false; }};
 }
+
+function cineSubtitleError(m, message = 'Unsupported or malformed subtitle response') {
+  const title = el('span',{textContent:message});
+  const toast = el('li',{nodeType:1, matches:s=>s.includes('data-sonner-toast'),querySelector:()=>title});
+  m.insert(toast);
+  m.insert(toast);
+}
+
+test('CineSrc retries one different full subtitle in the preferred language after its startup file fails', () => {
+  for (const tv of [true,false]) for (const reason of ['retry','single','off','stale','partial','other','available','disabled','manual']) {
+    const settings = {getItem(key) {
+      if (key === 'cinesrc_player_settings') return JSON.stringify({preferredSubtitleLanguage:'French',subtitlesEnabled:reason!=='disabled'});
+      return null;
+    }};
+    const {m,v,languages,variants,selected,open} = cineTv(false, {postMessage(){}}, tv, settings);
+    const picks = [];
+    v.currentSrc = 'episode-1';
+    v.textTracks = reason === 'available' ? v.textTracks : [];
+    if (reason !== 'single') languages[3].querySelectorAll = () => [{textContent:'French'},{textContent:'3'}];
+    variants[0].textContent = 'First release';
+    variants[1].textContent = reason === 'partial' ? 'Signs & songs' : 'Second release';
+    for (const b of variants) {
+      b.querySelectorAll = () => [{textContent:b.textContent}];
+      const click = b.click;
+      b.click = () => { picks.push(b.textContent); click(); };
+    }
+    const fail = () => cineSubtitleError(m,reason==='other'?'Failed to fetch':undefined);
+    fail();
+    if (reason === 'stale') v.currentSrc='episode-2';
+    if (reason === 'off'||reason==='manual') {
+      const b = languages[reason==='off'?0:1];
+      const list = {parentElement:{querySelector:()=>({})}};
+      b.parentElement=list;
+      b.closest = sel => sel==='button,input'?b:sel==='[data-lenis-prevent]'?list:sel==='.notflix-settings-menu'?{closest:()=>null}:null;
+      m.window.emit('click',{type:'click',target:b});
+    }
+    m.advance(4000);
+    assert.equal(open(),false,reason);
+    if (reason==='retry') {
+      assert.equal(selected(),'French B');
+      v.textTracks=[];
+      fail();
+      m.advance(4000);
+    }
+    assert.deepEqual(picks,reason==='retry'?['Second release']:[],reason);
+  }
+});
+
+function startCineRetry(tv, {lateMenu = false, holdPrefs = false} = {}) {
+  let reply;
+  const player = cineTv(lateMenu, {postMessage(data,origin,ports) {
+    if (data.imEpisodeCaptions) reply = ports[0];
+  }}, tv, {getItem:key=>key === 'cinesrc_player_settings' ?
+    JSON.stringify({preferredSubtitleLanguage:'French',subtitlesEnabled:true}) : null});
+  const {m,v,languages,variants} = player;
+  Object.assign(v,{currentSrc:'episode-1',textTracks:[],paused:false,readyState:4});
+  languages[3].querySelectorAll = () => [{textContent:'French'},{textContent:'2'}];
+  const picks = [];
+  for (const button of variants) {
+    const click = button.click;
+    button.click = () => { picks.push(button.textContent); click(); };
+  }
+  const hidden = () => v.closest('media-controller').classList.contains('im-restore-cc');
+  function waitFor(check, message) {
+    for (let i=0; i<500 && !check(); i++) m.advance(10);
+    assert.ok(check(),message);
+  }
+  m.document.emit('playing',{target:v});
+  if (!holdPrefs) reply.postMessage(null);
+  cineSubtitleError(m);
+  return {...player,picks,hidden,waitFor,sendPrefs:prefs=>reply.postMessage(prefs)};
+}
+
+test('CineSrc respects the requested language, disabled subtitles and a remembered file for this episode', () => {
+  for (const tv of [true,false]) for (const [query,remembered,expected] of [
+    ['&subtitlelang=fr',false,'French B'], ['&subtitlelanguage=French',false,'French B'],
+    ['&subtitles=off&subtitlelang=fr',false,'Off'], ['&subtitlelang=fr',true,'Off']
+  ]) {
+    const {m,v,languages,selected,open} = cineTv(false,{postMessage(){}},tv,{
+      getItem:key=>remembered && key==='cinesrc-subtitle-selection:8592:1:1' ? '{"id":"B"}' : null
+    });
+    m.location.href='https://cinesrc.st/embed/tv/8592?s=1&e=1'+query;
+    v.textTracks=[];
+    languages[3].querySelectorAll = () => [{textContent:'French'},{textContent:'2'}];
+    cineSubtitleError(m);
+    m.advance(4000);
+    assert.deepEqual([selected(),open()],[expected,false],query);
+  }
+});
+
+test('CineSrc retry respects a delayed Off preference from the watch page', () => {
+  for (const tv of [true,false]) for (const delay of [435,600,900]) {
+    const {m,sendPrefs,open,hidden,selected,picks} = startCineRetry(tv,{holdPrefs:true});
+    m.advance(delay);
+    sendPrefs({language:'off'});
+    m.advance(4000);
+    assert.deepEqual([picks,selected(),open(),hidden()],[[],'Off',false,false]);
+  }
+});
+
+test('CineSrc keeps a working track that arrives while the retry opens the release list', () => {
+  for (const tv of [true,false]) {
+    const {m,v,group,waitFor,open,hidden,selected,picks} = startCineRetry(tv);
+    waitFor(group,'the retry opened the French releases');
+    v.textTracks = [{label:'Late French track',kind:'captions',mode:'showing'}];
+    m.advance(4000);
+    assert.deepEqual([picks,selected(),open(),hidden()],[[],'Late French track',false,false]);
+  }
+});
+
+test('Opening TV CC during a CineSrc retry hands the picker to the viewer', () => {
+  const {m,cc,press,waitFor,open,hidden,selected,picks} = startCineRetry(true);
+  waitFor(hidden,'the retry requested the provider menu');
+  cc();
+  m.advance(350);
+  assert.deepEqual([open(),hidden(),picks],[true,false,[]]);
+  press('down','down','ok');
+  m.advance(4000);
+  assert.deepEqual([selected(),open(),picks],['Spanish',false,[]]);
+});
+
+test('Tapping phone CC during a CineSrc retry reveals the menu without toggling it closed', () => {
+  const {m,v,waitFor,open,hidden,picks} = startCineRetry(false);
+  waitFor(hidden,'the retry requested the provider menu');
+  const target = v.closest('media-controller').querySelector('button[aria-label="Subtitle settings"]');
+  let prevented = false, stopped = false;
+  m.window.emit('click',{type:'click',target,
+    preventDefault(){ prevented = true; },
+    stopImmediatePropagation(){ stopped = true; }
+  });
+  assert.deepEqual([prevented,stopped,open(),hidden()],[true,true,true,false]);
+  m.advance(4000);
+  assert.deepEqual([open(),hidden(),picks],[true,false,[]]);
+});
+
+test('CineSrc retry dismisses a provider menu that mounts just after timeout', () => {
+  for (const tv of [true,false]) {
+    const {m,mount,waitFor,open,hidden,picks} = startCineRetry(tv,{lateMenu:true});
+    waitFor(hidden,'the retry requested the provider menu');
+    waitFor(()=>!hidden(),'the retry timed out');
+    m.advance(120);
+    mount();
+    m.advance(450);
+    assert.deepEqual([open(),hidden(),picks],[false,false,[]]);
+  }
+});
+
+test('CineSrc retry waits when only Off is mounted before the languages arrive', () => {
+  for (const tv of [true,false]) {
+    const {m,languages,waitFor,open,hidden,picks} = startCineRetry(tv);
+    const delayed = languages.splice(1);
+    waitFor(hidden,'the retry requested the provider menu');
+    m.advance(350);
+    languages.push(...delayed);
+    m.advance(4000);
+    assert.deepEqual([picks,open(),hidden()],[['French B'],false,false]);
+  }
+});
 
 function waveTv(parent, tv = true) {
   const m = make(tv,parent,false,'web.nxsha.app');
@@ -1681,14 +2539,23 @@ test('a paused Wave selection reaches the watch page even with no usable resume 
   assert.deepEqual(updates,['Track 1','off']);
 });
 
-test('Wave movie color changes preserve the TV caption baseline across reloads unless Lift was set', () => {
-  for (const [textLift,explicit,positioned] of [[100,null,false],[-25,null,false],[55,null,true],[100,'100',true]]) {
+test('CineSrc color changes preserve the phone and TV caption baseline across reloads unless Lift was set', () => {
+  for (const tv of [true,false]) for (const [textLift,explicit,positioned] of [[100,null,false],[-25,null,false],[55,null,true],[100,'100',true]]) {
     const saved = JSON.stringify({hasCustomizedSubtitles:true,subtitleColor:'#FFFF00',textLift});
     const store = {getItem:key=>key === 'cinesrc-subtitle-display' ? saved : explicit};
-    const {document} = make(true,null,false,'cinesrc.st',null,'',store);
+    const {document} = make(tv,null,false,'cinesrc.st',null,'',store);
     const classes = document.documentElement.classList;
     assert.ok(classes.contains('im-cine-style'));
     assert.equal(classes.contains('im-cine-position'),positioned);
+  }
+});
+
+test('CineSrc anchors inline dialogue near the bottom without a viewport size cutoff', () => {
+  for (const host of ['cinesrc.st','embed.cinesrc.st','vidlink.pro']) {
+    const {document} = make(false,null,false,host);
+    const css = document.head.children.map(c=>c.textContent).join('');
+    assert.equal(css.includes(':root:not(.im-cine-position){--subtitle-lift:0px!important}'),host!=='vidlink.pro');
+    assert.equal(css.includes('html:not(.im-fs) [style*="--subtitle-overlay-bottom"]>div:first-child'),host!=='vidlink.pro');
   }
 });
 
@@ -1969,6 +2836,48 @@ for (const tv of [true,false]) {
   });
 }
 
+test('expanded TV playback relays seek keys after an episode change without swallowing volume', () => {
+  const site = make(true, null, false, 'intomovies.vercel.app');
+  const sent = [];
+  const frame = el('iframe',{contentWindow:{postMessage:data=>{if (data.imTvKey) sent.push(data.imTvKey);}}});
+  site.nodes.push(frame);
+  site.document.querySelector = s=>s === '[data-tv-fullscreen]' ? {} : null;
+  site.window.__imFs(true);
+  const consumed = [];
+  for (const key of ['MediaFastForward','MediaRewind','AudioVolumeUp']) {
+    site.window.emit('keydown',{key,preventDefault(){consumed.push(key);},stopImmediatePropagation(){}});
+  }
+  assert.deepEqual(consumed,['MediaFastForward','MediaRewind']);
+  assert.deepEqual(sent,['media_fwd','media_back']);
+});
+
+test('expanded TV Back closes controls then exits even with pointer focus in a child frame', () => {
+  const site = make(true, null, false, 'intomovies.vercel.app');
+  const actions = [];
+  const source = {postMessage(data) { if (data.imTvKey) actions.push(data.imTvKey); }};
+  const frame = el('iframe', {contentWindow:source});
+  site.nodes.push(frame);
+  let dialog = false;
+  site.document.querySelector = s => s === '[data-tv-fullscreen]' ? {} :
+    s === '[data-tv-dialog]' && dialog ? {} :
+    s.includes('.tv-fullscreen-toggle') ? {click(){actions.push('exit');}} : null;
+  site.window.__imFs(true);
+  site.window.__imNav = {isActive:() => false};
+  site.document.activeElement = frame;
+  site.window.emit('message', {source, data:{imOsdOpen:true}});
+  assert.equal(site.window.__imExpandedBack(), true);
+  assert.deepEqual(actions, ['back']);
+  site.window.emit('message', {source, data:{imOsdOpen:false}});
+  dialog = true;
+  assert.equal(site.window.__imExpandedBack(), false);
+  dialog = false;
+  site.document.fullscreenElement = frame;
+  assert.equal(site.window.__imExpandedBack(), false);
+  site.document.fullscreenElement = null;
+  assert.equal(site.window.__imExpandedBack(), true);
+  assert.deepEqual(actions, ['back', 'exit']);
+});
+
 test('Back after autoplay closes the server picker before exiting the expanded TV player', () => {
   const site = make(true, null, false, 'intomovies.vercel.app');
   let panel = true, exits = 0;
@@ -2029,6 +2938,13 @@ test('TV carries position only through the visible server and matching title, ep
   assert.equal(report(0,1800),0);
 });
 
+test('current CineSrc series links identify the playing episode across server switches', () => {
+  const key = make(true,null,false,'intomovies.vercel.app').window.__imPlaybackKey;
+  assert.equal(key('https://cinesrc.st/embed/tv/8592?s=1&e=6&prioritize=true'),'tv/8592/1/6');
+  assert.equal(key('https://cinesrc.st/embed/tv/8592?s=1'),'');
+  assert.equal(key('https://cdn.example/embed/tv/8592?s=1&e=6'),'');
+});
+
 test('anime progress matches the catalogue and episode across different provider ids', () => {
   const m = make(true,null,false,'intomovies.vercel.app',null,'?watch=anime-207191');
   const key = m.window.__imPlaybackKey;
@@ -2083,6 +2999,482 @@ function vidSrcFixture(parent,tv = true) {
   const open = () => press('up','right','right','ok');
   return {m, v, root, changes, panel, cc, select, press, open};
 }
+
+function firstVidSrc(tv, pref) {
+  const calls=[],updates=[];
+  const m=make(tv,{postMessage(data,origin,ports) {
+    if(data.imEpisodeCaptions) ports[0].postMessage({directCaptions:true,...pref});
+    if(data.imFindCaptions) calls.push({request:data.imFindCaptions,port:ports[0]});
+    if(data.imCaptionUpdate) updates.push(data.imCaptionUpdate);
+  }});
+  const root=el('div'),v=root.appendChild(m.video());
+  m.nodes.push(v);
+  Object.assign(v,{currentSrc:'episode',parentElement:root,readyState:4,paused:false,textTracks:[]});
+  m.document.emit('playing',{target:v});
+  const tick=(ms=1000)=>{m.advance(ms);m.document.emit('timeupdate',{target:v});};
+  const line=()=>root.children.find(el=>el.className==='im-session-captions')?.textContent;
+  return {m,v,calls,tick,line,root,updates};
+}
+
+test('VidSrc respects turning an already loaded native track off, even with a cached file', () => {
+  for(const cached of [true,false]) {
+    const file={language:'en',duration:300,cues:[[53,63,'Hello']]};
+    const {v,calls,tick,line,root}=firstVidSrc(false,cached?{sessionTrack:file}:{});
+    v.textTracks=[{kind:'subtitles',language:'es',mode:'showing',cues:[{}]}];
+    tick(7000);
+    v.textTracks[0].mode='disabled';
+    tick(500);
+    assert.equal(calls.length,0);
+    assert.ok(!line());
+    const menu=root.children.find(el=>el.className==='im-vid-language');
+    assert.equal(menu.value,'off');
+    menu.value='en';
+    menu.emit('change',{});
+    tick(500);
+    if(cached) assert.equal(line(),'Hello');
+    else assert.equal(calls[0].request.language,'en');
+  }
+});
+
+test('VidSrc persists a native language change with or without an intermediate Off', () => {
+  for(const off of [false,true]) for(const loading of [false,true]) {
+    const {v,calls,tick,root,updates}=firstVidSrc(false);
+    const spanish={kind:'subtitles',language:'es',mode:'showing',cues:[{}]};
+    const english={kind:'subtitles',language:'en',mode:'disabled',cues:[{}]};
+    v.textTracks=[spanish,english];
+    tick(7000);
+    assert.equal(updates.length,0,'an initial native default is not an edit');
+    const menu=root.children.find(el=>el.className==='im-vid-language');
+    spanish.mode='disabled';
+    if(off) {
+      tick(600);
+      assert.equal(updates.at(-1)?.language,'off');
+    }
+    english.mode='showing';
+    if(loading) english.cues=[];
+    tick(600);
+    english.cues=[{}];
+    tick(600);
+    assert.equal(updates.at(-1)?.language,'en');
+    assert.equal(menu.value,'en');
+    assert.equal(calls.length,0);
+  }
+});
+
+test('VidSrc recognizes a previously disabled native track when re-enabling after saved Off', () => {
+  const {v,tick,updates}=firstVidSrc(false,{language:'off'});
+  const track={kind:'subtitles',language:'es',mode:'disabled',cues:[{}]};
+  v.textTracks=[track];
+  tick(8000);
+  track.mode='showing';
+  tick(600);
+  tick(600);
+  assert.equal(updates.at(-1)?.language,'es');
+});
+
+test('VidSrc TV identifies app captions alongside disabled native tracks and repaints while paused', () => {
+  for(const preloaded of [true,false]) {
+    const {m,v,calls,tick,line,root}=firstVidSrc(true);
+    m.document.fullscreenElement=root;
+    m.window.__imFs(true);
+    if(preloaded) v.textTracks=[{kind:'subtitles',label:'French',language:'fr',mode:'disabled',cues:[]}];
+    tick(7000);
+    calls[0].port.postMessage({language:'en',duration:300,cues:[[53,63,'Hello']]});
+    v.pause();
+    const press=(...keys)=>keys.forEach(k=>m.window.__imTvKey(k));
+    const labels=node=>[node.textContent,...node.children.flatMap(labels)];
+    press('up','right','right','ok');
+    assert.ok(labels(root).includes('CC: English'));
+    press('up','ok');
+    assert.equal(line(),'');
+    press('up','right','right','ok','down','ok');
+    assert.equal(line(),'Hello');
+    assert.equal(calls.length,1);
+  }
+});
+
+test('VidSrc TV retains retry, other languages and native choices together', () => {
+  for (const result of ['retry','alternate','native']) {
+    const {m,v,calls,tick,line,root}=firstVidSrc(true);
+    m.document.fullscreenElement=root;
+    m.window.__imFs(true);
+    const french={kind:'subtitles',label:'French',language:'fr',mode:'disabled',cues:[]};
+    v.textTracks=[french];
+    tick(7000);
+    calls[0].port.postMessage(result==='retry'?null:{language:'en',duration:300,cues:[[53,63,'Hello']]});
+    v.pause();
+    const press=(...keys)=>keys.forEach(k=>m.window.__imTvKey(k));
+    const labels=node=>[node.textContent,...node.children.flatMap(labels)];
+    press('up','right','right','ok');
+    const rows=labels(root);
+    assert.ok(rows.some(text=>text?.includes('Spanish')));
+    assert.ok(rows.some(text=>text?.includes('French · Player')));
+    if(result==='retry') {
+      assert.ok(rows.some(text=>text?.includes('Retry English')));
+      press('down','ok');
+    } else if(result==='alternate') press('down','down','ok');
+    else {
+      french.cues=[{}];
+      press('down','ok');
+    }
+    tick(600);
+    if(result==='native') {
+      assert.equal(french.mode,'showing');
+      assert.equal(calls.length,1);
+      assert.equal(line(),'');
+    } else {
+      const language=result==='retry'?'en':'es';
+      assert.equal(calls[1]?.request.language,language);
+      calls[1].port.postMessage({language,duration:300,cues:[[53,63,'Line']]});
+      assert.equal(line(),'Line');
+      assert.equal(french.mode,'disabled');
+    }
+  }
+});
+
+test('VidSrc preserves a regional app caption choice when saving an episode', () => {
+  const {tick,root,updates}=firstVidSrc(false,{language:'pt-BR'});
+  tick(500);
+  const menu=root.children.find(el=>el.className==='im-vid-language');
+  for(const code of ['off','pt-BR']) {
+    menu.value=code;
+    menu.emit('change',{});
+    tick(500);
+    assert.equal(updates.at(-1).language,code);
+  }
+});
+
+test('a regional file is checked on TV even when the provider has other tracks', () => {
+  const {m,v,root,tick,calls,line}=firstVidSrc(true,{language:'pt-BR'});
+  m.document.fullscreenElement=root;
+  m.window.__imFs(true);
+  v.textTracks=[{kind:'subtitles',mode:'disabled',label:'French',language:'fr'}];
+  tick(7000);
+  calls[0].port.postMessage({language:'pt-BR',duration:300,cues:[[53,63,'Olá']]});
+  v.pause();
+  for (const k of ['up','right','right','ok']) m.window.__imTvKey(k);
+  const labels=node=>[node.textContent,...node.children.flatMap(labels)];
+  assert.ok(labels(root).includes('CC: Brazilian Portuguese'));
+  assert.equal(line(),'Olá');
+});
+
+test('a same-episode track without a saved preference keeps its language on VidSrc', () => {
+  for (const tv of [true,false]) {
+    const sessionTrack={language:'fr',duration:300,cues:[[53,63,'Bonjour']]};
+    const {calls,tick,line}=firstVidSrc(tv,{sessionTrack});
+    tick(7000);
+    assert.equal(line(),'Bonjour');
+    assert.equal(calls.length,0);
+  }
+});
+
+test('VidSrc shows the requested language when an empty provider still selects its own default', () => {
+  for(const tv of [true,false]) {
+    const calls=[];
+    const {m,v,panel,root,cc,open}=vidSrcFixture({postMessage(data,origin,ports){
+      if(data.imEpisodeCaptions) ports[0].postMessage({directCaptions:true,language:'French'});
+      if(data.imFindCaptions) calls.push({request:data.imFindCaptions,port:ports[0]});
+    }},tv);
+    Object.assign(v,{paused:false,currentSrc:'episode',readyState:4});
+    m.window.__JW={video:v,state:{currentCues:[]},SUB:{results:[]}};
+    cc.classList.remove('active');
+    panel.querySelectorAll=()=>[];
+    m.document.emit('playing',{target:v});
+    m.advance(8000);
+    m.document.emit('timeupdate',{target:v});
+    assert.equal(calls[0].request.language,'fr');
+    calls[0].port.postMessage({language:'fr',duration:300,cues:[[50,70,'Bonjour']]});
+    assert.equal(root.children.find(n=>n.className==='im-session-captions')?.textContent,'Bonjour');
+    if(tv) {
+      open();
+      const labels=node=>[node.textContent,...node.children.flatMap(labels)];
+      assert.ok(labels(root).includes('CC: French'));
+      assert.ok(!labels(root).includes('✓ Off'));
+    }
+  }
+});
+
+test('VidSrc retries one interrupted reply after the video becomes active again', () => {
+  for(const tv of [false,true]) {
+    const {m,v,calls,tick,line}=firstVidSrc(tv);
+    tick(3500);
+    const file={language:'en',duration:300,cues:[[53,63,'Hello']]};
+    m.nodes.splice(m.nodes.indexOf(v),1);
+    calls[0].port.postMessage(file);
+    tick(1000);
+    assert.equal(calls.length,1);
+    assert.ok(!line());
+    m.nodes.push(v);
+    tick(1000);
+    assert.equal(calls.length,2);
+    calls[1].port.postMessage(file);
+    assert.equal(line(),'Hello');
+    tick(5000);
+    assert.equal(calls.length,2);
+  }
+});
+
+test('VidSrc captions and the phone selector follow a fullscreen video and return on exit', () => {
+  for(const tv of [true,false]) for (const startFullscreen of [true,false]) {
+    const {m,v,calls,tick,root}=firstVidSrc(tv);
+    const create=m.document.createElement;
+    m.document.createElement=tag=>Object.assign(create(tag),{
+      showPopover(){this.open=true;}, hidePopover(){this.open=false;},
+      hasAttribute:()=>false, matches(s){return s===':popover-open' && !!this.open;},
+      remove(){this.removed=true;}
+    });
+    const fullscreen=on=>{
+      m.document.fullscreenElement=on?v:null;
+      m.document.emit('fullscreenchange',{target:v});
+      m.window.__imFs(on);
+    };
+    if(startFullscreen) fullscreen(true);
+    tick(3500);
+    calls[0].port.postMessage({language:'en',duration:300,cues:[[53,63,'Hello']]});
+    v.pause();
+    v.emit('pause',{});
+    if(!startFullscreen) fullscreen(true);
+    const layer=root.children.find(n=>n.open);
+    assert.ok(layer);
+    const text=layer.children.find(el=>el.className==='im-session-captions');
+    const select=layer.children.find(el=>el.className==='im-vid-language');
+    assert.equal(text.textContent,'Hello');
+    assert.equal(!!select,!tv);
+    fullscreen(false);
+    assert.ok(layer.removed);
+    assert.equal(text.parentNode,root);
+    if(!tv) assert.equal(select.parentNode,root);
+    assert.equal(text.textContent,'Hello');
+  }
+});
+
+test('VidSrc uses one temporary fullscreen track on WebViews without popovers', () => {
+  const {m,v,calls,tick}=firstVidSrc(false);
+  const create=m.document.createElement;
+  m.window.VTTCue=class { constructor(start,end,text){Object.assign(this,{start,end,text});} };
+  m.document.createElement=tag=>tag!=='track'?create(tag):el(tag,{
+    track:{kind:'subtitles',cues:[],addCue(c){this.cues.push(c);},removeCue(c){this.cues.splice(this.cues.indexOf(c),1);}},
+    remove(){v.textTracks.splice(v.textTracks.indexOf(this.track),1);}
+  });
+  const append=v.appendChild.bind(v);
+  v.appendChild=node=>{if(node.track)v.textTracks.push(node.track);return append(node);};
+  m.document.fullscreenElement=v;
+  m.window.__imFs(true);
+  tick(3500);
+  calls[0].port.postMessage({language:'en',duration:300,cues:[[53,63,'Hello'],[65,67,'Next']]});
+  tick();
+  assert.equal(v.textTracks.length,1);
+  assert.equal(v.textTracks[0].mode,'showing');
+  assert.equal(v.textTracks[0].cues[0].text,'Hello');
+  v.currentTime=65;
+  tick();
+  assert.deepEqual(v.textTracks[0].cues.map(c=>c.text),['Next']);
+  m.document.fullscreenElement=null;
+  m.window.__imFs(false);
+  assert.equal(v.textTracks.length,0);
+});
+
+test('a fresh VidSrc start finds English captions with no other player and no repeated search', () => {
+  for(const tv of [true,false]){
+    const {calls,tick,line}=firstVidSrc(tv);
+    tick(500);
+    assert.equal(calls.length,0);
+    tick(3500);
+    tick(500);
+    assert.deepEqual(calls.map(c=>({...c.request})),[{language:'en',duration:300}]);
+    calls[0].port.postMessage({language:'en',duration:300,cues:[[53,63,'A line']]});
+    tick();
+    assert.equal(line(),'A line');
+    tick(8000);
+    assert.equal(calls.length,1);
+  }
+});
+
+test('VidSrc phone CC permits retrying an unavailable language without a request loop', () => {
+  const {calls,tick,root}=firstVidSrc(false);
+  tick(3100);
+  const menu=root.children.find(el=>el.className==='im-vid-language');
+  calls[0].port.postMessage(null);
+  tick(17000);
+  assert.equal(calls.length,1);
+  assert.equal(menu.value,'unavailable');
+  menu.value='en';
+  menu.emit('change',{});
+  tick();
+  assert.equal(calls.length,2);
+});
+
+test('VidSrc skips a different regional file and an inactive preloaded track', () => {
+  const file={language:'pt-PT',duration:300,cues:[[56,67,'Old']]};
+  const {calls,tick,v,line}=firstVidSrc(false,{language:'pt-BR',sessionTrack:file});
+  v.textTracks=[{kind:'subtitles',mode:'hidden',cues:[{}]}];
+  tick(7000);
+  assert.equal(line(),undefined);
+  assert.equal(calls[0].request.language,'pt-BR');
+});
+
+test('VidSrc can recover when the provider lists a release but the file fails to load', () => {
+  const calls=[];
+  const {m,v,panel,root,cc}=vidSrcFixture({postMessage(data,origin,ports){
+    if(data.imEpisodeCaptions) ports[0].postMessage({directCaptions:true});
+    if(data.imFindCaptions) calls.push(ports[0]);
+  }},false);
+  Object.assign(v,{paused:false,currentSrc:'episode',readyState:4});
+  m.window.__JW={video:v,state:{currentCues:[]},SUB:{results:[]}};
+  cc.classList.remove('active');
+  const row=el('div'), query=root.querySelector;
+  panel.querySelectorAll=()=>[row];
+  root.querySelector=s=>s==='.jw-results .jw-result'||s==='.jw-row[data-key="off"].active'?row:query(s);
+  m.document.emit('playing',{target:v});
+  m.advance(3000);
+  m.document.emit('timeupdate',{target:v});
+  assert.equal(calls.length,0);
+  m.advance(4000);
+  m.document.emit('timeupdate',{target:v});
+  assert.equal(calls.length,1);
+  calls[0].postMessage({language:'en',duration:300,cues:[[50,70,'Dialogue']]});
+  assert.equal(root.children.find(n=>n.className==='im-session-captions')?.textContent,'Dialogue');
+});
+
+test('VidSrc phone CC starts a clean search after Off and ignores the earlier result', () => {
+  const {calls,tick,line,root,m}=firstVidSrc(false);
+  tick(3100);
+  const menu=root.children.find(el=>el.className==='im-vid-language');
+  assert.ok(menu);
+  menu.value='off';
+  menu.emit('change',{});
+  calls[0].port.postMessage({language:'en',duration:300,cues:[[53,63,'Late']]});
+  tick();
+  assert.equal(line(),undefined);
+  assert.equal(calls.length,1);
+  menu.value='fr';
+  menu.emit('change',{});
+  m.advance(600);
+  assert.equal(calls[1].request.language,'fr');
+  calls[1].port.postMessage({language:'fr',duration:300,cues:[[53,63,'Bonjour']]});
+  assert.equal(line(),'Bonjour');
+  menu.value='off';
+  menu.emit('change',{});
+  assert.equal(line(),'');
+});
+
+test('only a trusted active VidSrc player can request an app subtitle search', async () => {
+  const m=make(false,null,false,'intomovies.vercel.app');
+  const source={}, frame=el('iframe',{contentWindow:source,src:'https://vidsrc.to/embed/movie/8'});
+  const requests=[];
+  m.nodes.push(frame);
+  m.window.__imStartup={lookupVidCaptions:async(f,q)=>{assert.equal(f,frame);requests.push({...q});return null;}};
+  for(const overrides of [{source:{}},{origin:'https://player.example'},{isTrusted:false},{}]){
+    m.window.emit('message',{isTrusted:true,origin:'https://vidsrc.to',source,
+      data:{imFindCaptions:{duration:3580,language:'en',url:'https://example.org',id:'another movie'}},
+      ports:[{close(){},postMessage(){}}],...overrides});
+  }
+  await Promise.resolve();
+  assert.deepEqual(requests,[{language:'en',duration:3580}]);
+});
+
+test('VidSrc skips Off, cached files and healthy subtitles, and discards late or mismatched files', () => {
+  for(const tv of [true,false]) for(const why of ['off','native','stale','late','wrong','cached','timing']){
+    const file={language:'es',duration:300,cues:[[58,59.5,'Early'],[60,61,'Current']]};
+    const {calls,tick,line,v}=firstVidSrc(tv,{language:why==='off'?'off':'Spanish',timing:1,
+      sessionTrack:why==='cached'?file:undefined});
+    const active=[{kind:'subtitles',language:'es',mode:'showing',cues:[{}]}];
+    if(why==='native')v.textTracks=active;
+    tick(7000);
+    if(['native','cached','off'].includes(why)){
+      assert.equal(calls.length,0,why);
+      continue;
+    }
+    assert.equal(calls[0].request.language,'es');
+    if(why==='late')v.textTracks=active;
+    if(why==='stale')v.currentSrc='other';
+    if(why==='wrong')file.language='en';
+    calls[0].port.postMessage(file);
+    tick(1000);
+    assert.equal(line(),why==='timing'?'Early':undefined,why);
+  }
+});
+
+test('VidSrc can present the same-episode captions inside KeepFast without the old language menu', () => {
+  for (const tv of [false,true]) for (const reason of ['same','off','runtime','native']) {
+    const m=make(tv,{postMessage(data,origin,ports) {
+      if (data.imEpisodeCaptions && data.needSessionTrack) ports[0].postMessage({
+        language:reason==='off'?'off':'en',sessionTrack:{language:'English',duration:reason==='runtime'?420:300,
+          cues:[[0,70,'Dialogue']]}
+      });
+    }});
+    const root=el('div'), v=root.appendChild(m.video());
+    m.nodes.push(v);
+    Object.assign(v,{parentElement:root,currentSrc:'episode',readyState:4,paused:false,
+      textTracks:reason==='native'?[{kind:'captions',mode:'showing',cues:[{}]}]:[]});
+    m.document.emit('playing',{target:v});
+    m.advance(6800);
+    m.document.emit('timeupdate',{target:v});
+    const line = root.children.find(el=>el.className==='im-session-captions');
+    assert.equal(line?.textContent,reason==='same'?'Dialogue':undefined,reason);
+  }
+});
+
+function vidSrcSessionFixture(tv, language = 'en') {
+  const sessionTrack = {language,duration:300,cues:[[0,70,'First'],[71,77,'Next']]};
+  const {m,v,root,panel,cc} = vidSrcFixture({postMessage(data,origin,ports) {
+    if (data.imEpisodeCaptions) ports[0].postMessage({language:'English',sessionTrack});
+  }},tv);
+  const state = {currentCues:[]};
+  m.window.__JW = {video:v,state,SUB:{results:[]}};
+  Object.assign(v,{currentSrc:'episode',paused:false,readyState:4});
+  const overlay = () => root.children.find(node => node.tagName === 'DIV' &&
+    (node.className === 'im-session-captions' || node.classList.contains('im-session-captions')));
+  const query = root.querySelector;
+  root.querySelector = s => s === 'video' ? v : s === '.im-session-captions' ? overlay() || null : query(s);
+  root.querySelectorAll = panel.querySelectorAll = () => [];
+  function textAt(time) {
+    v.currentTime = time;
+    m.document.emit('timeupdate',{target:v});
+    v.emit('timeupdate',{target:v});
+    const node = overlay();
+    return !node || node.hidden || node.style.display === 'none' ? '' : node.textContent;
+  }
+  function off() {
+    const control = {closest:()=>root,matches:s=>s.includes('data-key="off"')};
+    m.window.emit('click',{type:'click',target:{closest:()=>control}});
+    cc.classList.remove('active');
+    assert.equal(overlay()?.textContent,'');
+  }
+  m.document.emit('playing',{target:v});
+  m.advance(6500);
+  return {v,state,textAt,off};
+}
+
+test('VidSrc uses the episode session captions after an empty search and follows seeks and gaps', () => {
+  for (const tv of [false,true]) {
+    const {textAt} = vidSrcSessionFixture(tv);
+    assert.equal(textAt(60),'First');
+    assert.equal(textAt(70.5),'');
+    assert.equal(textAt(73),'Next');
+    assert.equal(textAt(80),'');
+    assert.equal(textAt(50),'First');
+  }
+});
+
+test('VidSrc clears session captions on Off, provider recovery or source replacement', () => {
+  for (const tv of [false,true]) for (const reason of ['off','recovered','replaced']) {
+    const {v,state,textAt,off} = vidSrcSessionFixture(tv);
+    assert.equal(textAt(60),'First');
+    if (reason === 'off') off();
+    if (reason === 'recovered') state.currentCues = [{}];
+    if (reason === 'replaced') v.currentSrc = 'another-episode';
+    assert.equal(textAt(61),'',reason);
+    assert.equal(textAt(73),'',reason);
+  }
+});
+
+test('VidSrc does not show a session track in a different language', () => {
+  for (const tv of [false,true]) {
+    const {textAt} = vidSrcSessionFixture(tv,'es');
+    assert.equal(textAt(60),'');
+  }
+});
 
 test('confirming a sampled VidSrc language is an edit even when its value stays the same', () => {
   for (const tv of [false,true]) {
@@ -2453,6 +3845,58 @@ test('TV VidSrc uses its own languages and Off even with no browser tracks', () 
   assert.deepEqual(changes,['off','eng','spa']);
 });
 
+test('VidSrc and Wave keep regional captions when one uses a code and the other uses a name', () => {
+  for (const tv of [false,true]) {
+    const {tick,calls,line}=firstVidSrc(tv,{language:'Portuguese (BR)'});
+    tick(7000);
+    assert.equal(calls[0]?.request.language,'pt-BR');
+    calls[0].port.postMessage({language:'pt-BR',duration:300,cues:[[53,63,'Olá']]});
+    assert.equal(line(),'Olá');
+    const {m,v,rows,changes}=waveTv({postMessage(data,origin,ports){
+      if(data.imEpisodeCaptions) ports[0].postMessage({language:'pt-BR'});
+    }},tv);
+    rows.splice(3);
+    rows[1].textContent='Portuguese (BR)';
+    rows[2].textContent='Portuguese';
+    Object.assign(v,{currentSrc:'episode',paused:false,readyState:4});
+    m.document.emit('playing',{target:v});
+    m.advance(4000);
+    assert.deepEqual(changes,[1]);
+  }
+});
+
+test('a native TV subtitle choice keeps its region across episodes and older server handoffs', () => {
+  function episode(prefs,legacy) {
+    const changes=[];
+    const parent={postMessage(data,origin,ports) {
+      if(data.imEpisodeCaptions) ports[0].postMessage(prefs);
+      if(data.imCaptionUpdate) changes.push(data.imCaptionUpdate);
+      if(data.imPosition===0) ports[0].postMessage(legacy ? {at:30,caption:legacy} : 0);
+    }};
+    const m=make(true,parent,false,'vidlink.pro'),v=m.video();
+    if (legacy) v.currentTime=0;
+    Object.assign(v,{paused:false,readyState:4,currentSrc:'episode',textTracks:[
+      {kind:'subtitles',language:'pt-PT',mode:'showing',label:'Portuguese'},
+      {kind:'subtitles',language:prefs||legacy?'pt-br':'pt-BR',mode:'disabled',label:'Brazilian Portuguese'}
+    ]});
+    m.nodes.push(v);
+    m.document.fullscreenElement=v;
+    m.window.__imFs(true);
+    m.document.emit('playing',{target:v});
+    if (legacy) m.document.emit('timeupdate',{target:v});
+    m.advance(11000);
+    return {m,v,changes};
+  }
+  const {m,v,changes}=episode();
+  for(const key of ['up','right','right','ok','down','ok']) m.window.__imTvKey(key);
+  m.advance(600);
+  assert.equal(v.textTracks[1].mode,'showing');
+  const prefs=changes.at(-1);
+  assert.equal(prefs.language,'pt-BR');
+  assert.equal(episode(prefs).v.textTracks[1].mode,'showing');
+  assert.equal(episode(null,prefs.language).v.textTracks[1].mode,'showing');
+});
+
 test('VidSrc carries a language change across servers even when the viewer uses the default file', () => {
   const captions = [];
   const {m,v,panel,press,open} = vidSrcFixture({postMessage(data) {
@@ -2493,6 +3937,32 @@ test('VidSrc scrolling reuses the list and OK rejects a file that has since been
   assert.deepEqual(changes,[]);
   press(...Array(40).fill('down'),'ok');
   assert.deepEqual(changes,[99]);
+});
+
+test('VidSrc TV retries the checked language once when a search ended without files or cues', () => {
+  const {m,v,panel,changes,press,open} = vidSrcFixture();
+  m.window.__JW = {video:v,state:{currentCues:[]},SUB:{results:[]}};
+  panel.querySelectorAll = () => [];
+  open();
+  m.advance(6500);
+  assert.deepEqual(changes,[]);
+  press('right','ok');
+  assert.deepEqual(changes,['eng']);
+  // Confirming English again while that search is pending must not start a second one.
+  press('right','ok');
+  assert.deepEqual(changes,['eng']);
+});
+
+test('VidSrc TV keeps a working file when confirming the checked language and release', () => {
+  const {m,v,panel,changes,press,open} = vidSrcFixture();
+  m.window.__JW = {video:v,state:{currentCues:[{}]},SUB:{results:[{SubLanguageID:'eng'}]}};
+  const row = el('div',{dataset:{idx:0},textContent:'English.srt',click:()=>changes.push('file')});
+  row.classList.add('active');
+  panel.querySelectorAll = () => [row];
+  open();
+  press('right','ok','ok');
+  assert.deepEqual(changes,[]);
+  assert.equal(m.document.documentElement.classList.contains('im-osd-open'),false);
 });
 
 test('VidSrc waits for the requested language and fresh cues after an out-of-order response', () => {

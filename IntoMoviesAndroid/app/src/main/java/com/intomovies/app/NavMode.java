@@ -11,6 +11,24 @@ package com.intomovies.app;
  *     "highlight" mode then means only "the pointer is off", and the page is never judged empty.
  */
 final class NavMode {
+    // TV autoplay can switch between an Android custom view and a player
+    // expanded by the page. Both presentations share one playback pointer.
+    static final class Remote {
+        final NavMode page = new NavMode();
+        private final NavMode video = new NavMode();
+        private NavMode current = page;
+
+        NavMode current() { return current; }
+        boolean inVideo() { return current == video; }
+
+        void onViewChanged(boolean customView, boolean expanded) {
+            NavMode next = customView || expanded ? video : page;
+            current.cancelHold();
+            if (current != next) video.reset();
+            current = next;
+        }
+    }
+
     enum Mode { HIGHLIGHT, POINTER }
     /** What a released OK key means: a tap, the end of a hold that already switched, or nothing. */
     enum OkUp { TAP, HOLD_END, NONE }

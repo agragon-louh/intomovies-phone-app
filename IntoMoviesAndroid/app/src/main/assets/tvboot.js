@@ -470,6 +470,8 @@
   // Return from a deep shelf to the selected tab with a single Back. Android
   // calls this through its existing overlay probe. Escape covers keyboards.
   window.__imBackToTabs = function () {
+    // Native Back bypasses the keydown that normally cancels a late search result.
+    window.__imSearch?.cancelPoster?.();
     if (window.__imStartup?.cancelEpisodeWait?.()) return true;
     if (window.__imCancelClear && window.__imCancelClear()) return true;
     var active = document.activeElement;
@@ -544,6 +546,18 @@
         document.querySelector('.nav-pills [aria-current="page"]') || items[0].el;
       focusRemote(start);
       return;
+    }
+    // The History tab can be several columns away from its first poster.
+    // Always pair the poster and Remove on the same card, regardless of entry column.
+    if ((e.key === 'ArrowDown' && active.matches('.poster-button')) ||
+        (e.key === 'ArrowUp' && active.matches('.im-remove'))) {
+      var card = active.closest('.movie-card');
+      var paired = card && card.querySelector(e.key === 'ArrowDown' ? '.im-remove' : '.poster-button');
+      if (isShownEl(paired)) {
+        lastMove = null;
+        focusRemote(paired);
+        return;
+      }
     }
     var vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
     var prior = vertical && lastMove && lastMove.to === active ? lastMove : null;
@@ -1070,28 +1084,38 @@
     var tab = document.querySelector('.nav-pills [aria-current="page"]');
     var grid = document.querySelector('.movie-grid');
     if (!grid || !tab) return;
-    var list = tab.textContent.trim() === 'My List';
+    var section = tab.textContent.trim();
+    var selector = section === 'My List' ? '.save-button.saved:not(.remove-button)' :
+      section === 'History' ? '.remove-button' : null;
     var cards = grid.querySelectorAll('.movie-card');
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
       var remove = card.querySelector('.im-remove');
-      var saved = list && card.querySelector('.save-button.saved:not(.remove-button)');
-      if (!saved && remove) remove.remove();
+      var saved = selector && card.querySelector(selector);
+      // A reused card can expose both actions. The click handler belongs
+      // to the tab it was created for, even when the poster is unchanged.
+      if (remove && (!saved || remove._imSection !== section)) {
+        remove.remove();
+        remove = null;
+      }
       if (!saved || remove) continue;
       remove = document.createElement('button');
+      remove._imSection = section;
       remove.type = 'button';
       remove.className = 'im-remove';
-      remove.textContent = 'Remove from My List';
-      remove.setAttribute('aria-label', saved.getAttribute('aria-label') + ' from My List');
+      remove.textContent = 'Remove from ' + section;
+      var label = saved.getAttribute('aria-label');
+      if (label) remove.setAttribute('aria-label', label + (section === 'My List' ? ' from My List' : ''));
       remove.addEventListener('focus', function () { this.parentElement.setAttribute('data-remove-focus', ''); });
       remove.addEventListener('blur', function () { this.parentElement.removeAttribute('data-remove-focus'); });
       remove.addEventListener('click', function () {
         var current = this.parentElement;
-        var button = current.querySelector('.save-button.saved:not(.remove-button)');
+        var button = current.querySelector(selector);
         if (!button) return;
         var neighbour = current.nextElementSibling || current.previousElementSibling;
         var next = neighbour && neighbour.querySelector('.poster-button');
         if (isShownEl(next)) focusRemote(next);
+        else if (isShownEl(tab)) focusRemote(tab);
         button.click();
       });
       card.appendChild(remove);
@@ -1226,7 +1250,8 @@
     var art = document.querySelector('.detail-art');
     var page = heading.closest('.watch-page');
     page.classList.toggle('im-series', !!episode);
-    page.classList.toggle('im-preview', !!art && !!art.querySelector('.big-play:not(:disabled)'));
+    var preview = !!art && !!art.querySelector('.big-play:not(:disabled)');
+    page.classList.toggle('im-preview', preview);
     var play = art && art.querySelector('.big-play');
     if (play) {
       var watch = new URLSearchParams(location.search).get('watch') || '';
@@ -1285,16 +1310,18 @@
       quick.setAttribute('aria-pressed', String(saved));
     }
     var synopsis = document.querySelector('.watch-page .synopsis');
-    if (art && synopsis) {
+    if (art) {
       var about = art.querySelector('.im-about');
       if (!about) {
         about = document.createElement('div');
         about.className = 'im-about';
-        about.setAttribute('aria-hidden', 'true');
         about.appendChild(document.createElement('strong'));
         about.appendChild(document.createElement('span'));
         art.appendChild(about);
       }
+      // Preview hides the original facts. A long synopsis is still available
+      // in full below the artwork, so skip only its duplicate excerpt.
+      about.setAttribute('aria-hidden', String(!preview));
       var facts = [], meta = document.querySelector('.watch-page .detail-meta');
       var rating = document.querySelector('.detail-meta .meta-rating');
       if (rating && Number(rating.textContent.trim()) > 0) facts.push('★ ' + rating.textContent.trim() + '/10');
@@ -1322,8 +1349,9 @@
       for (var j = 0; j < genres.length; j++) facts.push(genres[j].textContent);
       var line = facts.join('  ·  ');
       if (about.firstChild.textContent !== line) about.firstChild.textContent = line;
-      var summary = synopsis.textContent.trim();
+      var summary = synopsis ? synopsis.textContent.trim() : '';
       page.classList.toggle('im-complete', summary.length <= 380);
+      about.lastChild.setAttribute('aria-hidden', String(summary.length > 380));
       if (summary.length > 380) {
         var sentences = summary.slice(0,380).match(/^.*[.!?](?=\s|$)/);
         summary = sentences ? sentences[0] : 'Read the full synopsis below.';

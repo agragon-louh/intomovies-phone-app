@@ -95,6 +95,28 @@ test('fallback OK resolves the current player and drops the target when the play
   assert.strictEqual(wrapper.hasAttribute('data-im-player'), false);
   assert.strictEqual(attributes.get('tabindex'), '7');
   assert.deepStrictEqual(requests, ['original', 'replacement', 'another replacement']);
+
+  // The watch page retains the player box when it replaces the server frame.
+  // Native delayed input must still check the current frame, including when
+  // the previous one is still attached behind a new server.
+  wrapper.matches = selector => selector === '.player';
+  let revealed = false;
+  wrapper.querySelector = selector => selector === '.im-loading' ? {click(){revealed = true;}} : null;
+  wrapper.requestFullscreen = () => { document.fullscreenElement = wrapper; };
+  const old = makeFrame('before switch');
+  const next = makeFrame('after switch');
+  frames = [old];
+  window.__imNav.count();
+  ok();
+  assert.strictEqual(document.fullscreenElement, wrapper);
+  assert.strictEqual(revealed, true);
+  assert.strictEqual(window.__imTvFs.frame, old);
+  assert.strictEqual(window.__imNav.fullscreenFrame(), old);
+  frames = [old,next];
+  frameStack = [next,old];
+  assert.strictEqual(window.__imNav.fullscreenFrame(), next);
+  document.fullscreenElement = null;
+  assert.strictEqual(window.__imNav.fullscreenFrame(), null);
 });
 
 const box = (l, t, w, h) => ({ l, t, r: l + w, b: t + h });

@@ -30,9 +30,13 @@ final class BackKeys {
         return lastBackMs > 0 && nowMs >= lastBackMs && (nowMs - lastBackMs) <= EXIT_CONFIRM_MS;
     }
 
-    /** Let the catalog return to its tabs before going back through web history. */
+    /** App prompts consume Back directly. Only the site's own TV overlays need Escape. */
     static final String SITE_OVERLAY_PROBE =
-            "(function(){if(window.__imBackToTabs&&window.__imBackToTabs())return 'tabs';"
+            "(function(){if(window.__imCancelPhoneSearch&&window.__imCancelPhoneSearch())return 'handled';"
+            + "if(window.__imCancelClear&&window.__imCancelClear())return 'handled';"
+            + "if(window.__imExpandedBack&&window.__imExpandedBack())return 'handled';"
+            + "if(window.__imStartup&&window.__imStartup.key('back'))return 'handled';"
+            + "if(window.__imBackToTabs&&window.__imBackToTabs())return 'handled';"
             + "return document.documentElement.classList.contains('tv-mode')"
             + "&&!!document.querySelector('[data-tv-dialog],[data-tv-fullscreen]')})()";
 }
