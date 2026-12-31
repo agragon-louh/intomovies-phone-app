@@ -8,9 +8,11 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- IntoMovies v1.2.18 (21) is built and signed. Publish the tagged
-  `IntoMovies.apk` and verify the public download before updating the
-  shared phone and TV feed in `IntoMoviesAndroid/updates-repo/update.json`.
+- Published [IntoMovies v1.2.18](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.18)
+  (21) from tag `v1.2.18` at `63733fd`. The shared phone and TV feed on
+  `main` offers the release as `IntoMovies.apk`. The version-specific and
+  latest public download links both returned the exact signed APK through
+  the app's network code. The website was unchanged.
 - All seven live players produced video and audio in the manual Windows
   viewer using the current player-check APK's assets. The owner confirmed
   the series and anime checks. VidNest needed a manual retry. The viewer

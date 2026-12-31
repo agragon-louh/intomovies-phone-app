@@ -1,6 +1,6 @@
 {
-  "versionCode": 20,
-  "versionName": "1.2.17",
-  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.17/IntoMovies.apk",
-  "notes": "Start videos with sound and a single loading screen on phones and TVs. Fixes VidFast startup, saves subtitle Off faster and improves update retries."
+  "versionCode": 21,
+  "versionName": "1.2.18",
+  "apk": "https://github.com/agragon-louh/intomovies-phone-app/releases/download/v1.2.18/IntoMovies.apk",
+  "notes": "Skip supported intros after five seconds, or move to cancel. Improves English subtitles, VidSrc ad filtering, anime fullscreen playback and TV controls."
 }
