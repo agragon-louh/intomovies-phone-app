@@ -8,7 +8,7 @@ An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
-- IntoMovies v1.2.19 (22) is committed and tagged `v1.2.19` on `main` with a Draft GitHub Release ready (`IntoMoviesAndroid/release-notes/v1.2.19.md`), and `IntoMoviesAndroid/updates-repo/blocklist.txt` is live on `main`. Build and sign `IntoMovies.apk` on the release signing PC (`gradlew assembleRelease` with `keystore.properties`), attach it to the draft release, publish and verify the download, and then update `IntoMoviesAndroid/updates-repo/update.json` (intentionally kept at v1.2.18 until signed APK upload). Summary of changes in v1.2.19:
+- Published [IntoMovies v1.2.19](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.19) (22). Windows built and signed `IntoMoviesAndroid/build/v1.2.19/IntoMovies.apk` from `c518edb`. SHA-256 `73c4d02da93ff0633b7e479f01c48aaade3f445ddb41e299ae5c0975a04df0c8`. Gradle test, assembleRelease, lintRelease and 409 JavaScript tests passed. Verified the package, version, phone and TV launchers and matching signer against the published v1.2.18 APK. No device testing this session. Both public APK links matched the signed file. The shared phone and TV feed now offers v1.2.19. Summary of changes in v1.2.19:
   - **VidSrc, VidLink, CineSrc, VidFast, anime & proxy ads:** added 8 observed KeepFast/LightServ
     AdMaven hosts (`d3qz54uw3vi4mp.cloudfront.net`, `d1mnqxp622iau5.cloudfront.net`,
     `d3gzvoml0v92ql.cloudfront.net`, `dlvds9i67c60j.cloudfront.net`, `werefilledwit.org`,
