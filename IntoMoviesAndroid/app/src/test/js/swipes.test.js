@@ -58,10 +58,10 @@ test('real touches reserve caption menus and overflow scrollers while bare video
 
 test('Wave dialogs and VidSrc caption choices and timeline gestures stay with the player', () => {
   const top = frame();
-  for (const type of ['aside[role="dialog"]', '.jw-menu', '.jw-controls']) {
+  for (const type of ['aside[role="dialog"]', '[role="dialog"]', '.jw-menu', '.jw-controls', '.vf-menu', 'media-menu-items']) {
     top.touch([{ matches: selector => selector.split(', ').includes(type) }]);
   }
-  assert.deepEqual(top.received, Array(3).fill('m1800000000057'));
+  assert.deepEqual(top.received, Array(6).fill('m1800000000057'));
 });
 
 test('synthetic touches and unrelated top origins never classify a swipe', () => {

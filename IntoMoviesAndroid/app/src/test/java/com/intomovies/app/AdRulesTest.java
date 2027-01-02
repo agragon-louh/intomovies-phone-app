@@ -40,6 +40,8 @@ public class AdRulesTest {
         assertFalse(AdRules.blocked("cdn.example", "/8c", BASE, EXTRA));
         assertTrue(AdRules.blocked("rdyqeqhsbnlvd.online", "/7c4d0g6g9", BASE, EXTRA));
         assertTrue(AdRules.blocked("ijarwjciakkmj.space", "/gg2gg", BASE, EXTRA));
+        assertTrue(AdRules.blocked("lwewkwwyghqcj.website", "/fd622a65ha47c13", BASE, EXTRA));
+        assertFalse(AdRules.blocked("cdn.example.website", "/fd622a65ha47c13", BASE, EXTRA));
         assertFalse(AdRules.blocked("rdyqeqhsbnlvd.online", "/hls/0a6f.ts", BASE, EXTRA));
         assertFalse(AdRules.blocked("cdn.example", "/7c4d0g6g9", BASE, EXTRA));
     }
@@ -86,7 +88,8 @@ public class AdRulesTest {
         assertTrue(AdRules.playerEntry("vidfast.pro", "/embed/movie/42"));
         assertTrue(AdRules.playerEntry("player.vidfast.vc", "/movie/42"));
         assertTrue(AdRules.playerEntry("player.vidfast.vc", "/tv/42/1/2"));
-        assertFalse(AdRules.playerEntry("vidfast.vc", "/tv/42/1/2"));
+        assertTrue(AdRules.playerEntry("vidfast.vc", "/tv/42/1/2"));
+        assertFalse(AdRules.playerEntry("ads.vidfast.vc", "/tv/42/1/2"));
         assertFalse(AdRules.playerEntry("player.vidfast.vc", "/tv/42/1/2/chunk.ts"));
         assertTrue(AdRules.playerEntry("vidlink.pro", "/tv/42/1/2"));
         assertFalse(AdRules.playerEntry("ads.vidlink.pro", "/tv/42/1/2"));
@@ -98,7 +101,8 @@ public class AdRulesTest {
         Set<String> bundled = new HashSet<>(Files.readAllLines(Path.of("src/main/assets/blocklist.txt")));
         Set<String> daily = new HashSet<>(Files.readAllLines(Path.of("../updates-repo/blocklist.txt")));
         for (String host : new String[]{"www.xadsmart.com", "d11enq2rymy0yl.cloudfront.net",
-                "www.zcktecweawyrn.com", "www.kodqizvptvr.com", "ns.clypeiescapes.com"}) {
+                "www.zcktecweawyrn.com", "www.kodqizvptvr.com", "ns.clypeiescapes.com",
+                "a.cineflix.st", "a2.cineflix.st"}) {
             assertTrue(host, AdRules.blocked(host, "/new-script.js", bundled, EXTRA));
             assertFalse(host, AdRules.required(host));
             assertTrue(host, AdRules.blocked(host, "/new-script.js", BASE, daily));
@@ -133,6 +137,72 @@ public class AdRulesTest {
         assertFalse(AdRules.playerEntry("cdn.vidnest.org", "/anime/45/1/sub"));
     }
 
+    @Test public void vidSrcAdMavenHostsLoadersAndLayerAreBlockedWithoutDroppingPlayers() throws IOException {
+        Set<String> bundled = new HashSet<>(Files.readAllLines(Path.of("src/main/assets/blocklist.txt")));
+        Set<String> daily = new HashSet<>(Files.readAllLines(Path.of("../updates-repo/blocklist.txt")));
+        for (String host : new String[]{"d3qz54uw3vi4mp.cloudfront.net", "d1mnqxp622iau5.cloudfront.net",
+                "d3gzvoml0v92ql.cloudfront.net", "dlvds9i67c60j.cloudfront.net",
+                "werefilledwit.org", "eartismadeofl.org", "ukankingwithea.com", "bookhome.info",
+                "rrjriecnmtsf.com", "pxyvwlyy.com", "intelligenceadx.com", "www.intelligenceadx.com",
+                "nekostream.site", "statlytic.net", "domain.statlytic.net"}) {
+            assertTrue(host, AdRules.blocked(host, "/floater", bundled, EXTRA));
+            assertFalse(host, AdRules.required(host));
+            assertTrue(host, AdRules.blocked(host, "/floater", BASE, daily));
+        }
+        assertTrue(AdRules.blocked("new.example", "/yR/qpusher.min.js", BASE, EXTRA));
+        assertTrue(AdRules.blocked("new.example", "/C/OKJ/qtypeahead.bundle.min.css", BASE, EXTRA));
+        assertFalse(AdRules.blocked("new.example", "/pusher.min.js", BASE, EXTRA));
+        assertFalse(AdRules.blocked("new.example", "/typeahead.bundle.min.css", BASE, EXTRA));
+        assertFalse(AdRules.blocked("vidlink.pro", "/yR/qpusher.min.js", BASE, EXTRA));
+        assertTrue(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/", "wuzqd=1743064"));
+        assertTrue(AdRules.adLoaderQuery("D9999999999ABC.CLOUDFRONT.NET.", "", "abcd=123456"));
+        assertTrue(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/", "wuzqd=1743064&v=1"));
+        assertTrue(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/", "Ab3de=123456"));
+        assertFalse(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/hls/seg.ts", "wuzqd=1743064"));
+        assertFalse(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/player.js", "wuzqd=1743064"));
+        assertFalse(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/", "wuzqd=abc"));
+        assertFalse(AdRules.adLoaderQuery("d3qz54uw3vi4mp.cloudfront.net", "/", "id=movie&page=1"));
+        assertFalse(AdRules.adLoaderQuery("cdn.example", "/", "wuzqd=1743064"));
+        assertTrue(AdRules.blocked("vidrock.net", "/lib/aclib.js", BASE, EXTRA));
+        assertTrue(AdRules.blocked("vidrock.net", "/aclib.min.js", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("assetproxy-raw.done-67.workers.dev",
+                "https://bb.chiripaethenes.com/rz63yIY8itxcu/130989?r=wdy2v6cmvhc", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "HTTPS://d3qz54uw3vi4mp.cloudfront.net/?wuzqd=1743064", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https://popup.example/a?x=1|2{3}^4 5", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https://user:pass@popup.example:8443/ad#frag", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https://popup.example\\path?a=1", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https://d3qz54uw3vi4mp.cloudfront.net\\?wuzqd=1743064", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https:///popup.example/ad", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "//popup.example/ad", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "https://pop\tup.example/ad", BASE, EXTRA));
+        assertTrue(AdRules.blockedProxyTarget("proxy.example",
+                "ht\ttps://popup.example/ad", BASE, EXTRA));
+        assertFalse(AdRules.blockedProxyTarget("proxy.example",
+                "https://cdn.example:8443/master.m3u8?a=1", BASE, EXTRA));
+        assertFalse(AdRules.blockedProxyTarget("intomovies.vercel.app",
+                "https://d3qz54uw3vi4mp.cloudfront.net/?wuzqd=1743064", BASE, EXTRA));
+        assertFalse(AdRules.blockedProxyTarget("proxy.example", "not a url", BASE, EXTRA));
+        assertFalse(AdRules.blockedProxyTarget("proxy.example", "javascript:alert(1)", BASE, EXTRA));
+        assertTrue(AdRules.blocked("stellardraftnexus.com", "/embed/p/l", BASE, EXTRA));
+        assertTrue(AdRules.blocked("other.example", "/embed/p/l/", BASE, EXTRA));
+        assertFalse(AdRules.blocked("stellardraftnexus.com", "/embed/p/movie/550", BASE, EXTRA));
+        assertFalse(AdRules.blocked("stellardraftnexus.com", "/embed/p/tv/8592/1/1", BASE, EXTRA));
+        assertFalse(AdRules.blocked("keepfast.st", "/embed/p/l", BASE, EXTRA));
+        assertTrue(AdRules.blocked("umami.vidfast.vc", "/script.js", BASE, EXTRA));
+        assertTrue(AdRules.blocked("UMAMI.VIDFAST.VC", "/api/send", BASE, EXTRA));
+        assertFalse(AdRules.blocked("vidfast.vc", "/movie/671", BASE, EXTRA));
+        assertFalse(AdRules.blocked("player.vidfast.vc", "/movie/671", BASE, EXTRA));
+        assertFalse(AdRules.blocked("opensubs.vidfast.vc", "/search/cached", BASE, EXTRA));
+    }
+
     @Test public void normalPlayerFilesAreUnchanged() {
         for (String path : new String[]{"/embed/tv/123/1/1", "/subtitles/14.vtt",
                 "/video/ads/film.m3u8", "/hls/11.ts", "/master.mpd",
@@ -140,7 +210,7 @@ public class AdRulesTest {
             assertFalse(path, AdRules.blocked("cdn.example", path, BASE, EXTRA));
         }
         for (String host : new String[]{"intomovies.vercel.app","embedwave.cc","cinesrc.st",
-                "vidsrc.to","vidlink.pro","vidfast.pro","player.vidfast.vc","vidnest.fun","megaplay.buzz"}) {
+                "vidsrc.to","vidlink.pro","vidfast.pro","player.vidfast.vc","vidfast.vc","vidnest.fun","megaplay.buzz"}) {
             assertFalse(AdRules.blocked(host, "/14", BASE, Collections.singleton(host)));
             assertTrue(AdRules.blocked(host, "/script/suurl5.php", BASE, EXTRA));
         }

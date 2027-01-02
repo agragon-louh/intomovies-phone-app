@@ -5,7 +5,7 @@
 
   const tv = window.__imTv === true;
   const selector = '.watch-page .player iframe';
-  const playerOrigin = /^https:\/\/(?:cinesrc\.st|embedwave\.cc|vidlink\.pro|player\.vidfast\.vc|vidsrc\.to|megaplay\.buzz|vidnest\.(?:fun|org))\//;
+  const playerOrigin = /^https:\/\/(?:cinesrc\.st|embedwave\.cc|vidlink\.pro|(?:player\.)?vidfast\.vc|vidsrc\.to|megaplay\.buzz|vidnest\.(?:fun|org))\//;
   let attempt = null;
   let panel = null;
   let inPip = false;
@@ -77,9 +77,9 @@
       return;
     }
     // Both catalogue routes redirect through VidFast's landing page.
-    if (!/^https:\/\/(?:vidfast\.pro(?:\/embed)?|player\.vidfast\.vc)\/(?:movie\/\d+|tv\/\d+\/\d+\/\d+)\/?(?:[?#]|$)/.test(frame.src)) return;
+    if (!/^https:\/\/(?:vidfast\.pro(?:\/embed)?|(?:player\.)?vidfast\.vc)\/(?:movie\/\d+|tv\/\d+\/\d+\/\d+)\/?(?:[?#]|$)/.test(frame.src)) return;
     const url = new URL(frame.src);
-    url.hostname = 'player.vidfast.vc';
+    if (url.hostname === 'vidfast.pro') url.hostname = 'player.vidfast.vc';
     url.pathname = url.pathname.replace(/^\/embed\//, '/');
     // Use VidFast's startup option once. Its controls own later changes.
     if (!url.searchParams.has('sub')) {
@@ -180,7 +180,7 @@
     note.className = 'im-loading';
     if (tv) note.setAttribute('role','status');
     else note.type = 'button';
-    const hint = tv ? 'Press OK for controls' : 'Tap to show controls';
+    const hint = tv ? 'Press Up for controls · Down for servers' : 'Tap to show controls';
     note.setAttribute('data-hint', hint);
     note.setAttribute('aria-label', text + ' ' + hint);
     note.textContent = text;
@@ -199,8 +199,7 @@
         currentFrame() !== frame || document.hidden || appPaused || inPip || panel || record.triedOther ||
         !/^https:\/\/embedwave\.cc\//.test(frame.src) || serverName() !== 'Wave') return;
     const servers = serverButtons(frame);
-    const server = servers.find(b => b.textContent.trim() === 'VidSrc' &&
-      !b.disabled && b.getAttribute('aria-disabled') !== 'true') || nextServer(frame);
+    const server = nextServer(frame);
     if (!server) return;
     record.triedOther = true;
     clearLoading(item);
@@ -274,10 +273,10 @@
   function show(item) {
     if (!isCurrent(item) || document.hidden || inPip || panel || !item.due) return;
     const frame = item.frame;
-    // Retry startup on the selected player. Reloading after playback has
-    // begun would lose the current position during a buffering stall.
-    const retry = !item.started && playerOrigin.test(item.src);
-    const server = retry ? null : nextServer(frame);
+    // Offer the next available server so a slow or broken provider never loops.
+    // Fall back to retrying the same player only when no alternative exists.
+    const server = nextServer(frame);
+    const retry = !server && !item.started && playerOrigin.test(item.src);
     if ((!retry && !server) || !frame.getClientRects().length) return;
 
     const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
@@ -301,7 +300,12 @@
     change.textContent = retry ? 'Retry ' + name : 'Try ' + server.textContent.trim();
     element.append(label, wait, change);
     wait.onclick = () => {
-      if (panel && panel.element === element) finish();
+      if (!panel || panel.element !== element) return;
+      if (!item.failed && !item.at) {
+        item.due = false;
+        hide();
+        item.timer = setTimeout(() => startupDeadline(item), 20000);
+      } else finish();
     };
     change.onclick = () => {
       if (!panel || panel.element !== element || !isCurrent(item)) return;
@@ -691,10 +695,17 @@
   function vidCaptionKey(frame) {
     if (!frame || attempt?.frame !== frame || frame.src !== attempt.src ||
         frame !== currentFrame() || !frame.isConnected) return;
-    const path = /^https:\/\/vidsrc\.to\/(?:embed\/)?(tv\/\d+\/\d+\/\d+|movie\/\d+)\/?(?:[?#]|$)/.exec(frame.src);
+    let key = /^https:\/\/vidsrc\.to\/(?:embed\/)?(tv\/\d+\/\d+\/\d+|movie\/\d+)\/?(?:[?#]|$)/.exec(frame.src)?.[1];
+    if (!key && /^https:\/\/cinesrc\.st\/embed\/(?:movie\/\d+|tv\/\d+)(?:[/?#]|$)/.test(frame.src)) {
+      const u = new URL(frame.src);
+      const movie = /^\/embed\/(movie\/\d+)\/?$/.exec(u.pathname);
+      const tvShow = /^\/embed\/(tv\/\d+)\/?$/.exec(u.pathname);
+      const s = u.searchParams.get('s'), e = u.searchParams.get('e');
+      key = movie ? movie[1] : (tvShow && /^\d+$/.test(s) && /^\d+$/.test(e) ? tvShow[1] + '/' + s + '/' + e : '');
+    }
     const title = /[?&]watch=(tv|movie)-(\d+)(?:&|$)/.exec(location.search);
-    if (path && title && path[1] === attempt.episode.id &&
-        path[1].split('/').slice(0,2).join('/') === title[1] + '/' + title[2]) return path[1];
+    if (key && title && key === attempt.episode.id &&
+        key.split('/').slice(0,2).join('/') === title[1] + '/' + title[2]) return key;
   }
 
   async function lookupVidCaptions(frame, request) {
@@ -839,8 +850,11 @@
     // serialized to history or carried forward by next-episode playback.
     storeSessionTrack(frame, origin, key, track) {
       if (attempt?.frame !== frame || attempt.src !== frame.src || frame !== currentFrame() ||
-          !/^https:\/\/(cinesrc\.st|vidlink\.pro|player\.vidfast\.vc)$/.test(origin) ||
-          new URL(frame.src).origin !== origin || key !== attempt.episode.id ||
+          !/^https:\/\/(cinesrc\.st|vidlink\.pro|(?:player\.)?vidfast\.vc)$/.test(origin)) return;
+      const frameOrigin = new URL(frame.src).origin;
+      const vidFastOrigin = /^https:\/\/(?:player\.)?vidfast\.vc$/;
+      if ((frameOrigin !== origin && !(vidFastOrigin.test(frameOrigin) && vidFastOrigin.test(origin))) ||
+          key !== attempt.episode.id ||
           !/^tv\/\d+\/\d+\/\d+$/.test(key) ||
           /[?&]watch=tv-(\d+)(?:&|$)/.exec(location.search)?.[1] !== key.split('/')[1]) return;
       attempt.episode.sessionTrack = track;
@@ -883,6 +897,8 @@
       // KeepFast. Match only the corresponding player, including the full path.
       if (item.src !== src &&
           item.src.replace(/^https:\/\/vidnest\.fun\//, 'https://vidnest.org/') !== src &&
+          item.src.replace(/^https:\/\/player\.vidfast\.vc\//, 'https://vidfast.vc/') !== src &&
+          item.src.replace(/^https:\/\/vidfast\.vc\//, 'https://player.vidfast.vc/') !== src &&
           item.src.replace(/^https:\/\/vidsrc\.to\/embed\//, 'https://keepfast.st/embed/') !== src) return;
       clearTimeout(item.timer);
       clearTimeout(item.landingTimer);

@@ -1,13 +1,153 @@
 # Handoff
 
 Where the work stands, so any session (or person) can pick it up. Newest state only; history is
-in Git. **Updated 1 Jan 2027.**
+in Git. **Updated 2 Jan 2027.**
 
 ## The app in one line
 An Android app (phones, tablets, Android TV) that shows intomovies.vercel.app in a locked-down
 WebView. The website is the owner's brother's; this repo never changes it.
 
 ## Now
+- IntoMovies v1.2.19 (22) is committed and tagged `v1.2.19` on `main` with a Draft GitHub Release ready (`IntoMoviesAndroid/release-notes/v1.2.19.md`), and `IntoMoviesAndroid/updates-repo/blocklist.txt` is live on `main`. Build and sign `IntoMovies.apk` on the release signing PC (`gradlew assembleRelease` with `keystore.properties`), attach it to the draft release, publish and verify the download, and then update `IntoMoviesAndroid/updates-repo/update.json` (intentionally kept at v1.2.18 until signed APK upload). Summary of changes in v1.2.19:
+  - **VidSrc, VidLink, CineSrc, VidFast, anime & proxy ads:** added 8 observed KeepFast/LightServ
+    AdMaven hosts (`d3qz54uw3vi4mp.cloudfront.net`, `d1mnqxp622iau5.cloudfront.net`,
+    `d3gzvoml0v92ql.cloudfront.net`, `dlvds9i67c60j.cloudfront.net`, `werefilledwit.org`,
+    `eartismadeofl.org`, `ukankingwithea.com`, `bookhome.info`), 2 rotated VidLink ad-loader
+    hosts (`rrjriecnmtsf.com`, `pxyvwlyy.com`), KeepFast `Tongo`'s `intelligenceadx.com`,
+    CineSrc analytics trackers (`a.cineflix.st`, `a2.cineflix.st`), and anime ad/tracker hosts
+    (`nekostream.site` HiAnime/VidNest Monetag loader, `statlytic.net` anime tracker) to both
+    `blocklist.txt` files; blocked `umami.vidfast.vc` before the `REQUIRED` suffix check in
+    `AdRules.java`, widened `AdRules.REDIRECT_HOST` to `[a-z]{13}\.(?:online|space|cfd|website)`
+    (catching VidLink's `lwewkwwyghqcj.website/...` redirector), blocked `/embed/p/l` on
+    non-required hosts, `(?:lib/)?aclib(?:\.min)?\.js` loaders (e.g. `vidrock.net/lib/aclib.js`),
+    rotated VidLink `[a-z]pusher.min.js` and `[a-z]typeahead.bundle.min.css` paths in
+    `AdRules.THIRD_PARTY`, broadened rotating CloudFront root-query ad loaders
+    (`AdRules.adLoaderQuery`), and hardened `AdRules.blockedProxyTarget` (case-insensitive scheme,
+    stripped embedded ASCII `\t`/`\r`/`\n`, protocol-relative `//host/path` targets, extra leading
+    `/` or `\`, backslash normalization to `/` before authority splitting, direct parsing without
+    `URI` fail-open on unescaped query chars) plus all repeated `url=` params in
+    `MainActivity.isBlockedUrl`; extended KeepFast's DOM floater guard (removing empty-`src`
+    `z-index: 2147483647` AdMaven wrappers) to nested `multi` frames via `inKeepFast`.
+  - **Two players on VidSrc, VidLink & fallbacks:** updated TV fullscreen CSS to hide KeepFast
+    `#sv,#sh,#pk,#nx`, LightServ `#r.resume,.snd`, Vidstack `media-controls`/`.vds-controls`,
+    VidLink (`[class*="video-layout_controls__"]`, `[data-media-player]>[role="group"]`, and
+    `html.im-fs [data-media-player]>div:not(.im-osd):has(>button[aria-label^="Seek "])` for the 3
+    center paused/pre-play buttons), KeepFast `4K` (`#player.player.layout-labeled` bars/panels),
+    `Vidspark` (`[data-media-player]>div:has(>[class*="_cluster_"])`), `Vidcore`
+    (`.vc-player .ui-overlay`), VidRock, VidNest, Vidy, and VidMario controls; protected app
+    `.im-osd`, `.im-sound-btn`, and `.im-skip-hl` from `.vidy-container` hiding; lifted
+    `.vds-captions`, VidLink/Vidspark captions, and VidNest captions for the TV OSD; hid those
+    caption containers in PiP; and hid `media-captions.vds-captions[aria-hidden="true"]` so
+    disabled cues never stay frozen.
+  - **LightServ Vidstack, KeepFast `4K`, CineSrc, VidLink & VidFast subtitles/controls:** tagged
+    `vidstackTracks` with `.vidstack`, preferred `media-player.remoteControl` (`disableCaptions` /
+    `changeTextTrackMode`) with fallback, synced `mode-change`/`change` events in
+    `requestEpisodeCaptions` + `syncNativeCaptions`, reset `direct.vsTried` in
+    `queueCaptionUpdate`, deduplicated existing Vidstack languages in `osdTracks`, filtered empty
+    `hidden` placeholder `<track>`s (e.g. KeepFast `4K`) out of non-Vidstack `osdTracks` so app
+    captions stay clean without duplicated `· Player` rows, and skipped/hid `.im-vid-language` when
+    `vidstackTracks(v)` exists (including late load) or on `vidFast`. Recognized VidFast's active
+    `hidden` track with 0 cues in `activeNativeCaptions` (scoped strictly to `vidFast`) and
+    guarded `Vidspark` custom captions in `providerHasCaptions`. Reworked VidFast phone subtitle
+    dialog sync to handle nested `OpenSubtitles` submenus (`.vf-menu-back` header, `menuitemradio`,
+    and a `textTracks` `'change'` watcher for slow fetches >150ms), required a new active track
+    or new stored language before clearing `vfPending` (excluding `Servers?|Source` dialogs), and
+    scoped bare `"Off"` to `Subtitles` dialogs. Extended standalone TheSubtitleDB fallback
+    (`startup.js` `vidCaptionKey`, `player.js` `imFindCaptions`/`imEpisodeCaptions`) to
+    `cinesrc.st` (3500ms settle delay in `requestEpisodeCaptions`, `media-controller` overlay
+    root in `drawSessionTrack`, native CineSrc caption suppression in `activeNativeCaptions`/
+    `providerHasCaptions`, hidden-until-active `.im-vid-language` via `direct.reveal` that also
+    hides while CineSrc's `.notflix-settings-menu` is open, and `<Language> · App` row kept
+    visible in CineSrc TV CC via `refreshCineRows` + `cinePickerKey`); in `cinePickerKey` cleared
+    `session.direct.native` and clicked native `Off` under `session.applying = true`, and
+    subscribed `'removetrack'` + early cached `sessionTrack` redraw in `findVidCaptions` so
+    switching back to `English · App` while paused immediately clears native captions and draws
+    cached App captions without resuming; tracked `direct.missingEnglish` across
+    `restoreMovieCaptions` (passing `v` in `picker`), `refreshCineRows`, and manual
+    `Subtitle settings` clicks so CineSrc Phone users starting a no-English movie with saved
+    `"es"` or `"off"` can still reveal `.im-vid-language` to pick English (while movies with
+    native English like `movie-550` keep `.im-vid-language` hidden with 0 TSDB requests); added
+    `setDirectMenu` dynamic `imExtra` option so non-36 ISO codes (e.g. `mk` →
+    `CC · Macedonian`) never blank `.im-vid-language`, and guarded CineSrc Phone
+    `.im-vid-language` `change` with `session.direct.native = null` + `session.applying = true`
+    while disabling native tracks so switching native → App never trips `syncNativeCaptions` →
+    `'off'`; normalized CineSrc saved caption prefs to ISO codes via `captionCode`
+    (`rememberCaptions`, `movieChoice`, `episodeSnapshot`, with `rememberCaptions` overwriting
+    `session.waveLanguage`) while preserving legacy name restore in `episodeTrack`; added
+    diacritic/harakat-stripping `captionNorm` + endonym normalization/matching in `captionCode` and
+    `episodeTrack` so VidLink endonyms (`Español`, `Français`, `اَلْعَرَبِيَّةُ`, `বাংলা`) restore
+    from ISO prefs and normalize back to ISO codes; and preserved/expanded raw 2–3 letter ISO
+    codes (e.g. `"mk"` → `"Macedonian"`) in `movieRow`. Suppressed Lock in `lock.js` while a
+    VidFast `[role="dialog"]`, CineSrc `.notflix-settings-menu:not([data-closed])`, or Vidstack
+    `media-menu-items[data-open]` / `[role="menu"][data-open]` /
+    `[role="dialog"][data-open]:not(.im-player-overlay)` menu is open (querying both `controls`
+    and `document` for portaled Vidstack menus, and observing `data-closed`,
+    `.notflix-settings-menu`, `.vds-controls`, and `[class*="video-layout_controls__"]`
+    alongside menu insertions/removals/attrs), added `media-menu-items` to `swipes.js` `MENU`, and
+    reported `shown` for `[data-media-player]` with `[data-visible]` controls or `data-paused`
+    before `data-can-play` (VidLink startup/buffering). Added `vidfast.vc` alongside
+    `player.vidfast.vc` across `AdRules` (`REQUIRED`/`playerEntry`), `startup.js` (`playerOrigin`,
+    `configurePlayer` preserving `vidfast.pro` -> `player.vidfast.vc`, symmetric `vidfast.vc` <->
+    `player.vidfast.vc` matching in `storeSessionTrack` and `failed`), and `player.js`
+    (`shareEpisodeTrack`, `captionPreferences`).
+  - **Multi-word typo search recovery:** added ordered phonetic per-word fuzzy scoring
+    (`fuzzyWordScore`, `ph` → `f`, ignoring `and|the|a|an|of` fillers) and secondary-word TMDB
+    retry fallback (`fallbackRetryTerm`) in `search.js` (checking `>= 4`-letter non-filler word,
+    then `3`-letter non-filler word such as `"breakng bad"` → `"bad"`, then 4-char prefix such as
+    `"the godfther"` → `"godf"`), skipping early return when only `'Also heard'` results appear,
+    triggering retry when TMDB returns sparse loose non-matching results (e.g. `"jurasic park"`),
+    and requiring primary/secondary retries to actually match when results exist (e.g.
+    `"harry poter filosopher"` → ranks *Harry Potter and the Philosopher's Stone* #1).
+  - **Startup recovery prompt & TV UX hints:** `startup.js` prefers `nextServer(frame)` on
+    timeout/failure (cycling across servers) and falls back to `Retry` only when no other server
+    is available; `switchFromWave` also uses `nextServer(frame)` instead of hardcoded `VidSrc`;
+    `Keep waiting` re-arms the 20s startup timer during initial load (`!item.failed && !item.at`)
+    instead of permanently dismissing (`Dismiss`, buffering, and `Back` still dismiss
+    permanently); updated the TV loading hint in `startup.js` to `'Press Up for controls · Down
+    for servers'`; appended `'  ·  ↓ Switch server'` to the TV OSD guide (`renderOsd`, showing
+    `CC: <Language>` when app fallback renders on CineSrc); and added a centered TV HUD toast
+    (`left: '50%'`, `translate(-50%,-50%)`, `2800ms` timeout, cleared immediately on
+    `onMediaPlayEvent`) showing `'Paused · Press OK to play'` when closing CC while paused
+    (`cinePickerKey`, `vidPickerKey`, `handleTvKey`).
+  - **Verified locally (no APK built):** `node --test IntoMoviesAndroid/app/src/test/js/*.test.js`
+    (**409/409 passed**), `bash ./gradlew test --no-daemon` (`BUILD SUCCESSFUL`), and live
+    headless Chrome blind-review checks (Rounds 2–7) against `intomovies.vercel.app` (`movie-550`,
+    `movie-671`, `tv-1396`, `anime-21`):
+    - **Rounds 2–4:** confirmed `VidLink` TV loaders blocked (`jpusher`/`qpusher`/`jtypeahead`/
+      `qtypeahead`), KeepFast TV (`Vidfast`, `4K`, `Vidspark`, `Vidcore`, `Tongo`
+      `intelligenceadx.com` blocked, `visBtnCount: 0`), `LightServ` Phone/TV Vidstack Off/re-enable
+      and portaled `MEDIA-MENU-ITEMS[data-open]` lock suppression, `VidFast` Phone nested
+      `OpenSubtitles` sync, `VidLink` Phone paused pre-`data-can-play` lock state, and `CineSrc`
+      Phone/TV `movie-671` fallback captions + `lock.js` transitions.
+    - **Rounds 5–7 (0 Critical / 0 High / 0 Medium; 2 Low-only observations):**
+      - Cold-cache typo searches: `'breakng bad'` → *Breaking Bad*, `'the godfther'` → *The
+        Godfather*, `'jurasic park'` → *Jurassic Park*, `'harry poter stones'` & `'harry poter
+        filosopher'` → *Harry Potter and the Philosopher's Stone*, `'strnger things'` → *Stranger
+        Things*, `'fght club'` → *Fight Club*.
+      - `CineSrc` Phone (`movie-671` fresh, saved `es`, saved `off`; `movie-550` fresh & saved
+        `es`): fresh auto-rendered synced English App captions, Macedonian (`mk`) showed
+        `CC · Macedonian` without blanking dropdown and saved `"mk"`, native `Spanish` →
+        `.im-vid-language` `'en'` cleared native captions (even while paused), rendered English App
+        captions across continued playback, synced CineSrc's native menu to `Off`, and saved
+        `"en"`; saved `es` and saved `off` revealed `.im-vid-language` on tap for English recovery
+        (0 TSDB requests while `off`), while `movie-550` kept `.im-vid-language` hidden with 0 TSDB
+        requests.
+      - `CineSrc` TV (`movie-671`): paused `Spanish` → `English · App` cleared native captions and
+        drew cached App English captions immediately without calling `play()`; centered
+        `Paused · Press OK to play` toast stayed visible past `1500ms` and hid on `play()`.
+      - `VidLink` TV (`movie-550`): `visCount: 0` both paused and playing, `lwewkwwyghqcj.website`
+        + `intellipopup`/`rrjriecnmtsf`/`pxyvwlyy`/`yamaexchange`/CloudFront loaders all blocked,
+        0 unblocked ads.
+      - `VidFast` TV (`movie-550`, `tv-1396`), `VidSrc`/KeepFast/`LightServ` (`movie-550`,
+        `movie-671` saved `es` → `Spanish · OpenSubtitles` `showing`, `visCount: 0`,
+        `d3qz54uw3vi4mp.cloudfront.net` + `histats` blocked, 0 unblocked ads), `CineSrc` TV
+        (`tv-1396`), and anime (`anime-21` HiAnime/VidNest/AnimePahe: `nekostream.site`,
+        `statlytic.net`, `googletagmanager.com`, and proxied ad workers all blocked, `visCount: 0`),
+        plus cross-server `es` handoff across CineSrc → VidFast → CineSrc.
+      - Remaining Low-only items: single-word typo transposed within the first 4 chars with no
+        second word (e.g. `"incpetion"`) returns no TMDB hits; cookieless analytics beacons
+        (`plausible.io/js/script.js` on HiAnime `megaplay.buzz`,
+        `static.cloudflareinsights.com/beacon.min.js` on VidLink).
 - Published [IntoMovies v1.2.18](https://github.com/agragon-louh/intomovies-phone-app/releases/tag/v1.2.18)
   (21) from tag `v1.2.18` at `63733fd`. The shared phone and TV feed on
   `main` offers the release as `IntoMovies.apk`. The version-specific and

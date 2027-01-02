@@ -169,6 +169,64 @@ test('single voice guess can recover a title from a more reliable word on a fres
   }
 });
 
+test('multi-word typo recovers Harry Potter and the Philosopher\'s Stone when longest word misses', async () => {
+  const requests = [], results = [];
+  const hp = [
+    {title: 'Harry Potter and the Chamber of Secrets', meta: 'Movie · 2002'},
+    {title: "Harry Potter and the Philosopher's Stone", meta: 'Movie · 2001'},
+    {title: 'Harry Potter', meta: 'TV · 2027'}
+  ];
+  const search = createSearch(async q => {
+    requests.push(q);
+    return q === 'harry' ? hp : [];
+  }, () => []);
+  await search('harry poter filosopher', [], 'multi', undefined, items => results.push(items));
+  assert.deepEqual(requests, ['harry poter filosopher', 'filosopher', 'harry']);
+  assert.equal(results.at(-1)[0].title, "Harry Potter and the Philosopher's Stone");
+});
+
+test('cold-cache multi-word typos fall back when primary retry returns unrelated results or has one long word', async () => {
+  const stoneRequests = [], stoneResults = [];
+  const stonesSearch = createSearch(async q => {
+    stoneRequests.push(q);
+    if (q === 'stones') return [{title: 'The Rolling Stones', meta: 'Movie · 1972'}];
+    if (q === 'harry') return [{title: "Harry Potter and the Philosopher's Stone", meta: 'Movie · 2001'}];
+    return [];
+  }, () => []);
+  await stonesSearch('harry poter stones', [], 'multi', undefined, items => stoneResults.push(items));
+  assert.deepEqual(stoneRequests, ['harry poter stones', 'stones', 'harry']);
+  assert.equal(stoneResults.at(-1)[0].title, "Harry Potter and the Philosopher's Stone");
+
+  const bbRequests = [], bbResults = [];
+  const bbSearch = createSearch(async q => {
+    bbRequests.push(q);
+    return q === 'bad' ? [{title: 'Breaking Bad', meta: 'TV · 2008'}] : [];
+  }, () => []);
+  await bbSearch('breakng bad', [], 'multi', undefined, items => bbResults.push(items));
+  assert.deepEqual(bbRequests, ['breakng bad', 'breakng', 'bad']);
+  assert.equal(bbResults.at(-1)[0].title, 'Breaking Bad');
+
+  const gfRequests = [], gfResults = [];
+  const gfSearch = createSearch(async q => {
+    gfRequests.push(q);
+    return q === 'godf' ? [{title: 'The Godfather', meta: 'Movie · 1972'}] : [];
+  }, () => []);
+  await gfSearch('the godfther', [], 'multi', undefined, items => gfResults.push(items));
+  assert.deepEqual(gfRequests, ['the godfther', 'godfther', 'godf']);
+  assert.equal(gfResults.at(-1)[0].title, 'The Godfather');
+
+  const jpRequests = [], jpResults = [];
+  const jpSearch = createSearch(async q => {
+    jpRequests.push(q);
+    if (q === 'jurasic park') return [{title: 'Jurassic World Camp Cretaceous', meta: 'TV · 2020'}];
+    if (q === 'park') return [{title: 'South Park', meta: 'TV · 1997'}, {title: 'Jurassic Park', meta: 'Movie · 1993'}];
+    return [];
+  }, () => []);
+  await jpSearch('jurasic park', [], 'multi', undefined, items => jpResults.push(items));
+  assert.deepEqual(jpRequests, ['jurasic park', 'jurasic', 'park']);
+  assert.equal(jpResults.at(-1)[0].title, 'Jurassic Park');
+});
+
 test('a close speech alternative does not prevent the catalogue from confirming a title', async () => {
   const title = {title: 'Stranger Things', meta: 'TV · 2016'};
   const search = createSearch(async q => q === 'stranger' ? [title] : [], () => []);

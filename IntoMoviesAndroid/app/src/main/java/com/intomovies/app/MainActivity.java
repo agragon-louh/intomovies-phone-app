@@ -833,8 +833,14 @@ public class MainActivity extends Activity {
     }
 
     private boolean isBlockedUrl(Uri u) {
-        String host = u.getHost(), path = u.getPath();
+        String host = u.getHost(), path = u.getPath(), query = u.getEncodedQuery();
         if ("/embed/src".equals(path) && AdRules.adLayer(host, path, u.getQueryParameter("l"))) return true;
+        if (AdRules.adLoaderQuery(host, path, query)) return true;
+        if (query != null && query.contains("url=") && u.isHierarchical()) {
+            for (String target : u.getQueryParameters("url")) {
+                if (AdRules.blockedProxyTarget(host, target, blocked, remoteBlocked)) return true;
+            }
+        }
         return AdRules.blocked(host, path, blocked, remoteBlocked);
     }
 

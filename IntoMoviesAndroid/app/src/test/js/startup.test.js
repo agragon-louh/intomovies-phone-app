@@ -424,6 +424,39 @@ test('cold VidSrc lookups use only the active movie or exact episode and share a
   }
 });
 
+test('CineSrc supports standalone subtitle lookup only for the matching movie or exact episode', async () => {
+  for (const [watchQuery, src, expectedKey] of [
+    ['?watch=movie-671', 'https://cinesrc.st/embed/movie/671?color=%232997ff', 'movie/671'],
+    ['?watch=tv-1396', 'https://cinesrc.st/embed/tv/1396?s=1&e=2&color=%232997ff', 'tv/1396/1/2'],
+    ['?watch=movie-671', 'https://cinesrc.st/embed/movie/999', undefined],
+    ['?watch=tv-1396', 'https://cinesrc.st/embed/tv/1396?s=1', undefined]
+  ]) {
+    const w = watch(false, watchQuery, async () => ({ok: false}));
+    w.window.__imPlaybackKey = s => {
+      const u = new URL(s);
+      const tv = /^\/embed\/(tv\/\d+)\/?$/.exec(u.pathname);
+      if (tv && u.searchParams.get('s') && u.searchParams.get('e')) {
+        return tv[1] + '/' + u.searchParams.get('s') + '/' + u.searchParams.get('e');
+      }
+      return (/\/(movie\/\d+)/.exec(u.pathname) || [])[1] || '';
+    };
+    let calls = 0;
+    const track = {language: 'en', duration: 9000, cues: [[0, 2, 'Hello']]};
+    w.window.__imSubtitleLookup = async (id, lang) => {
+      calls++;
+      assert.equal(id, expectedKey);
+      assert.equal(lang, 'en');
+      return track;
+    };
+    const frame = w.load(src);
+    w.started(frame);
+    assert.equal(w.vidCaptionKey(frame), expectedKey);
+    const got = await w.lookupVidCaptions(frame, {language: 'en', duration: 9000});
+    assert.deepEqual(got, expectedKey ? track : null);
+    assert.equal(calls, expectedKey ? 1 : 0);
+  }
+});
+
 test('direct subtitle requests cannot switch source or send arbitrary title, URL or language inputs', async () => {
   const w=watch(false,'?watch=tv-5',async()=>({ok:false}));
   let count=0;
@@ -552,24 +585,22 @@ test('silent Wave startup and direct load errors recover once without a video or
     assert.equal(w.deadline(),12000);
     if (trigger === 'failed') w.failed(frame.src);
     w.expire();
-    assert.deepEqual(w.clicks,['VidSrc']);
+    assert.deepEqual(w.clicks,['VidLink']);
     assert.equal(w.visible().length,0);
     w.buttons[0].getAttribute = ()=>'false';
-    w.buttons[3].getAttribute = k=>String(k === 'aria-checked');
-    const next = w.load('https://vidsrc.to/embed/tv/8592/1/6');
-    w.tickLanding();
-    assert.deepEqual(w.media,['startLanding']);
-    assert.match(w.loading(),/VidSrc/);
+    w.buttons[1].getAttribute = k=>String(k === 'aria-checked');
+    const next = w.load('https://vidlink.pro/tv/8592/1/6');
+    assert.match(w.loading(),/VidLink/);
     w.started(frame);
     assert.equal(w.deadline(),20000);
     w.started(next);
     assert.equal(w.loading(),'');
-    assert.deepEqual(w.clicks,['VidSrc']);
+    assert.deepEqual(w.clicks,['VidLink']);
     w.buttons[0].getAttribute = k=>String(k === 'aria-checked');
-    w.buttons[3].getAttribute = ()=>'false';
+    w.buttons[1].getAttribute = ()=>'false';
     w.wave(6);
     w.expire();
-    assert.deepEqual(w.clicks,['VidSrc']);
+    assert.deepEqual(w.clicks,['VidLink']);
     assert.match(w.visible()[0].textContent,/Taking too long/);
   }
 });
@@ -782,7 +813,7 @@ test('a preselected VidSrc server starts on TV and stops requesting play at the 
   assert.deepEqual(w.clicks,[]);
 });
 
-test('Wave switches once per episode, starts VidSrc and respects a manual return', async () => {
+test('Wave switches once per episode, starts the next server and respects a manual return', async () => {
   for (const tv of [true,false]) {
     const w = wavePage(tv);
     const wave = w.wave(6);
@@ -790,25 +821,22 @@ test('Wave switches once per episode, starts VidSrc and respects a manual return
     w.started(wave);
     first();
     duplicate();
-    assert.deepEqual(w.clicks,['VidSrc']);
-    const vid = w.load('https://vidsrc.to/embed/tv/8592/1/6');
+    assert.deepEqual(w.clicks,['VidLink']);
     w.buttons[0].getAttribute = ()=>'false';
-    w.buttons[3].getAttribute = ()=>'true';
-    w.tickLanding();
-    w.started(vid);
-    w.tickLanding();
-    assert.deepEqual(w.media,['startLanding']);
+    w.buttons[1].getAttribute = ()=>'true';
+    const next = w.load('https://vidlink.pro/tv/8592/1/6');
+    w.started(next);
     w.buttons[0].getAttribute = k=>String(k === 'aria-checked');
-    w.buttons[3].getAttribute = ()=>'false';
+    w.buttons[1].getAttribute = ()=>'false';
     const back = w.wave(6);
     w.started(back);
     (await w.lookup(back))();
-    assert.deepEqual(w.clicks,['VidSrc']);
-    w.buttons[3].disabled = true;
-    const next = w.wave(7);
-    w.started(next);
-    (await w.lookup(next))();
-    assert.deepEqual(w.clicks,['VidSrc','VidLink']);
+    assert.deepEqual(w.clicks,['VidLink']);
+    w.buttons[1].disabled = true;
+    const ep7 = w.wave(7);
+    w.started(ep7);
+    (await w.lookup(ep7))();
+    assert.deepEqual(w.clicks,['VidLink','VidFast']);
   }
 });
 
@@ -974,12 +1002,11 @@ test('CineSrc HTTP failure removes the cover immediately for the current movie o
       w.failed(frame.src);
       assert.equal(w.loading(),'');
       assert.equal(w.deadline(),undefined);
-      assert.match(w.visible()[0].textContent,/CineSrc is unavailable/);
-      assert.equal(w.visible()[2].textContent,'Retry CineSrc');
+      assert.match(w.visible()[0].textContent,/CineSrc is unavailable\. Try another server\./);
+      assert.equal(w.visible()[2].textContent,'Try VidLink');
       if (tv) w.key('ok');
       else w.visible()[2].click();
-      assert.deepEqual(w.clicks,[]);
-      assert.equal(w.deadline(),20000);
+      assert.deepEqual(w.clicks,['VidLink']);
       assert.equal(frame.src,'https://cinesrc.st/embed/' + path);
     }
   }
@@ -1005,10 +1032,11 @@ test('failed anime embeds recover immediately after redirects without following 
       w.failed(destination);
       assert.equal(w.loading(),'');
       assert.match(w.visible()[0].textContent,/unavailable/);
+      assert.equal(w.visible()[2].textContent,'Try VidLink');
       w.visible()[2].click();
-      assert.deepEqual(w.clicks,[]);
+      assert.deepEqual(w.clicks,['VidLink']);
       assert.deepEqual(w.status.at(-1),[destination,false]);
-      assert.equal(w.deadline(),20000);
+      assert.equal(w.deadline(),undefined);
     }
   }
 });
@@ -1028,16 +1056,13 @@ test('a failed KeepFast embed belongs only to the matching active VidSrc movie o
     w.failed(inner);
     assert.equal(w.loading(),'');
     assert.equal(w.deadline(),undefined);
-    assert.match(w.visible()[0].textContent,/VidSrc is unavailable/);
-    assert.equal(w.visible()[2].textContent,'Retry VidSrc');
+    assert.match(w.visible()[0].textContent,/VidSrc is unavailable\. Try another server\./);
+    assert.equal(w.visible()[2].textContent,'Try VidLink');
     if (tv) assert.deepEqual(w.status.at(-1),[outer,false]);
     if (tv) w.key('ok');
     else w.visible()[2].click();
-    assert.deepEqual(w.clicks,[]);
+    assert.deepEqual(w.clicks,['VidLink']);
     assert.deepEqual(w.status.at(-1),[outer,false]);
-    assert.equal(w.deadline(),20000);
-    w.tickLanding();
-    assert.deepEqual(w.media,['startLanding']);
     w.load('https://vidlink.pro/' + path);
     w.failed(inner);
     assert.equal(w.deadline(),20000);
@@ -1079,6 +1104,7 @@ test('Retry reloads the exact chosen player once on demand, even with no alterna
 
 test('Retry keeps a fullscreen provider iframe attached and uses its existing address', () => {
   const w = watch(true);
+  w.buttons.length = 1;
   w.buttons[0].textContent = 'VidSrc';
   const src = 'https://vidsrc.to/embed/movie/1003596';
   const frame = w.load(src);
@@ -1093,15 +1119,18 @@ test('Retry keeps a fullscreen provider iframe attached and uses its existing ad
   assert.deepEqual(w.clicks,[]);
 });
 
-test('a slow or refused VidFast player never retries automatically or after switching episodes', () => {
+test('a slow or refused VidFast player never switches automatically or after switching episodes', () => {
   for (const tv of [false,true]) {
     const w = watch(tv);
     w.buttons[0].textContent = 'VidFast';
     const frame = w.load('https://vidfast.pro/tv/8592/1/1');
     w.expire();
-    assert.equal(w.visible()[2].textContent,'Retry VidFast');
+    assert.equal(w.visible()[2].textContent,'Try VidLink');
+    assert.deepEqual(w.clicks,[]);
     if (tv) assert.equal(w.document.activeElement,w.visible()[1]);
-    w.visible()[2].click();
+    w.visible()[1].click();
+    assert.deepEqual(w.clicks,[]);
+    w.load('https://vidfast.pro/tv/8592/1/1');
     w.failed(frame.src);
     const stale = w.visible()[2];
     assert.equal(w.deadline(),undefined);
@@ -1113,6 +1142,35 @@ test('a slow or refused VidFast player never retries automatically or after swit
     assert.deepEqual(w.status.at(-1),[next.src,false]);
     assert.equal(w.deadline(),20000);
     assert.deepEqual(w.clicks,[]);
+  }
+});
+
+test('taking too long on VidSrc and other live servers cycles to the next server instead of looping', () => {
+  const names = ['CineSrc', 'VidLink', 'VidFast', 'VidSrc'];
+  const urls = [
+    'https://cinesrc.st/embed/movie/550',
+    'https://vidlink.pro/movie/550',
+    'https://vidfast.pro/movie/550',
+    'https://vidsrc.to/embed/movie/550'
+  ];
+  for (const tv of [false, true]) {
+    for (let i = 0; i < names.length; i++) {
+      const w = watch(tv);
+      names.forEach((n, idx) => {
+        w.buttons[idx].textContent = n;
+        w.buttons[idx].click = () => w.clicks.push(n);
+        w.buttons[idx].getAttribute = k => String(k === 'aria-checked' && idx === i);
+      });
+      w.load(urls[i]);
+      w.expire();
+      const expected = names[(i + 1) % names.length];
+      assert.match(w.visible()[0].textContent, /Taking too long\? Try another server\./);
+      assert.equal(w.visible()[2].textContent, 'Try ' + expected);
+      assert.deepEqual(w.clicks, []);
+      if (tv) { w.key('right'); w.key('ok'); }
+      else w.visible()[2].click();
+      assert.deepEqual(w.clicks, [expected]);
+    }
   }
 });
 
@@ -1140,16 +1198,26 @@ test('a denied player load offers the next server immediately and ignores unrela
   assert.deepEqual(w.status.at(-1), ['retry', true]);
 });
 
-test('TV OK defaults to waiting, Back dismisses, Right and OK switch once', () => {
+test('TV OK defaults to waiting and re-prompts, Back dismisses, Right and OK switch once', () => {
   const w = watch(true);
-  for (const key of ['ok','back']) {
-    w.load(key);
-    w.expire();
-    assert.ok(w.key(key));
-    assert.equal(w.key('ok'), false);
-    w.expire();
-    assert.equal(w.visible().length, 0);
-  }
+  w.load('ok');
+  w.expire();
+  assert.ok(w.key('ok'));
+  assert.equal(w.visible().length, 0);
+  assert.equal(w.deadline(), 20000);
+  assert.equal(w.key('ok'), false);
+  w.expire();
+  assert.equal(w.visible().length, 3);
+  assert.ok(w.key('ok'));
+  assert.equal(w.deadline(), 20000);
+  w.started(w.document.querySelectorAll()[0]);
+  assert.equal(w.deadline(), undefined);
+  w.load('back');
+  w.expire();
+  assert.ok(w.key('back'));
+  assert.equal(w.key('ok'), false);
+  w.expire();
+  assert.equal(w.visible().length, 0);
   assert.deepEqual(w.clicks, []);
   w.load('next');
   w.expire();
@@ -1195,4 +1263,36 @@ test('hidden pages and PiP defer the prompt, and stale actions cannot switch a n
   change.click();
   assert.deepEqual(w.clicks, []);
   assert.equal(w.visible().length, 0);
+});
+
+test('vidfast.vc works directly in configurePlayer, playerOrigin, storeSessionTrack, and failed redirects', () => {
+  const w = watch(true, '?watch=tv-8592', async () => ({ok: false}));
+  const direct = w.load('https://vidfast.vc/tv/8592/1/2');
+  const parsed = new URL(direct.src);
+  assert.equal(parsed.origin, 'https://vidfast.vc');
+  assert.equal(parsed.searchParams.get('autoPlay'), 'true');
+  assert.equal(parsed.searchParams.get('sub'), 'en');
+
+  const track = {language:'en', duration:1800, cues:[[0, 2, 'Hello']]};
+  w.window.__imStartup.storeSessionTrack(direct, 'https://player.vidfast.vc', 'tv/8592/1/2', track);
+  assert.deepEqual(w.window.__imStartup.episodeCaptions(direct), undefined);
+  const vidSrcDirect = w.load('https://vidsrc.to/embed/tv/8592/1/2');
+  assert.deepEqual(w.window.__imStartup.sessionTrack(vidSrcDirect), track);
+
+  const directFail = w.load('https://vidfast.vc/tv/8592/1/4');
+  w.failed(directFail.src.replace('https://vidfast.vc/', 'https://player.vidfast.vc/'));
+  assert.match(w.visible()[0].textContent, /unavailable/);
+
+  const pro = w.load('https://vidfast.pro/tv/8592/1/3');
+  assert.equal(new URL(pro.src).origin, 'https://player.vidfast.vc');
+  const track2 = {language:'es', duration:1800, cues:[[0, 2, 'Hola']]};
+  w.window.__imStartup.storeSessionTrack(pro, 'https://vidfast.vc', 'tv/8592/1/3', track2);
+  const vidSrcPro = w.load('https://vidsrc.to/embed/tv/8592/1/3');
+  assert.deepEqual(w.window.__imStartup.sessionTrack(vidSrcPro), track2);
+
+  const proFail = w.load('https://vidfast.pro/tv/8592/1/5');
+  w.failed(proFail.src.replace('https://player.vidfast.vc/', 'https://vidfast.vc/'));
+  assert.equal(w.loading(), '');
+  assert.equal(w.deadline(), undefined);
+  assert.match(w.visible()[0].textContent, /unavailable/);
 });

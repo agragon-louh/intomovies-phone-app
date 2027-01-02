@@ -124,7 +124,34 @@
     }
     const budget = q.length >= 15 ? 3 : q.length >= 8 ? 2 : 1;
     const distance = prefixDistance(q, t, budget);
-    return (Math.abs(q.length - t.length) <= budget ? 12 : 30) + distance;
+    return distance <= budget
+      ? (Math.abs(q.length - t.length) <= budget ? 12 : 30) + distance
+      : fuzzyWordScore(numberedQuery, numberedTitle);
+  }
+
+  function fuzzyWordScore(qStr, tStr) {
+    const clean = s => s.split(' ').filter(w => w.length >= 3 && !/^(and|the|a|an|of)$/.test(w));
+    const norm = w => w.replace(/ph/g, 'f');
+    const qWords = clean(qStr), tWords = clean(tStr);
+    if (qWords.length < 2 || tWords.length < qWords.length) return Infinity;
+    let pos = 0, total = 0;
+    for (const qw of qWords) {
+      const nq = norm(qw);
+      const wordBudget = nq.length >= 8 ? 2 : nq.length >= 4 ? 1 : 0;
+      let matched = -1, cost = Infinity;
+      for (let j = pos; j < tWords.length; j++) {
+        const nt = norm(tWords[j]);
+        if (nt.startsWith(nq)) { matched = j; cost = 0; break; }
+        if (wordBudget && nt.length >= nq.length - wordBudget && nt.length <= nq.length + wordBudget + 2) {
+          const d = prefixDistance(nq, nt, wordBudget);
+          if (d <= wordBudget) { matched = j; cost = d; break; }
+        }
+      }
+      if (matched < 0) return Infinity;
+      pos = matched + 1;
+      total += cost;
+    }
+    return 32 + total;
   }
 
   function rankSuggestions(query, alternatives, remote, local) {
@@ -332,7 +359,10 @@
 
       // One broader lookup for misses or sparse single-transcript results.
       // Keep direct results and filter the extra titles against the full query.
-      const missed = !items.length && (best >= 20 || early[0].meta === 'Also heard');
+      const matched = it => isFinite(matchScore(key, titleKey(it.title))) ||
+        (it.alias && isFinite(matchScore(key, titleKey(it.alias))));
+      const missed = (!items.length && (best >= 20 || early[0].meta === 'Also heard')) ||
+        (items.length > 0 && items.length < 6 && !items.some(matched));
       const exact = it => titleKey(it.title) === key || (it.alias && titleKey(it.alias) === key);
       // A typo can itself name a different film. Retry a sparse speech result
       // with competing spellings, but skip a lone match or a family of sequels.
@@ -343,10 +373,32 @@
       const term = retryTerm(query);
       if (!term) return;
       const more = await lookup(term, tab, signal).catch(() => null);
-      if (!cancelled() && more && more.length) {
-        render(rankSuggestions(query, alternatives, items, more.concat(local)));
+      const ranked = !cancelled() && more && more.length
+        ? rankSuggestions(query, alternatives, items, more.concat(local)) : [];
+      if (ranked.some(r => r.meta !== 'Also heard') && (!items.length || (more && more.some(matched)))) {
+        render(ranked);
+        return;
+      }
+      const alt = !cancelled() && fallbackRetryTerm(query, term);
+      if (!alt) return;
+      const moreAlt = await lookup(alt, tab, signal).catch(() => null);
+      if (!cancelled() && moreAlt && moreAlt.length) {
+        const rankedAlt = rankSuggestions(query, alternatives, items, moreAlt.concat(local));
+        if (rankedAlt.some(r => r.meta !== 'Also heard') && (!items.length || moreAlt.some(matched))) {
+          render(rankedAlt);
+        }
       }
     };
+  }
+
+  function fallbackRetryTerm(query, primary) {
+    const words = titleKey(query).split(' ');
+    const longOther = words.find(w => w !== primary && w.length >= 4 && !/^(with|from|part|what)$/.test(w));
+    if (longOther) return longOther;
+    const shortOther = words.find(w => w !== primary && w.length === 3 &&
+      !/^(?:the|and|for|not|but|you|are|was|his|her|its|out|all|one|two)$/.test(w));
+    if (shortOther) return shortOther;
+    return primary.length >= 5 ? primary.slice(0, Math.min(4, primary.length - 1)) : '';
   }
 
   if (typeof module === 'object' && module.exports) {

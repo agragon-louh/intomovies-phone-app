@@ -7,7 +7,7 @@ const src = require('node:fs').readFileSync(require.resolve('../../main/assets/p
 function el(tag, extra = {}) {
   const handlers = {}, classes = new Set();
   return Object.assign({
-    tagName: tag.toUpperCase(), style: {}, children: [],
+    tagName: tag.toUpperCase(), style: {}, dataset: {}, children: [],
     classList: {
       add: k => classes.add(k), contains: k => classes.has(k), remove: (...keys) => keys.forEach(k=>classes.delete(k)),
       toggle(k, on) { if (on) classes.add(k); else classes.delete(k); }
@@ -4434,3 +4434,1203 @@ test('cancel discards rewind, restores speed and separates taps without breaking
   down(1500); up(); m.advance(70); down(1500); cancel(); m.advance(70); down(1500); up();
   assert.equal(v.currentTime,57);
 });
+
+test('VidSrc TV fullscreen hides Vidstack media-controls/.vds-controls and KeepFast #sv/#sh', () => {
+  const inner = make(true, {}, false, 'stellardraftnexus.com');
+  const innerCss = inner.document.head.children[0].textContent;
+  assert.match(innerCss, /html\.im-fs \[data-media-player\] :is\(\[data-media-controls\],media-controls,\.vds-controls\).*\{display:none!important\}/);
+  assert.match(innerCss, /:root\.im-osd-open \.jw-captions,:root\.im-osd-open :is\(\[data-media-captions\],\.vds-captions\)\{bottom:25vh!important\}/);
+  assert.doesNotMatch(innerCss, /html\.im-fs :is\(#sv,#sh\)/);
+
+  const kf = make(true, {}, false, 'keepfast.st');
+  assert.match(kf.document.head.children[0].textContent, /html\.im-fs :is\(#sv,#sh,#pk,#nx\)\{display:none!important\}/);
+});
+
+test('KeepFast inner frame removes AdMaven empty-src floater wrapper and keeps real containers', () => {
+  let addedFn;
+  const removed = [];
+  const adFrame = el('iframe', {getAttribute: k => k === 'src' ? '' : null});
+  const adBox = el('div', {
+    childElementCount: 1, firstElementChild: adFrame,
+    hasAttribute: () => false, querySelector: () => null,
+    remove() { removed.push('ad'); }
+  });
+  const realFrame = el('iframe', {getAttribute: k => k === 'src' ? 'https://player.example/x' : null});
+  const realBox = el('div', {
+    childElementCount: 1, firstElementChild: realFrame,
+    hasAttribute: () => false, querySelector: () => null,
+    remove() { removed.push('real-src'); }
+  });
+  const controlBox = el('div', {
+    childElementCount: 1, firstElementChild: adFrame,
+    hasAttribute: () => false, querySelector: s => s.includes('button') ? el('button') : null,
+    remove() { removed.push('control'); }
+  });
+  const document = el('doc', {
+    body: el('body'), head: el('head'), documentElement: el('html'),
+    createElement: el, readyState: 'complete',
+    querySelector: () => null,
+    querySelectorAll(s) {
+      if (s === 'body>div[style*="2147483647"]') return [adBox, realBox, controlBox];
+      return [];
+    }
+  });
+  const window = el('window', {__imTv: false, document, innerHeight: 915, innerWidth: 412});
+  window.top = window.parent = {};
+  vm.runInNewContext(src, {
+    document, window,
+    location: {hostname: 'stellardraftnexus.com', pathname: '/embed/p/movie/550', search: '', ancestorOrigins: ['https://keepfast.st']},
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe(target, opts) { if (target === document && opts.attributeFilter?.includes('id')) addedFn = this.fn; }
+      disconnect() {}
+    },
+    requestAnimationFrame() {},
+    performance: {now: () => 1000}, setTimeout() { return 1; }, clearTimeout() {},
+    Event, URL, URLSearchParams, getComputedStyle: () => ({opacity: '1', display: 'block'})
+  });
+  const css = document.head.children[0].textContent;
+  assert.match(css, /body>div\[style\*="2147483647"\]:has\(>iframe:only-child:is\(:not\(\[src\]\),\[src=""\]\)\)\{display:none!important;pointer-events:none!important\}/);
+  assert.ok(addedFn);
+  addedFn([{target: document.body, addedNodes: [adBox]}]);
+  assert.deepEqual(removed, ['ad']);
+});
+
+test('VidFast TV fullscreen hides control chrome without hiding .vf-subtitles and lifts captions for OSD', () => {
+  const m = make(true, {}, false, 'player.vidfast.vc');
+  const css = m.document.head.children[0].textContent;
+  assert.doesNotMatch(css, /html\.im-fs\.im-started :is\(\[data-vf-player\],\.vf-player\) :is\(\.vf-controls/);
+  assert.match(css, /html\.im-fs\.im-started :is\(\[data-vf-player\],\.vf-player\) :is\(\.vf-control-top,\.vf-center-controls,\.vf-center-play,\.vf-control-shelf,\.vf-control-bottom,\.vf-next-episode\)\{display:none!important\}/);
+  assert.match(css, /:root\.im-osd-open :is\(\[data-vf-player\],\.vf-player\) \.vf-subtitles\{transform:translateY\(-25vh\)!important\}/);
+  const phone = make(false, {}, false, 'player.vidfast.vc');
+  const phoneCss = phone.document.head.children[0].textContent;
+  assert.match(phoneCss, /html:not\(\.im-started\):not\(\.im-vf-manual\) :is\(\[data-vf-player\],\.vf-player\) :is\(\.vf-controls,\.vf-center-play\)\{display:none!important\}/);
+});
+
+test('VidFast TV CC detects hidden active tracks, switches via showing, and restores Off', () => {
+  let savedPrefs = null;
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage(savedPrefs);
+    }
+  };
+  const m = make(true, parent, false, 'player.vidfast.vc', null, '', null, null, '/movie/550');
+  m.location.href = 'https://player.vidfast.vc/movie/550';
+  let changes = 0;
+  const tracks = [
+    {kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'},
+    {kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'disabled'}
+  ];
+  tracks.dispatchEvent = event => { if (event.type === 'change') changes++; };
+  const v = Object.assign(m.video(), {textTracks: tracks, readyState: 4, paused: false});
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+
+  // Open TV OSD and move focus to CC button (index 3)
+  m.window.__imTvKey('wake', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('right', true);
+  const findText = (node, re) => {
+    if (re.test(node.textContent || '')) return node.textContent;
+    for (const c of node.children || []) { const hit = findText(c, re); if (hit) return hit; }
+  };
+  assert.ok(findText(m.document.body, /CC: English/));
+
+  // Open CC menu, move to Spanish (index 2), press OK -> must set mode='showing', not 'hidden'
+  m.window.__imTvKey('ok', true);
+  m.window.__imTvKey('down', true);
+  m.window.__imTvKey('ok', true);
+  assert.deepEqual(tracks.map(t => t.mode), ['disabled', 'showing']);
+  assert.equal(v._imTrackMode, undefined);
+  assert.equal(changes, 1);
+
+  // Simulate VidFast flipping the newly active Spanish track back to 'hidden'
+  tracks[1].mode = 'hidden';
+  m.window.__imTvKey('wake', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('right', true);
+  assert.ok(findText(m.document.body, /CC: Spanish/));
+
+  // Open CC menu, move up to Off (index 0), press OK -> all disabled + change event
+  m.window.__imTvKey('ok', true);
+  m.window.__imTvKey('up', true);
+  m.window.__imTvKey('up', true);
+  m.window.__imTvKey('ok', true);
+  assert.deepEqual(tracks.map(t => t.mode), ['disabled', 'disabled']);
+  assert.equal(changes, 2);
+
+  // restoreEpisodeCaptions with saved 'off' disables hidden active VidFast track
+  savedPrefs = {language: 'off'};
+  const m2 = make(true, parent, false, 'player.vidfast.vc', null, '', null, null, '/movie/550');
+  m2.location.href = 'https://player.vidfast.vc/movie/550';
+  let changes2 = 0;
+  const tracks2 = [{kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'}];
+  tracks2.dispatchEvent = event => { if (event.type === 'change') changes2++; };
+  const v2 = Object.assign(m2.video(), {textTracks: tracks2, readyState: 4, paused: false});
+  m2.nodes.push(v2);
+  m2.document.emit('playing', {target: v2});
+  m2.advance(50);
+  assert.equal(tracks2[0].mode, 'disabled');
+  assert.equal(changes2, 1);
+});
+
+test('TV fullscreen hides KeepFast fallback controls, LightServ overlays, and covers vidfast.vc and nested multi frames', () => {
+  const vf = make(true, {}, false, 'vidfast.vc');
+  assert.match(vf.document.head.children[0].textContent, /html\.im-fs\.im-started :is\(\[data-vf-player\],\.vf-player\) :is\(\.vf-control-top/);
+
+  const nested = el('doc', {
+    body: el('body'), head: el('head'), documentElement: el('html'),
+    createElement: el, readyState: 'complete',
+    querySelector: () => null, querySelectorAll: () => []
+  });
+  const win = el('window', {__imTv: true, document: nested, innerHeight: 1080, innerWidth: 1920});
+  win.top = win.parent = {};
+  vm.runInNewContext(src, {
+    document: nested, window: win,
+    location: {hostname: 'player.vidmario.net', pathname: '/embed/movie/550', search: '',
+      ancestorOrigins: ['https://111movies.net', 'https://keepfast.st']},
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame() {},
+    performance: {now: () => 1000}, setTimeout() { return 1; }, clearTimeout() {},
+    Event, URL, URLSearchParams, getComputedStyle: () => ({opacity: '1', display: 'block'})
+  });
+  const nestedCss = nested.head.children[0].textContent;
+  assert.match(nestedCss, /html\.im-fs :is\(#r\.resume,\.snd\)\{display:none!important\}/);
+  assert.match(nestedCss, /html\.im-fs #root \.relative>:is\(\.top-3\.right-3,\.bottom-0\.left-0\):has\(button\)\{display:none!important\}/);
+  assert.match(nestedCss, /html\.im-fs \[class\*="Controls-module__"\]\[class\*="__controls"\]/);
+  assert.match(nestedCss, /html\.im-fs \.vidy-container :is\(\.pointer-events-auto,button\)/);
+  assert.match(nestedCss, /html\.im-fs \.vl-player>:is\(\.cz-titlebar,\.bottom-0:has\(button\)\)/);
+  assert.match(nestedCss, /:root\.im-osd-open \[class\*="VideoLayout-module__"\]\[class\*="__captions"\]\{bottom:25vh!important\}/);
+  assert.match(nestedCss, /body>div\[style\*="2147483647"\]:has\(>iframe:only-child/);
+
+  const rock = make(true, {}, false, 'vidrock.net');
+  assert.match(rock.document.head.children[0].textContent, /html\.im-fs #root \.relative>:is\(\.top-3\.right-3,\.bottom-0\.left-0\):has\(button\)\{display:none!important\}/);
+});
+
+test('VidFast phone CC dialog syncs Off and language choices while ignoring Settings and Customize', () => {
+  const updates = [];
+  const parent = {
+    postMessage(data) {
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  };
+  const m = make(false, parent, false, 'player.vidfast.vc', null, '', null, null, '/movie/550');
+  const tracks = [{kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'}];
+  const v = Object.assign(m.video(), {textTracks: tracks, readyState: 4, paused: false});
+  m.nodes.push(v);
+  m.document.querySelector = s => s === 'video' ? v : null;
+
+  const clickItem = (heading, text) => {
+    const dialog = {firstElementChild: {textContent: heading}};
+    const item = {textContent: text, closest: s => s.includes('[role="dialog"]') ? dialog : null};
+    const target = {closest: s => s.includes('.vf-menu-item') ? item : null};
+    m.window.emit('click', {type: 'click', target});
+  };
+  clickItem('Settings', 'Aspect ratio');
+  clickItem('Subtitles', 'Customize');
+  clickItem('Subtitles', 'OpenSubtitles');
+  m.advance(200);
+  assert.deepEqual(updates, []);
+
+  clickItem('Subtitles', 'Danish');
+  m.advance(200);
+  assert.deepEqual(updates, ['da']);
+
+  clickItem('Subtitles', 'Turn off subtitles');
+  m.advance(200);
+  assert.deepEqual(updates, ['da', 'off']);
+});
+
+test('VidFast restoreEpisodeCaptions corrects stale language mismatch and retries late OpenSubtitles tracks', () => {
+  let savedPrefs = {language: 'en'};
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage(savedPrefs);
+    }
+  };
+  // Stale Danish active despite ?sub=en -> switches to English
+  const m = make(false, parent, false, 'player.vidfast.vc', null, '?sub=en', null, null, '/movie/550');
+  m.location.href = 'https://player.vidfast.vc/movie/550?sub=en';
+  const tracks = [
+    {kind: 'subtitles', label: 'Danish', language: 'da', mode: 'hidden'},
+    {kind: 'subtitles', label: 'English', language: 'en', mode: 'disabled'}
+  ];
+  tracks.dispatchEvent = () => {};
+  const v = Object.assign(m.video(), {textTracks: tracks, readyState: 4, paused: false});
+  m.nodes.push(v);
+  m.document.emit('playing', {target: v});
+  m.advance(50);
+  assert.deepEqual(tracks.map(t => t.mode), ['disabled', 'showing']);
+
+  // Matching active language is left untouched
+  const mMatch = make(false, parent, false, 'player.vidfast.vc', null, '?sub=en', null, null, '/movie/550');
+  mMatch.location.href = 'https://player.vidfast.vc/movie/550?sub=en';
+  const matchTracks = [
+    {kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'},
+    {kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'disabled'}
+  ];
+  matchTracks.dispatchEvent = () => {};
+  const vMatch = Object.assign(mMatch.video(), {textTracks: matchTracks, readyState: 4, paused: false});
+  mMatch.nodes.push(vMatch);
+  mMatch.document.emit('playing', {target: vMatch});
+  mMatch.advance(50);
+  assert.deepEqual(matchTracks.map(t => t.mode), ['hidden', 'disabled']);
+
+  // Late OpenSubtitles track (?sub=th) is retried until it appears
+  savedPrefs = {language: 'th'};
+  const mLate = make(true, parent, false, 'player.vidfast.vc', null, '?sub=th', null, null, '/movie/550');
+  mLate.location.href = 'https://player.vidfast.vc/movie/550?sub=th';
+  const lateTracks = [{kind: 'subtitles', label: 'English', language: 'en', mode: 'disabled'}];
+  lateTracks.dispatchEvent = () => {};
+  const vLate = Object.assign(mLate.video(), {textTracks: lateTracks, readyState: 4, paused: false});
+  mLate.nodes.push(vLate);
+  mLate.document.emit('playing', {target: vLate});
+  mLate.advance(50);
+  assert.equal(lateTracks[0].mode, 'disabled');
+  lateTracks.push({kind: 'subtitles', label: 'Thai 1 · OpenSubtitles', language: 'th', mode: 'disabled'});
+  mLate.advance(300);
+  assert.deepEqual(lateTracks.map(t => t.mode), ['disabled', 'showing']);
+});
+
+test('LightServ Vidstack tracks activate via media-player.textTracks instead of TSDB fallback', () => {
+  const calls = [];
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true, language: 'en'});
+      if (data.imFindCaptions && ports?.[0]) calls.push(data.imFindCaptions);
+    }
+  };
+  const m = make(true, parent, false, 'stellardraftnexus.com');
+  const mpTracks = [
+    {kind: 'subtitles', label: 'English · sister release', language: 'en', mode: 'disabled'},
+    {kind: 'subtitles', label: 'Spanish · OpenSubtitles', language: 'es', mode: 'disabled'}
+  ];
+  const mp = {textTracks: mpTracks};
+  const v = Object.assign(m.video(), {
+    textTracks: [], readyState: 4, paused: false, currentSrc: 'blob:1', duration: 300,
+    closest: s => s.includes('media-player') ? mp : null
+  });
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  m.document.emit('playing', {target: v});
+  m.advance(3000);
+  m.document.emit('timeupdate', {target: v});
+  assert.deepEqual(mpTracks.map(t => t.mode), ['showing', 'disabled']);
+  assert.equal(calls.length, 0);
+
+  // TV OSD CC switches Vidstack tracks directly
+  m.window.__imTvKey('wake', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('ok', true);
+  m.window.__imTvKey('down', true);
+  m.window.__imTvKey('ok', true);
+  assert.deepEqual(mpTracks.map(t => t.mode), ['disabled', 'showing']);
+});
+
+test('captionPreferences persists VidLink subtitle choices across servers', () => {
+  const store = captionStorage();
+  reopenCaptions(false, store, 'movie/5', 'vidlink.pro').change({language: 'es', label: 'Spanish'}, {language: true});
+  assert.deepEqual(reopenCaptions(false, store, 'movie/5', 'vidsrc.to').read(), {language: 'es', label: 'Spanish'});
+  reopenCaptions(false, store, 'movie/5', 'vidfast.vc').change({language: 'fr', label: 'French'}, {language: true});
+  assert.deepEqual(reopenCaptions(false, store, 'movie/5', 'vidsrc.to').read(), {language: 'fr', label: 'French'});
+});
+
+test('VidFast inside VidSrc never triggers TSDB double subtitles or phone .im-vid-language when active track is hidden with 0 cues', () => {
+  for (const tv of [false, true]) {
+    const calls = [];
+    const parent = {
+      postMessage(data, origin, ports) {
+        if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true, language: 'en'});
+        if (data.imFindCaptions && ports?.[0]) calls.push(data.imFindCaptions);
+      }
+    };
+    const m = make(tv, parent, false, 'vidfast.vc', null, '?autoplay=true', null, null, '/movie/550');
+    const tracks = [
+      {kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden', cues: []},
+      {kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'disabled', cues: []}
+    ];
+    const v = Object.assign(m.video(), {
+      textTracks: tracks, readyState: 4, paused: false, currentSrc: 'blob:vf', duration: 300,
+      parentElement: el('div', {appendChild(n) { this.children.push(n); }, children: [], addEventListener() {}, removeEventListener() {}})
+    });
+    m.document.fullscreenElement = v;
+    m.nodes.push(v);
+    m.document.emit('playing', {target: v});
+    m.advance(3500);
+    m.document.emit('timeupdate', {target: v});
+    assert.equal(calls.length, 0);
+    assert.equal(v.parentElement.children.some(n => n.className === 'im-vid-language'), false);
+    if (tv) {
+      m.window.__imTvKey('wake', true);
+      m.window.__imTvKey('right', true);
+      m.window.__imTvKey('right', true);
+      m.window.__imTvKey('ok', true);
+      const rows = [];
+      const collect = node => {
+        if (node.textContent) rows.push(node.textContent);
+        for (const c of node.children || []) collect(c);
+      };
+      collect(m.document.body);
+      assert.equal(rows.some(t => t.includes('Retry')), false);
+      assert.equal(rows.some(t => t.includes('Spanish')), true);
+      assert.equal(rows.some(t => t.includes('French')), false);
+    }
+  }
+});
+
+test('LightServ Vidstack syncs Phone Off/switch via mode-change, uses remoteControl, resets vsTried, and hides aria-hidden captions', () => {
+  const updates = [];
+  const calls = [];
+  const mpListeners = {};
+  const mpTracks = [
+    {kind: 'subtitles', label: 'English · sister release', language: 'en', mode: 'showing'},
+    {kind: 'subtitles', label: 'Spanish · OpenSubtitles', language: 'es', mode: 'disabled'}
+  ];
+  mpTracks.addEventListener = (k, fn) => { (mpListeners[k] ||= []).push(fn); };
+  mpTracks.removeEventListener = (k, fn) => {
+    mpListeners[k] = (mpListeners[k] || []).filter(f => f !== fn);
+  };
+  const remoteCalls = [];
+  const mp = {
+    textTracks: mpTracks,
+    remoteControl: {
+      disableCaptions() {
+        remoteCalls.push('disable');
+        mpTracks.forEach(t => { t.mode = 'disabled'; });
+      },
+      changeTextTrackMode(i, mode) {
+        remoteCalls.push(['mode', i, mode]);
+        mpTracks.forEach((t, idx) => { t.mode = idx === i ? mode : 'disabled'; });
+      }
+    }
+  };
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+      if (data.imFindCaptions && ports?.[0]) calls.push(data.imFindCaptions);
+    }
+  };
+  const m = make(false, parent, false, 'stellardraftnexus.com');
+  assert.match(m.document.head.children[0].textContent, /media-captions\.vds-captions\[aria-hidden="true"\]/);
+  const vRoot = el('div');
+  const v = Object.assign(m.video(), {
+    parentElement: vRoot, textTracks: [], readyState: 4, paused: false, currentSrc: 'blob:ls', duration: 300,
+    closest: s => s.includes('media-player') ? mp : null
+  });
+  m.nodes.push(v);
+  m.document.emit('playing', {target: v});
+  m.advance(50);
+  assert.equal(mpListeners['mode-change'].length, 1);
+  assert.equal(vRoot.children.some(n => n.className === 'im-vid-language'), false);
+
+  mpTracks[0].mode = 'disabled';
+  mpListeners['mode-change'].forEach(fn => fn());
+  m.advance(3500);
+  m.document.emit('timeupdate', {target: v});
+  assert.deepEqual(updates, ['off']);
+  assert.equal(calls.length, 0);
+  assert.equal(vRoot.children.some(n => n.className === 'im-vid-language'), false);
+
+  mpTracks[1].mode = 'showing';
+  mpListeners['mode-change'].forEach(fn => fn());
+  m.advance(50);
+  assert.deepEqual(updates, ['off', 'es']);
+
+  // TV OSD uses remoteControl and deduplicates existing Vidstack languages
+  const tvCalls = [];
+  const tvParent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true, language: 'en'});
+      if (data.imFindCaptions && ports?.[0]) tvCalls.push(data.imFindCaptions);
+    }
+  };
+  const tvTracks = [
+    {kind: 'subtitles', label: 'English · sister release', language: 'en', mode: 'disabled'},
+    {kind: 'subtitles', label: 'Spanish · OpenSubtitles', language: 'es', mode: 'disabled'}
+  ];
+  const tvRemoteCalls = [];
+  const tvMp = {
+    textTracks: tvTracks,
+    remoteControl: {
+      disableCaptions() { tvRemoteCalls.push('off'); tvTracks.forEach(t => { t.mode = 'disabled'; }); },
+      changeTextTrackMode(i, mode) { tvRemoteCalls.push([i, mode]); tvTracks.forEach((t, idx) => { t.mode = idx === i ? mode : 'disabled'; }); }
+    }
+  };
+  const mt = make(true, tvParent, false, 'stellardraftnexus.com');
+  const vt = Object.assign(mt.video(), {
+    textTracks: [], readyState: 4, paused: false, currentSrc: 'blob:lstv', duration: 300,
+    closest: s => s.includes('media-player') ? tvMp : null
+  });
+  mt.document.fullscreenElement = vt;
+  mt.nodes.push(vt);
+  mt.document.emit('playing', {target: vt});
+  mt.advance(3000);
+  mt.document.emit('timeupdate', {target: vt});
+  assert.deepEqual(tvRemoteCalls, [[0, 'showing']]);
+  assert.equal(tvCalls.length, 0);
+
+  // Off via TV OSD calls disableCaptions, then reopening CC shows no duplicate English, then picking row 1 re-enables Vidstack
+  mt.window.__imTvKey('wake', true);
+  mt.window.__imTvKey('right', true);
+  mt.window.__imTvKey('right', true);
+  mt.window.__imTvKey('ok', true);
+  mt.window.__imTvKey('up', true);
+  mt.window.__imTvKey('ok', true);
+  assert.equal(tvRemoteCalls.includes('off'), true);
+  mt.advance(500);
+  mt.window.__imTvKey('wake', true);
+  mt.window.__imTvKey('right', true);
+  mt.window.__imTvKey('right', true);
+  mt.window.__imTvKey('ok', true);
+  const ccRows = [];
+  const collectText = node => {
+    if (node.textContent) ccRows.push(node.textContent);
+    for (const c of node.children || []) collectText(c);
+  };
+  collectText(mt.document.body);
+  assert.equal(ccRows.filter(t => t === 'English').length, 0);
+  assert.equal(ccRows.filter(t => t.includes('English · sister release · Player')).length, 1);
+  mt.window.__imTvKey('down', true);
+  mt.window.__imTvKey('ok', true);
+  mt.advance(600);
+  assert.deepEqual(tvTracks.map(t => t.mode), ['showing', 'disabled']);
+  assert.equal(tvCalls.length, 0);
+});
+
+test('VidFast phone OpenSubtitles nested submenu saves slow fetches via textTracks change and ignores Quality/Settings', () => {
+  const updates = [];
+  const parent = {
+    postMessage(data) {
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  };
+  const m = make(false, parent, false, 'player.vidfast.vc', null, '', null, null, '/movie/550');
+  const ttListeners = {};
+  const tracks = [{kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'}];
+  tracks.addEventListener = (k, fn) => { (ttListeners[k] ||= []).push(fn); };
+  const v = Object.assign(m.video(), {textTracks: tracks, readyState: 4, paused: false});
+  m.nodes.push(v);
+  m.document.querySelector = s => s === 'video' ? v : null;
+
+  const clickItem = (backText, text, role = 'menuitem', cls = 'vf-menu-item') => {
+    const dialog = {
+      firstElementChild: {textContent: backText + text},
+      querySelector: s => s === '.vf-menu-back' ? {textContent: backText} : null
+    };
+    const item = {
+      textContent: text,
+      classList: {contains: c => c === cls},
+      getAttribute: k => k === 'role' ? role : null,
+      closest: s => s.includes('[role="dialog"]') ? dialog : null
+    };
+    const target = {closest: s => s.includes('[role="menuitemradio"]') ? item : null};
+    m.window.emit('click', {type: 'click', target});
+  };
+  clickItem('Quality', '1080p');
+  clickItem('Playback speed', '1.25x');
+  clickItem('Audio', 'English');
+  m.advance(300);
+  assert.deepEqual(updates, []);
+
+  // Nested OpenSubtitles submenu item where the heading is 'Thai' and track arrives after 500ms
+  clickItem('Thai', 'Thai 1Fight Club', 'menuitemradio');
+  m.advance(500);
+  tracks[0].mode = 'disabled';
+  tracks.push({kind: 'subtitles', label: 'Thai 1 · OpenSubtitles', language: 'th', mode: 'hidden'});
+  ttListeners.change.forEach(fn => fn());
+  m.advance(50);
+  assert.deepEqual(updates, ['th']);
+});
+
+test('TV fullscreen CSS hides VidLink, 4K, Vidspark, and Vidcore controls while protecting app overlays in .vidy-container', () => {
+  const nested = el('doc', {
+    body: el('body'), head: el('head'), documentElement: el('html'),
+    createElement: el, readyState: 'complete',
+    querySelector: () => null, querySelectorAll: () => []
+  });
+  const win = el('window', {__imTv: true, document: nested, innerHeight: 1080, innerWidth: 1920});
+  win.top = win.parent = {};
+  vm.runInNewContext(src, {
+    document: nested, window: win,
+    location: {hostname: 'embed.vidrift.net', pathname: '/embed/movie/550', search: '',
+      ancestorOrigins: ['https://keepfast.st']},
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame() {},
+    performance: {now: () => 1000}, setTimeout() { return 1; }, clearTimeout() {},
+    Event, URL, URLSearchParams, getComputedStyle: () => ({opacity: '1', display: 'block'})
+  });
+  const css = nested.head.children[0].textContent;
+  assert.match(css, /#player\.player\.layout-labeled>:is\(\.top-bar,\.bottom-bar,\.center-toggle,\.panel\)\{display:none!important\}/);
+  assert.match(css, /\[data-media-player\]>:is\(\[role="group"\],\[class\*="video-layout_controls__"\]\):not\(\.im-osd\)/);
+  assert.match(css, /\[data-media-player\]>div:not\(\.im-osd\):has\(>\[class\*="_cluster_"\]\)/);
+  assert.match(css, /html\.im-fs \.vc-player \.ui-overlay/);
+  assert.match(css, /\.vidy-container :is\(\.pointer-events-auto,button\):not\(\.im-sound-btn\):not\(\.im-osd\):not\(\.im-osd \*\):not\(\.im-skip-hl\)/);
+  assert.match(css, /:root\.im-osd-open \[data-media-player\] :is\(\[class\*="captions_captions__"\],\[class\*="_captions_"\]\)\{bottom:25vh!important\}/);
+});
+
+test('LightServ phone hides .im-vid-language if Vidstack tracks appear after initial install', () => {
+  const mpTracks = [];
+  const mp = { textTracks: mpTracks };
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+    }
+  };
+  const m = make(false, parent, false, 'stellardraftnexus.com');
+  const vRoot = el('div');
+  const v = Object.assign(m.video(), {
+    parentElement: vRoot, textTracks: [], readyState: 4, paused: false, currentSrc: 'blob:ls2', duration: 300,
+    closest: s => s.includes('media-player') ? mp : null
+  });
+  m.nodes.push(v);
+  m.document.emit('playing', {target: v});
+  m.advance(50);
+  const menu = vRoot.children.find(n => n.className === 'im-vid-language');
+  assert.ok(menu);
+  assert.equal(menu.hidden, false);
+
+  mpTracks.push({kind: 'subtitles', label: 'English', language: 'en', mode: 'disabled'});
+  vRoot.emit('pointerdown', {target: vRoot});
+  assert.equal(menu.hidden, true);
+});
+
+test('KeepFast 4K empty hidden placeholder tracks are dropped from TV OSD CC and app captions still work', () => {
+  const calls = [];
+  const parent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+    }
+  };
+  const m = make(true, parent, false, 'embed.vidrift.net');
+  const vRoot = el('div');
+  const placeholderTracks = [];
+  for (let i = 0; i < 40; i++) {
+    placeholderTracks.push({kind: 'subtitles', label: i === 0 ? 'English' : 'Lang ' + i, language: i === 0 ? 'en' : 'x' + i, mode: 'hidden', cues: []});
+  }
+  const v = Object.assign(m.video(), {
+    parentElement: vRoot, textTracks: placeholderTracks, readyState: 4, paused: true, currentSrc: 'blob:4k', duration: 300
+  });
+  m.document.fullscreenElement = v;
+  m.nodes.push(v);
+  m.document.emit('playing', {target: v});
+  m.advance(3000);
+  m.document.emit('timeupdate', {target: v});
+  assert.equal(calls.length, 1);
+  calls[0].port.postMessage({language: 'en', duration: 300, cues: [[50, 70, 'Hello from app']]});
+  m.window.__imTvKey('wake', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('right', true);
+  m.window.__imTvKey('ok', true);
+  const rows = [];
+  const collect = node => {
+    if (node.textContent && node.style?.cssText?.includes('padding:1.1vh 1.4vw')) rows.push(node.textContent);
+    for (const c of node.children || []) collect(c);
+  };
+  collect(m.document.body);
+  assert.equal(rows.some(t => t.includes('· Player')), false);
+  assert.equal(rows[0], 'Off');
+  assert.equal(rows.length, 36);
+  assert.equal(vRoot.children.find(n => n.className === 'im-session-captions')?.textContent, 'Hello from app');
+});
+
+test('VidFast phone watchVfTracks ignores intermediate disable and scopes bare Off to Subtitles', () => {
+  const updates = [];
+  const parent = {
+    postMessage(data) {
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  };
+  const store = { language: 'en' };
+  const ls = { getItem: k => store[k] ?? null, setItem: (k, val) => { store[k] = val; } };
+  const m = make(false, parent, false, 'player.vidfast.vc', null, '', ls, null, '/movie/550');
+  const ttListeners = {};
+  const tracks = [{kind: 'subtitles', label: 'English', language: 'en', mode: 'hidden'}];
+  tracks.addEventListener = (k, fn) => { (ttListeners[k] ||= []).push(fn); };
+  const v = Object.assign(m.video(), {textTracks: tracks, readyState: 4, paused: false});
+  m.nodes.push(v);
+  m.document.querySelector = s => s === 'video' ? v : null;
+
+  const clickItem = (backText, text, role = 'menuitem', cls = 'vf-menu-item') => {
+    const dialog = {
+      firstElementChild: {textContent: backText + text},
+      querySelector: s => s === '.vf-menu-back' ? {textContent: backText} : null
+    };
+    const item = {
+      textContent: text,
+      classList: {contains: c => c === cls},
+      getAttribute: k => k === 'role' ? role : null,
+      closest: s => s.includes('[role="dialog"]') ? dialog : null
+    };
+    const target = {closest: s => s.includes('[role="menuitemradio"]') ? item : null};
+    m.window.emit('click', {type: 'click', target});
+  };
+
+  // Non-Subtitles bare "Off" must NOT clear captions
+  clickItem('Autoplay', 'Off');
+  m.advance(200);
+  assert.deepEqual(updates, []);
+
+  // Nested OpenSubtitles selection with intermediate old-track disable before new track arrives
+  clickItem('Portuguese (Brazil)', 'Portuguese (Brazil) 1', 'menuitemradio');
+  tracks[0].mode = 'disabled';
+  ttListeners.change.forEach(fn => fn());
+  m.advance(200);
+  assert.deepEqual(updates, [], 'stale localStorage language must not be saved during intermediate disable');
+
+  tracks.push({kind: 'subtitles', label: 'Portuguese (Brazil) 1 · OpenSubtitles', language: 'pt-BR', mode: 'hidden'});
+  ttListeners.change.forEach(fn => fn());
+  m.advance(50);
+  assert.deepEqual(updates, ['pt-BR']);
+
+  // Bare "Off" inside Subtitles dialog DOES clear captions
+  clickItem('Subtitles', 'Off');
+  m.advance(50);
+  assert.deepEqual(updates, ['pt-BR', 'off']);
+});
+
+test('CineSrc expands raw ISO language codes like mk and saves Spanish as es for multi-track restore', () => {
+  const updates = [];
+  const {m, v, languages, variants, cc, press} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, true);
+  // Replace one language button label with raw 'mk'
+  languages[3].textContent = 'mk';
+  languages[3].querySelectorAll = () => [{textContent: 'mk'}];
+  cc();
+  const ctrl = v.closest('media-controller');
+  const rows = [];
+  const collect = node => {
+    if (node.textContent && node.style?.cssText?.includes('padding:1.1vh 1.4vw')) rows.push(node.textContent);
+    for (const c of node.children || []) collect(c);
+  };
+  collect(ctrl);
+  assert.equal(rows.some(r => r === 'mk'), false);
+  assert.equal(rows.some(r => r.includes('Macedonian')), true);
+
+  // Pick Spanish relative to the initially selected row
+  const curIdx = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  const spIdx = rows.findIndex(r => r.includes('Spanish'));
+  assert.ok(spIdx > 0);
+  for (let i = curIdx; i < spIdx; i++) press('down');
+  for (let i = curIdx; i > spIdx; i--) press('up');
+  press('ok');
+  m.advance(50);
+  assert.equal(updates.at(-1), 'es');
+
+  // Verify legacy 'Spanish' pref matches multi-track provider (VidFast) via bare tag fallback
+  const store = { 'im-subtitles-v1': JSON.stringify({defaults: {language: 'Spanish'}}) };
+  const ls = { getItem: k => store[k] ?? null, setItem: (k, val) => { store[k] = val; } };
+  const vfParent = {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({language: 'Spanish'});
+    }
+  };
+  const vf = make(false, vfParent, false, 'player.vidfast.vc', null, '', ls, null, '/movie/671');
+  const vfTracks = [
+    {kind: 'subtitles', label: 'Spanish 1 · OpenSubtitles', language: 'es', mode: 'disabled'},
+    {kind: 'subtitles', label: 'Spanish 2 · OpenSubtitles', language: 'es', mode: 'disabled'}
+  ];
+  const vfv = Object.assign(vf.video(), {textTracks: vfTracks, readyState: 4, paused: false, currentSrc: 'vf:671'});
+  vf.nodes.push(vfv);
+  vf.document.emit('playing', {target: vfv});
+  vf.advance(50);
+  assert.equal(vfTracks[0].mode, 'showing');
+});
+
+test('CineSrc missing-subtitle fallback loads English on Phone and TV, clears on Off, and hides Phone dropdown until active', () => {
+  for (const tv of [false, true]) {
+    const calls = [];
+    const updates = [];
+    const {m, v, languages, press, cc} = cineTv(false, {
+      postMessage(data, origin, ports) {
+        if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+        if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+        if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+      }
+    }, tv);
+    // Match HP1 on CineSrc where native English is absent
+    languages.splice(1, 1);
+    const ctrl = v.closest('media-controller');
+    v.parentElement = ctrl;
+    v.textTracks = [];
+    v.currentSrc = 'blob:hp1';
+    v.duration = 9531;
+    v.readyState = 4;
+    v.paused = false;
+    m.document.emit('playing', {target: v});
+    m.advance(100);
+    const phoneMenu = ctrl.children.find(n => n.className === 'im-vid-language');
+    if (!tv) assert.equal(phoneMenu.hidden, true, 'phone dropdown stays hidden while CineSrc settles');
+    m.advance(3600);
+    m.document.emit('timeupdate', {target: v});
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].request.language, 'en');
+    v.currentTime = 165;
+    calls[0].port.postMessage({language: 'en', duration: 9531, cues: [[160, 175, 'Mr. and Mrs. Dursley']]});
+    const overlay = ctrl.children.find(n => n.className === 'im-session-captions');
+    assert.equal(overlay?.textContent, 'Mr. and Mrs. Dursley');
+    if (!tv) {
+      assert.equal(phoneMenu.hidden, false, 'phone dropdown reveals once fallback activates');
+    } else {
+      cc();
+      const rows = [];
+      const collect = node => {
+        if (node.textContent && node.style?.cssText?.includes('padding:1.1vh 1.4vw')) rows.push(node.textContent);
+        for (const c of node.children || []) collect(c);
+      };
+      collect(ctrl);
+      assert.equal(rows.includes('✓  English · App'), true, 'expected English · App in ' + JSON.stringify(rows));
+      // Select Off (index 0)
+      press('up', 'ok');
+      m.advance(50);
+      assert.equal(overlay.textContent, '');
+      assert.equal(updates.at(-1), 'off');
+    }
+  }
+});
+
+test('CineSrc Phone native Off syncs .im-vid-language without poisoning later app picks, and hides while menu is open', () => {
+  const calls = [];
+  const updates = [];
+  const {m, v, languages} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, false);
+  languages.splice(1, 1);
+  const ctrl = v.closest('media-controller');
+  const menuPanel = {closest: s => s === 'media-controller' ? ctrl : null};
+  let menuOpen = false;
+  const origQS = m.document.querySelector.bind(m.document);
+  m.document.querySelector = s => s.includes('.notflix-settings-menu') ? (menuOpen ? menuPanel : null) : origQS(s);
+  const subBtn = {
+    getAttribute: k => k === 'aria-label' ? 'Subtitle settings' : null,
+    closest: s => s === 'button,input' ? subBtn : s === 'media-controller' ? ctrl : null
+  };
+  v.parentElement = ctrl;
+  v.textTracks = [];
+  v.currentSrc = 'blob:hp1';
+  v.duration = 9531;
+  v.readyState = 4;
+  v.paused = false;
+  m.document.emit('playing', {target: v});
+  m.advance(100);
+  const phoneMenu = ctrl.children.find(n => n.className === 'im-vid-language');
+  assert.equal(phoneMenu.hidden, true);
+  m.advance(3600);
+  m.document.emit('timeupdate', {target: v});
+  v.currentTime = 165;
+  calls[0].port.postMessage({language: 'en', duration: 9531, cues: [[160, 175, 'Mr. and Mrs. Dursley']]});
+  assert.equal(phoneMenu.hidden, false);
+
+  // Opening CineSrc's subtitle menu hides .im-vid-language
+  menuOpen = true;
+  m.window.emit('click', {type: 'click', target: subBtn, preventDefault(){}, stopImmediatePropagation(){}});
+  m.advance(10);
+  assert.equal(phoneMenu.hidden, true);
+
+  // Click native Off -> syncs dropdown to 'off' and reports 'off'
+  const offBtn = languages[0];
+  const offList = {parentElement: {querySelector: s => s === 'input[type="file"]' ? {} : null}};
+  offBtn.parentElement = offList;
+  offBtn.closest = s => s === 'button,input' ? offBtn : s === '.notflix-settings-menu' ? menuPanel : s === '[data-lenis-prevent]' ? offList : null;
+  m.window.emit('click', {type: 'click', target: offBtn});
+  m.advance(200);
+  assert.equal(phoneMenu.value, 'off');
+  assert.equal(updates.at(-1), 'off');
+
+  // Closing menu reveals dropdown again (since fallback file exists)
+  menuOpen = false;
+  m.window.emit('click', {type: 'click', target: subBtn, preventDefault(){}, stopImmediatePropagation(){}});
+  m.advance(10);
+  assert.equal(phoneMenu.hidden, false);
+
+  // Picking French in .im-vid-language clears stale waveLanguage='off' and requests 'fr'
+  phoneMenu.value = 'fr';
+  phoneMenu.emit('change', {target: phoneMenu});
+  m.advance(450);
+  assert.equal(updates.at(-1), 'fr');
+  assert.equal(calls.at(-1).request.language, 'fr');
+  calls.at(-1).port.postMessage({language: 'fr', duration: 9531, cues: [[160, 175, 'M. et Mme Dursley']]});
+  const overlay = ctrl.children.find(n => n.className === 'im-session-captions');
+  assert.equal(overlay?.textContent, 'M. et Mme Dursley');
+
+  // Switching to a native track and back to English disables native track and keeps dropdown reachable
+  v.textTracks = [{kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'hidden', cues: [{text: 'Hola'}]}];
+  phoneMenu.value = 'en';
+  phoneMenu.emit('change', {target: phoneMenu});
+  assert.equal(v.textTracks[0].mode, 'disabled');
+});
+
+test('CineSrc TV keeps English · App after native Spanish, clicks native Off to return, preserves mk ISO, and centers readable paused toast', () => {
+  const calls = [];
+  const updates = [];
+  const {m, v, languages, press, cc} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, true);
+  languages.splice(1, 1);
+  // Swap French slot (index 2 after removing English) with raw 'mk'
+  languages[2] = el('button', {
+    textContent: 'mk',
+    querySelectorAll: () => [{textContent: 'mk'}],
+    querySelector: () => null,
+    click() { v.textTracks = [{label: 'mk', language: 'mk', kind: 'captions', mode: 'showing'}]; }
+  });
+  const ctrl = v.closest('media-controller');
+  let offClicks = 0;
+  const origOffClick = languages[0].click.bind(languages[0]);
+  languages[0].click = () => { offClicks++; origOffClick(); };
+  v.parentElement = ctrl;
+  v.textTracks = [];
+  v.currentSrc = 'blob:hp1';
+  v.duration = 9531;
+  v.readyState = 4;
+  v.paused = false;
+  m.document.emit('playing', {target: v});
+  m.advance(3600);
+  m.document.emit('timeupdate', {target: v});
+  v.currentTime = 165;
+  calls[0].port.postMessage({language: 'en', duration: 9531, cues: [[160, 175, 'Mr. and Mrs. Dursley']]});
+
+  // Switch to native Spanish
+  cc();
+  const collect = () => {
+    const out = [];
+    const walk = node => {
+      if (node.textContent && node.style?.cssText?.includes('padding:1.1vh 1.4vw')) out.push(node.textContent);
+      for (const c of node.children || []) walk(c);
+    };
+    walk(ctrl);
+    const start = out.lastIndexOf('Loading subtitles…');
+    return start >= 0 ? out.slice(start + 1) : out;
+  };
+  let rows = collect();
+  const spIdx = rows.findIndex(r => r.includes('Spanish'));
+  const curIdx = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  for (let i = curIdx; i < spIdx; i++) press('down');
+  for (let i = curIdx; i > spIdx; i--) press('up');
+  press('ok');
+  m.advance(50);
+  assert.equal(updates.at(-1), 'es');
+
+  // Reopen CC while native Spanish is active -> English · App must remain visible!
+  v.textTracks = [{kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'hidden', cues: [{text: 'Hola'}]}];
+  v.paused = true;
+  cc();
+  rows = collect();
+  const enIdx = rows.findIndex(r => r.includes('English · App'));
+  assert.ok(enIdx > 0, 'expected English · App to stay visible in ' + JSON.stringify(rows));
+  // Select English · App while paused -> clicks native Off, restores English, centers toast, keeps visible past 650ms
+  const cur2 = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  for (let i = cur2; i < enIdx; i++) press('down');
+  for (let i = cur2; i > enIdx; i--) press('up');
+  press('ok');
+  m.advance(50);
+  assert.ok(offClicks >= 1, 'expected native Off to be clicked');
+  assert.equal(updates.at(-1), 'en');
+  const findToast = () => {
+    let found = null;
+    const walk = node => {
+      if (node.textContent === 'Paused · Press OK to play') found = node;
+      for (const c of node.children || []) walk(c);
+    };
+    walk(m.document.body);
+    walk(ctrl);
+    return found;
+  };
+  const toast = findToast();
+  assert.ok(toast, 'expected paused toast');
+  assert.equal(toast.style.left, '50%');
+  assert.equal(toast.style.transform, 'translate(-50%,-50%)');
+  m.advance(1200);
+  assert.equal(toast.style.opacity, '1');
+  m.document.emit('play', {target: v});
+  assert.equal(toast.style.opacity, '0');
+
+  // Pick raw 'mk' (displayed as Macedonian) -> saves normalized ISO 'mk'
+  v.textTracks = [];
+  v.paused = false;
+  cc();
+  rows = collect();
+  const mkIdx = rows.findIndex(r => r.includes('Macedonian'));
+  const cur3 = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  assert.ok(mkIdx > 0);
+  for (let i = cur3; i < mkIdx; i++) press('down');
+  for (let i = cur3; i > mkIdx; i--) press('up');
+  press('ok');
+  m.advance(50);
+  assert.equal(updates.at(-1), 'mk');
+});
+
+test('VidFast Servers dialog click does not arm vfPending caption tracking', () => {
+  const updates = [];
+  const vf = make(false, {
+    postMessage(data) { if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language); }
+  }, false, 'player.vidfast.vc', null, '', null, null, '/movie/671');
+  const listListeners = {};
+  const v = Object.assign(vf.video(), {
+    textTracks: Object.assign([], { addEventListener: (t, fn) => { listListeners[t] = fn; } }),
+    readyState: 4, paused: false, currentSrc: 'vf:671'
+  });
+  vf.nodes.push(v);
+  const dialog = {
+    firstElementChild: { textContent: 'Servers' },
+    querySelector: () => null
+  };
+  const item = {
+    textContent: 'French',
+    classList: { contains: () => false },
+    getAttribute: () => 'menuitem',
+    closest: s => s.includes('role="dialog"') ? dialog : s.includes('vf-menu-item') ? item : null
+  };
+  vf.window.emit('click', {target: item});
+  // Simulate an automatic track appearing after a server switch
+  v.textTracks.push({kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'showing', cues: [{text: 'Hola'}]});
+  listListeners.change?.();
+  vf.advance(250);
+  assert.deepEqual(updates, []);
+});
+
+test('CineSrc Phone switching from native Spanish to English in .im-vid-language stays en and draws App captions', () => {
+  const calls = [], updates = [], trackListeners = {};
+  const {m, v, languages} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, false);
+  languages.splice(1, 1);
+  const ctrl = v.closest('media-controller');
+  v.parentElement = ctrl;
+  const nativeTrack = {
+    kind: 'subtitles', label: 'Spanish', language: 'es', cues: [{text: 'Hola'}],
+    _mode: 'hidden',
+    get mode() { return this._mode; },
+    set mode(val) { this._mode = val; trackListeners.change?.(); }
+  };
+  v.textTracks = Object.assign([nativeTrack], {
+    addEventListener: (t, fn) => { trackListeners[t] = fn; },
+    removeEventListener: (t) => { delete trackListeners[t]; }
+  });
+  v.currentSrc = 'blob:hp1';
+  v.duration = 9531;
+  v.readyState = 4;
+  v.paused = false;
+  m.document.emit('playing', {target: v});
+  m.advance(3600);
+  const phoneMenu = ctrl.children.find(n => n.className === 'im-vid-language');
+  assert.ok(phoneMenu);
+  phoneMenu.value = 'en';
+  phoneMenu.emit('change', {target: phoneMenu});
+  m.advance(450);
+  assert.equal(nativeTrack.mode, 'disabled');
+  assert.equal(phoneMenu.value, 'en');
+  assert.equal(updates.at(-1), 'en');
+  assert.equal(calls.at(-1)?.request.language, 'en');
+  v.currentTime = 165;
+  calls.at(-1).port.postMessage({language: 'en', duration: 9531, cues: [[160, 175, 'Mr. and Mrs. Dursley']]});
+  const overlay = ctrl.children.find(n => n.className === 'im-session-captions');
+  assert.equal(overlay?.textContent, 'Mr. and Mrs. Dursley');
+});
+
+test('CineSrc Phone .im-vid-language dynamically adds non-36 ISO option (mk) instead of turning blank', () => {
+  const updates = [];
+  const {m, v, languages} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, false);
+  languages.splice(1, 1);
+  languages.push(el('button', {
+    textContent: 'mk',
+    querySelectorAll: () => [{textContent: 'mk'}],
+    querySelector: () => null,
+    click() {}
+  }));
+  const ctrl = v.closest('media-controller');
+  const menuPanel = {closest: s => s === 'media-controller' ? ctrl : null};
+  const origQS = m.document.querySelector.bind(m.document);
+  m.document.querySelector = s => s.includes('.notflix-settings-menu') ? menuPanel : origQS(s);
+  v.parentElement = ctrl;
+  v.textTracks = [];
+  v.currentSrc = 'blob:hp1';
+  v.duration = 9531;
+  v.readyState = 4;
+  v.paused = false;
+  m.document.emit('playing', {target: v});
+  m.advance(100);
+  const phoneMenu = ctrl.children.find(n => n.className === 'im-vid-language');
+  assert.ok(phoneMenu);
+  Object.defineProperty(phoneMenu, 'options', {get() { return this.children; }});
+  const mkBtn = languages.at(-1);
+  const mkList = {parentElement: {querySelector: s => s === 'input[type="file"]' ? {} : null}};
+  mkBtn.parentElement = mkList;
+  mkBtn.closest = s => s === 'button,input' ? mkBtn : s === '.notflix-settings-menu' ? menuPanel : s === '[data-lenis-prevent]' ? mkList : null;
+  m.window.emit('click', {type: 'click', target: mkBtn});
+  m.advance(200);
+  assert.equal(phoneMenu.value, 'mk');
+  const mkOpt = phoneMenu.children.find(o => o.value === 'mk');
+  assert.ok(mkOpt, 'expected dynamic mk option');
+  assert.equal(mkOpt.textContent, 'CC · Macedonian');
+  assert.equal(updates.at(-1), 'mk');
+});
+
+test('CineSrc Phone saved es reveals .im-vid-language on missing-English movie but keeps it hidden with native English', () => {
+  for (const hasEnglish of [false, true]) {
+    const {m, v, languages} = cineTv(false, {
+      postMessage(data, origin, ports) {
+        if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({language: 'es', directCaptions: true});
+      }
+    }, false);
+    if (!hasEnglish) languages.splice(1, 1);
+    const ctrl = v.closest('media-controller');
+    v.parentElement = ctrl;
+    v.textTracks = [{kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'hidden', cues: [{text: 'Hola'}]}];
+    v.currentSrc = 'blob:movie';
+    v.duration = 9531;
+    v.readyState = 4;
+    v.paused = false;
+    m.document.emit('playing', {target: v});
+    m.advance(120);
+    const phoneMenu = ctrl.children.find(n => n.className === 'im-vid-language');
+    assert.ok(phoneMenu);
+    ctrl.emit('pointerdown', {bubbles: true});
+    assert.equal(phoneMenu.hidden, hasEnglish, `hasEnglish=${hasEnglish}`);
+  }
+});
+
+test('CineSrc TV redraws cached App captions while paused when native track is removed asynchronously', () => {
+  const calls = [], updates = [], trackListeners = {};
+  const {m, v, languages, press, cc} = cineTv(false, {
+    postMessage(data, origin, ports) {
+      if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({directCaptions: true});
+      if (data.imFindCaptions && ports?.[0]) calls.push({request: data.imFindCaptions, port: ports[0]});
+      if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+    }
+  }, true);
+  languages.splice(1, 1);
+  const ctrl = v.closest('media-controller');
+  v.parentElement = ctrl;
+  const trackList = Object.assign([], {
+    addEventListener: (t, fn) => { trackListeners[t] = fn; },
+    removeEventListener: (t) => { delete trackListeners[t]; }
+  });
+  v.textTracks = trackList;
+  let removeAsync = null;
+  languages[0].click = () => {
+    removeAsync = () => {
+      trackList.length = 0;
+      trackListeners.removetrack?.();
+    };
+  };
+  languages[1].click = () => {
+    trackList.length = 0;
+    trackList.push({label: 'Spanish', language: 'es', kind: 'captions', mode: 'showing'});
+  };
+  v.currentSrc = 'blob:hp1';
+  v.duration = 9531;
+  v.readyState = 4;
+  v.paused = false;
+  m.document.emit('playing', {target: v});
+  m.advance(3600);
+  m.document.emit('timeupdate', {target: v});
+  v.currentTime = 165;
+  calls[0].port.postMessage({language: 'en', duration: 9531, cues: [[160, 175, 'Mr. and Mrs. Dursley']]});
+
+  // Switch to native Spanish
+  trackList.push({kind: 'subtitles', label: 'Spanish', language: 'es', mode: 'hidden', cues: [{text: 'Hola'}]});
+  cc();
+  const collect = () => {
+    const out = [];
+    const walk = node => {
+      if (node.textContent && node.style?.cssText?.includes('padding:1.1vh 1.4vw')) out.push(node.textContent);
+      for (const c of node.children || []) walk(c);
+    };
+    walk(ctrl);
+    const start = out.lastIndexOf('Loading subtitles…');
+    return start >= 0 ? out.slice(start + 1) : out;
+  };
+  let rows = collect();
+  const spIdx = rows.findIndex(r => r.includes('Spanish'));
+  let cur = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  for (let i = cur; i < spIdx; i++) press('down');
+  for (let i = cur; i > spIdx; i--) press('up');
+  press('ok');
+  m.advance(50);
+
+  // Pause, reopen CC, return to English · App -> native track disappears 30ms later while still paused
+  v.paused = true;
+  cc();
+  rows = collect();
+  const enIdx = rows.findIndex(r => r.includes('English · App'));
+  cur = Math.max(0, rows.findIndex(r => r.startsWith('✓')));
+  assert.ok(enIdx > 0);
+  for (let i = cur; i < enIdx; i++) press('down');
+  for (let i = cur; i > enIdx; i--) press('up');
+  press('ok');
+  assert.ok(removeAsync, 'expected native Off click');
+  m.advance(30);
+  removeAsync();
+  m.advance(50);
+  const overlay = ctrl.children.find(n => n.className === 'im-session-captions');
+  assert.equal(v.paused, true);
+  assert.equal(overlay?.textContent, 'Mr. and Mrs. Dursley');
+  assert.equal(updates.at(-1), 'en');
+});
+
+test('VidLink endonym subtitle labels restore from ISO prefs and normalize back to ISO codes', () => {
+  for (const [iso, endonym] of [['es', 'Español'], ['fr', 'Français'], ['ar', 'اَلْعَرَبِيَّةُ']]) {
+    const updates = [];
+    const vl = make(true, {
+      postMessage(data, origin, ports) {
+        if (data.imEpisodeCaptions && ports?.[0]) ports[0].postMessage({language: iso});
+        if (data.imCaptionUpdate) updates.push(data.imCaptionUpdate.language);
+      }
+    }, false, 'vidlink.pro', null, '', null, null, '/movie/550');
+    const v = vl.video();
+    v.currentSrc = 'vl:550';
+    v.duration = 8348;
+    v.readyState = 4;
+    v.paused = false;
+    v.textTracks = [
+      {kind: 'subtitles', label: 'English', language: 'English', mode: 'disabled'},
+      {kind: 'subtitles', label: endonym, language: endonym, mode: 'disabled'}
+    ];
+    vl.nodes.push(v);
+    vl.document.fullscreenElement = v;
+    vl.document.emit('playing', {target: v});
+    vl.advance(100);
+    assert.equal(v.textTracks[1].mode, 'showing', `expected ${endonym} selected for ${iso}`);
+    // Picking the same endonym via TV CC saves normalized ISO code
+    vl.window.__imFs(true);
+    vl.window.__imTvKey('up');
+    vl.window.__imTvKey('right');
+    vl.window.__imTvKey('right');
+    vl.window.__imTvKey('ok');
+    vl.window.__imTvKey('ok');
+    vl.advance(50);
+    assert.equal(updates.at(-1), iso, `expected ${endonym} saved as ${iso}`);
+  }
+});
+
+test('TV fullscreen CSS hides VidLink center Seek/Play buttons wrapper', () => {
+  const vl = make(true, {postMessage(){}}, false, 'vidlink.pro', null, '', null, null, '/movie/550');
+  const css = vl.document.head.children.map(n => n.textContent || '').join('\n');
+  assert.ok(css.includes('[data-media-player]>div:not(.im-osd):has(>button[aria-label^="Seek "])'));
+});
+
+

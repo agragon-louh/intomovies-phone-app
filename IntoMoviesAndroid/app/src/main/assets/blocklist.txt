@@ -64,12 +64,24 @@ flumpsobliged.cfd
 rgjwje5cgmqlpff.cfd
 vinnyvower.cfd
 
+# VidSrc / KeepFast AdMaven floater and pop-under hosts
+d3qz54uw3vi4mp.cloudfront.net
+d1mnqxp622iau5.cloudfront.net
+d3gzvoml0v92ql.cloudfront.net
+dlvds9i67c60j.cloudfront.net
+werefilledwit.org
+eartismadeofl.org
+ukankingwithea.com
+bookhome.info
+
 # CineSrc pop-under scripts and their backup loader
 xadsmart.com
 d11enq2rymy0yl.cloudfront.net
 zcktecweawyrn.com
 kodqizvptvr.com
 ns.clypeiescapes.com
+a.cineflix.st
+a2.cineflix.st
 
 # Player redirects, click overlays and popup loaders on Wave, VidLink and VidSrc
 adexchangerapid.com
@@ -78,6 +90,9 @@ intellipopup.com
 adeadissechl.com
 mehnjhabsx.com
 d3mr7y154d2qg5.cloudfront.net
+rrjriecnmtsf.com
+pxyvwlyy.com
+intelligenceadx.com
 adsco.re
 bonesguttles.click
 scrivantath.com
@@ -93,6 +108,8 @@ llvpn.com
 luugy.com
 outraveprinkledrought.cfd
 ixoraarsheen.rest
+nekostream.site
+statlytic.net
 
 # Display / native ad networks
 mgid.com
